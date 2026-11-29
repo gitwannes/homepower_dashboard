@@ -1,7 +1,7 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1** kickoff locked (ready for `implement` / `patch`). **B2+** in **Plan Mode** — Group 1 (`Q1.x`) **locked**; Groups 2–5 (`Q2.x`–`Q5.x`) open below.  
+**Status:** **B1** kickoff locked (ready for `implement` / `patch`). **B2+** in **Plan Mode** — Groups 1–2 (`Q1.x`–`Q2.x`) **locked**; Groups 3–5 (`Q3.x`–`Q5.x`) open below.  
 **Last updated:** 2026-11-29  
 **Pointers:** Site install context: `C:\data\OneDrive\_immo\Borsbeekhuis\04-werken\thuisbatterij\thuisbatterij.md`
 
@@ -11,9 +11,9 @@
 
 - [0. Architectural Context & Active Locks](#0-architectural-context--active-locks)
 - [1. General — Data, Storage, Infrastructure & Software Architecture (Q1.x — Locked)](#1-general--data-storage-infrastructure--software-architecture-q1x--locked)
-- [2. General — Electrical & Multi-Tenant Defaults (Q2.x)](#2-general--electrical--multi-tenant-defaults-q2x)
+- [2. General — Electrical & Multi-Tenant Defaults (Q2.x — Locked)](#2-general--electrical--multi-tenant-defaults-q2x--locked)
 - [3. Scenario 1 — Solar Self-Consumption & Standby (Q3.x)](#3-scenario-1--solar-self-consumption--standby-q3x)
-- [4. Scenario 2 — Peak Shaving & 9 kW Sauna (Q4.x)](#4-scenario-2--peak-shaving--9-kw-sauna-q4x)
+- [4. Scenario 2 — Peak Shaving & Heavy Load / Sauna (Q4.x)](#4-scenario-2--peak-shaving--heavy-load--sauna-q4x)
 - [5. Scenario 3 — Tariffs & Grid-Charging (Q5.x)](#5-scenario-3--tariffs--grid-charging-q5x)
 - [6. B1 — S6 Observe (Telemetry, Graphs, Operator Checklist & DoD)](#6-b1--s6-observe-telemetry-graphs-operator-checklist--dod)
 - [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
@@ -41,7 +41,7 @@
 | **L6** | Active | Graph sign convention everywhere: **battery charge = positive (+)**, **discharge = negative (−)**. |
 | **L8** | Active | **Multi-tenant product goal:** user-configurable and deployable to any site with HomeWizard P1 + Marstek (currently **`be90`** / DS723 and **`sofie`**, 1 Marstek each; no hardcoded site values). |
 | **L10** | **Revised (`Q1.1`)** | High-speed 1 s Marstek telemetry lives in a **separate SQLite file (`marstek_raw.db`)** on a 30-day rolling window (15–30 s RAM-batched commits), **included in daily backups**. Permanent **1-min / 5-min** rollups live in `meter_history.db`. |
-| **L17** | Active | Marstek IP, unit ID, active/probe flags, and site Location (`lat`/`lon`) are configured in **homepower Settings** (same pattern as P1 / SMA). |
+| **L17** | Active | Marstek IP, unit ID, active/probe flags, site Location (`lat`/`lon`), and B2 policy feature flags (`Q2.3`) are configured in **homepower Settings** (same pattern as P1 / SMA). |
 | **L18** | Active | `/marstek` uses the same **power admin unlock** as homepower Settings (no separate password). |
 | **L21** | Active | When Marstek is **not configured / inactive**, homepower UI remains identical to today (no battery series, SOC tile, or error banner). |
 | **L22** | Active | **Settings Save** probes Modbus (A15 pattern): atomic validation, sets `marstek_active=1` on success, `0` + dismissible modal on fail. |
@@ -66,7 +66,7 @@
 ### Q1.3 — B2 control loop architecture & fail-safe fallback
 * **Status:** `Decided`
 * **Question / Context:** How should the `/marstek` policy engine own Modbus control after B1, and how should it fail safely if the Synology NAS reboots?
-* **Decision:** **Option A — Hybrid Override.** Keep the Marstek in native **Auto (P1 zero-sum)** as its safe default baseline, and push Modbus overrides only during active policy windows (sauna prep, peak guard). Both sites (`be90`, `sofie`) run 1 Marstek unit, and reverting to native zero-summing on host crash is the desired fail-safe.
+* **Decision:** **Option A — Hybrid Override.** Keep the Marstek in native **Auto (P1 zero-sum)** as its safe default baseline, and push Modbus overrides only during active policy windows (heavy-load prep, peak guard). Both sites (`be90`, `sofie`) run 1 Marstek unit, and reverting to native zero-summing on host crash is the desired fail-safe.
   * *Hardware Gate:* Verify clean Auto↔Modbus handoff and check for an internal Modbus watchdog timeout during the B1 hardware probe (folded into Section 6 Operator Checklist).
 
 ### Q1.4 — Homepower ↔ `/marstek` boundary contract *(formerly `Q7`)*
@@ -85,22 +85,29 @@
 
 ---
 
-## 2. General — Electrical & Multi-Tenant Defaults (`Q2.x`)
+## 2. General — Electrical & Multi-Tenant Defaults (`Q2.x` — Locked)
 
 ### Q2.1 — Phase selection for Marstek connection
-* **Status:** `Open`
+* **Status:** `Decided`
 * **Question / Context:** Does it matter which phase (L1/L2/L3) the single-phase Marstek is connected to? Should it match a 1-phase solar inverter's phase, and if a user has a 3-phase inverter, should it be placed on the phase with the highest load?
-* **Decision:** `TBD`
+* **Decision:** Document as the multi-tenant installation guideline:
+  * **1-phase PV inverter:** Connect the Marstek to the **same phase** as the PV inverter (reduces local 253 V voltage rise on sunny afternoons).
+  * **3-phase PV inverter:** Connect to the **highest-load phase** (reduces peak current through the main breaker).
+  * Explicitly note that **any existing dedicated 16 A / 20 A circuit works identically for Fluvius billing and ROI** (3-phase algebraic summing); users do not need to rewire solely to switch phases.
 
 ### Q2.2 — Universal default policy for multi-tenant sites
-* **Status:** `Open`
+* **Status:** `Decided`
 * **Question / Context:** Is there a sensible "fits-all" default policy for all users—for example, targeting a maximum net load of `150 W` (summarized across all 3 phases) rather than strict `0 W` zero-summing?
-* **Decision:** `TBD`
+* **Decision:** Keep native **Auto (0 W zero-sum)** as the universal default for all sites. Do **not** use a `150 W` net grid offset — it would break `Q1.3` Option A (Hybrid Override) and sacrifice ~€175–€200/year in solar self-consumption.
 
 ### Q2.3 — Multi-tenant tariff & feature flags
-* **Status:** `Open`
+* **Status:** `Decided`
 * **Question / Context:** How should Settings cleanly separate sites with different profiles (e.g., single-tariff + 9 kW sauna vs. no sauna) so the same codebase deploys cleanly to `be90`, `sofie`, and future users?
-* **Decision:** `TBD`
+* **Decision:** Use capability-based feature flags in `app_settings` (all active policies default to `0` / off on a fresh install; zero site-specific hardcoding):
+  * `marstek_policy_mode`: `observe` (B1) | `auto_hybrid` (B2)
+  * `marstek_peak_guard_enabled` (`0`/`1`) + `marstek_peak_target_w`
+  * `marstek_heavy_load_enabled` (`0`/`1`) + `marstek_heavy_load_name` (user-configurable label, e.g., `"Sauna"`) + `marstek_heavy_load_w` (configurable power in W, e.g., `9000`)
+  * `marstek_solar_forecast_enabled` (`0`/`1`) (uses `site_lat` / `site_lon`)
 
 ---
 
@@ -113,7 +120,7 @@
 
 ### Q3.2 — Solar forecast scaling & confidence
 * **Status:** `Open`
-* **Question / Context:** Building on `Q1.5` (Open-Meteo radiation + existing monthly expected kWh), how should B2 translate tomorrow's forecast into actionable tiers (e.g., Low / Medium / High afternoon solar) for standby vs. sauna decisions?
+* **Question / Context:** Building on `Q1.5` (Open-Meteo radiation + existing monthly expected kWh), how should B2 translate tomorrow's forecast into actionable tiers (e.g., Low / Medium / High afternoon solar) for standby vs. heavy-load prep decisions?
 * **Decision:** `TBD`
 
 ### Q3.3 — Low-load deadband & LFP BMS calibration
@@ -123,21 +130,21 @@
 
 ---
 
-## 4. Scenario 2 — Peak Shaving & 9 kW Sauna (`Q4.x`)
+## 4. Scenario 2 — Peak Shaving & Heavy Load / Sauna (`Q4.x`)
 
-### Q4.1 — Shaving 3 kW peaks when a 9 kW sauna sets the monthly floor
+### Q4.1 — Shaving 3 kW peaks when a heavy load (e.g., 9 kW sauna) sets the monthly floor
 * **Status:** `Open`
-* **Question / Context:** Is there any value in shaving a 3 kW household peak when a weekly 9 kW sauna will always result in at least a `6.5 kW` (+ standby) monthly *kwartierpiek* (`9 kW − 2.5 kW`) anyway?
+* **Question / Context:** Is there any value in shaving a 3 kW household peak when a weekly 9 kW heavy load (`marstek_heavy_load_w`) will always result in at least a `6.5 kW` (+ standby) monthly *kwartierpiek* (`9 kW − 2.5 kW`) anyway?
 * **Decision:** `TBD`
 
-### Q4.2 — "Sauna Mode" button behavior
+### Q4.2 — Heavy-load prep ("Sauna Mode") button behavior
 * **Status:** `Open`
-* **Question / Context:** In the `/marstek` UI, there will be a button: *"I want to take a sauna in 1 hr / 2 hrs / this evening / tomorrow"*. What exact charge, hold, and discharge state machine should run for each lead time (factoring in Open-Meteo afternoon solar)?
+* **Question / Context:** In the `/marstek` UI, there will be a configurable heavy-load prep button (labeled via `marstek_heavy_load_name`, e.g., *"I want to take a Sauna in 1 hr / 2 hrs / this evening / tomorrow"*). What exact charge, hold, and discharge state machine should run for each lead time (factoring in Open-Meteo afternoon solar)?
 * **Decision:** `TBD`
 
 ### Q4.3 — Dynamic monthly peak ceiling & pre-charge throttling
 * **Status:** `Open`
-* **Question / Context:** Should the peak-shaving target automatically track the highest 15-minute peak *already recorded in the current calendar month*, and how should pre-charging throttle itself so grid-charging never creates a new monthly peak?
+* **Question / Context:** Should the peak-shaving target automatically track the highest 15-minute peak *already recorded in the current calendar month* (or `marstek_heavy_load_w − 2,500 W + standby`), and how should pre-charging throttle itself so grid-charging never creates a new monthly peak?
 * **Decision:** `TBD`
 
 ---
@@ -189,7 +196,7 @@
 ### Operator Checklist — Hardware, Network & Soak *(Merged from `operator-b1-marstek.md`)*
 
 **1. Electrical & Placement**
-- [ ] Dedicated circuit / breaker **16 A** (or 20 A) on **L1** — unlocks **2,500 W** (no shared socket / 800 W limit)
+- [ ] Dedicated circuit / breaker **16 A** (or 20 A) — unlocks **2,500 W** (no shared socket / 800 W limit). Recommended phase (`Q2.1`): same phase as 1-phase PV inverter (e.g., L1 on `be90`), or highest-load phase if 3-phase PV (any existing dedicated circuit works identically for Fluvius billing)
 - [ ] Installed **indoors**, ideally **> 15 °C** (LFP charging throttles in cold)
 - [ ] Two people for physical placement (~63–65 kg, no wheels)
 
@@ -250,5 +257,4 @@
 
 * **Euro & ROI Reporting:** Actual € saved per stream (solar self-consumption, *capaciteitstarief* peak shaving) in `summary.php` / `/marstek`.
 * **Dry-Run / Shadow Simulator:** Replay candidate B2 policies against historical 1 s `marstek_raw.db` traces before enabling live writes.
-* **Dynamic 15-Min Tariff Arbitrage:** Optional module if a site switches to a quarter-hourly dynamic contract.
-* **Multi-Battery Orchestration:** Coordinated Modbus dispatch across 2+ Venus units per site.
+* **
