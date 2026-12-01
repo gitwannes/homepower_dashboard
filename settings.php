@@ -1077,7 +1077,7 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">Marstek (battery)
                 <?= hp_integration_chip_html($chipMarstek) ?>
             </h2>
-            <p class="text-xs text-slate-500">Optional Venus E observe (B1). Wired Ethernet Modbus TCP port 502. Register map lives in <code>marstek/registers.py</code> (updated when the unit arrives). Status page: <a class="text-indigo-600 hover:underline" href="marstek/">/marstek</a>. Site lat/lon are stored now; solar forecast uses them in B2 only.</p>
+            <p class="text-xs text-slate-500">Optional Venus E observe (B1/B1c). Wired Ethernet Modbus TCP port 502. Register map lives in <code>marstek/registers.py</code>. Status page: <a class="text-indigo-600 hover:underline" href="marstek/">/marstek</a> (pack energy, Charge/Discharge/Hold ±50 W, flows, today). Site lat/lon are stored now; solar forecast uses them in B2 only.</p>
             <label class="block text-sm font-semibold">Marstek IP
                 <input name="marstek_ip" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_ip')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
             </label>

@@ -58,7 +58,7 @@ A30 closed. Last DoD docs audit: `architecture.md`, `README.md`, `roadmap.md`, `
 
 > implement
 
-Shipped `chart_yaxis.js?v=a30c`: seriesName dual-axis + nice min/max only (no tickAmount). Smoke Exchange→Phases + index; no shift.
+Shipped `chart_yaxis.js`: nice min/max only (no tickAmount). Dual-axis = per-power `seriesName` + SOC opposite; Battery/SOC overlays require mixed `chart.type` **line** + `plotOptions.area.fillTo: origin` (area chart.type + 2-axis index bind put Surplus on SOC scale / blanked lines). Smoke Exchange 15m with Battery+SOC.
 
 ### 2026-12-01 - A30 revert + revisit
 
@@ -1616,7 +1616,7 @@ See Verbatim inbox **2026-11-18 - triage + kickoff A28**, **2026-11-19 - impleme
 
 ### Shipped summary
 
-Exchange→Phases (and other view paints) clipped L1/L3 when Apex dual-Y (Battery/SOC) autoscaled from **Sum**. First helper with `tickAmount` caused plot/label shift and was reverted. Final: `chart_yaxis.js?v=a30c` sets nice 1-2-5 **min/max only**; with SOC, one left-axis config per power `seriesName` sharing that domain; SOC 0–100 opposite. Wired on analytics explorer + index pulse.
+Exchange→Phases (and other view paints) clipped L1/L3 when Apex dual-Y (Battery/SOC) autoscaled from **Sum**. First helper with `tickAmount` caused plot/label shift and was reverted. Final: `chart_yaxis.js` sets nice 1-2-5 **min/max only** from all power series; with SOC, one left W axis + SOC 0–100 opposite via `yaxisIndex` (per-power `seriesName` clones blanked line overlays — removed). Wired on analytics explorer + index pulse.
 
 ### Locked (record)
 

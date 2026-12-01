@@ -493,6 +493,153 @@ function hp_nav_weather(bool $current = false): string
 }
 
 /**
+ * B1c2 fixed chart / hero palette (role -> hex). Same tokens on index + analytics.
+ *
+ * @return array<string, string>
+ */
+function hp_chart_palette(): array
+{
+    return [
+        'home' => '#0072B2',
+        'self' => '#0072B2',
+        'grid' => '#D62728',
+        'surplus' => '#2CA02C',
+        'battery' => '#FF7F0E',
+        'solar' => '#9467BD',
+        'soc' => '#000000',
+        'phase_sum' => '#0072B2',
+        'phase_l1' => '#D62728',
+        'phase_l2' => '#2CA02C',
+        'phase_l3' => '#FF7F0E',
+    ];
+}
+
+/**
+ * Into-home feed shares (W) for the Home hero 100% bar.
+ * Solar = min(solar, home); Grid = max(0, grid); Battery = max(0, -battery L6).
+ * Null when home W <= 0.
+ *
+ * @return array{solar: float, grid: float, battery: float}|null
+ */
+function hp_home_feed_shares_w($solarW, $gridW, $batteryW, $homeW): ?array
+{
+    if ($homeW === null || $homeW === '' || !is_numeric($homeW) || (float)$homeW <= 0) {
+        return null;
+    }
+    $home = (float)$homeW;
+    $solar = ($solarW !== null && $solarW !== '' && is_numeric($solarW)) ? max(0.0, (float)$solarW) : 0.0;
+    $grid = ($gridW !== null && $gridW !== '' && is_numeric($gridW)) ? (float)$gridW : 0.0;
+    $batt = ($batteryW !== null && $batteryW !== '' && is_numeric($batteryW)) ? (float)$batteryW : 0.0;
+    return [
+        'solar' => min($solar, $home),
+        'grid' => max(0.0, $grid),
+        'battery' => max(0.0, -$batt),
+    ];
+}
+
+/**
+ * Solar destination stack (W of current PV). Priority: home, then battery charge, then grid export.
+ * Null when solar W <= 0.
+ *
+ * @return array{home: float, battery: float, grid: float}|null
+ */
+function hp_solar_dest_shares_w($solarW, $homeW, $gridW, $batteryW): ?array
+{
+    if ($solarW === null || $solarW === '' || !is_numeric($solarW) || (float)$solarW <= 0) {
+        return null;
+    }
+    $solar = (float)$solarW;
+    $home = ($homeW !== null && $homeW !== '' && is_numeric($homeW)) ? max(0.0, (float)$homeW) : 0.0;
+    $grid = ($gridW !== null && $gridW !== '' && is_numeric($gridW)) ? (float)$gridW : 0.0;
+    $batt = ($batteryW !== null && $batteryW !== '' && is_numeric($batteryW)) ? (float)$batteryW : 0.0;
+    $toHome = min($solar, $home);
+    $rem = max(0.0, $solar - $toHome);
+    $toBatt = min($rem, max(0.0, $batt));
+    $rem = max(0.0, $rem - $toBatt);
+    $toGrid = min($rem, max(0.0, -$grid));
+    return [
+        'home' => $toHome,
+        'battery' => $toBatt,
+        'grid' => $toGrid,
+    ];
+}
+
+/**
+ * HTML for a 100% stacked share bar + legend (omit 0% slices).
+ *
+ * @param list<array{label: string, color: string, watts: float}> $parts
+ * @param float $basisW denominator (home W or solar W)
+ */
+function hp_hero_share_bar_html(array $parts, float $basisW): string
+{
+    if ($basisW <= 0) {
+        return '';
+    }
+    $visible = [];
+    $sumW = 0.0;
+    foreach ($parts as $p) {
+        $w = isset($p['watts']) ? (float)$p['watts'] : 0.0;
+        if ($w <= 0) {
+            continue;
+        }
+        $sumW += $w;
+        $visible[] = $p;
+    }
+    if ($sumW <= 0 || $visible === []) {
+        return '';
+    }
+    $segs = '';
+    $legend = '';
+    foreach ($visible as $p) {
+        $w = (float)$p['watts'];
+        $pct = (int)round(($w / $basisW) * 100);
+        if ($pct < 1 && $w > 0) {
+            $pct = 1;
+        }
+        if ($pct <= 0) {
+            continue;
+        }
+        $color = htmlspecialchars((string)$p['color'], ENT_QUOTES, 'UTF-8');
+        $label = htmlspecialchars((string)$p['label'], ENT_QUOTES, 'UTF-8');
+        // flex by watts so segments stay proportional even when rounded % drift.
+        $segs .= '<span class="h-full block min-w-0" style="flex:' . htmlspecialchars((string)$w, ENT_QUOTES, 'UTF-8')
+            . ' 0 0;background:' . $color . '" title="' . $label . ' ' . $pct . '%"></span>';
+        $legend .= '<span class="inline-flex items-center gap-1 mr-3 mt-1">'
+            . '<span class="w-2 h-2 rounded-full inline-block" style="background:' . $color . '"></span>'
+            . $label . ' ' . $pct . '%</span>';
+    }
+    if ($segs === '') {
+        return '';
+    }
+    return '<div class="mt-3 w-full">'
+        . '<div class="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-100">' . $segs . '</div>'
+        . '<div class="mt-1.5 text-[11px] text-slate-600 leading-snug">' . $legend . '</div>'
+        . '</div>';
+}
+
+/**
+ * Charge / Discharge / Hold from L6 watts (B1c deadband default 50 W).
+ */
+function hp_battery_power_state($watts, int $deadbandW = 50): string
+{
+    if ($watts === null || $watts === '') {
+        return 'Unknown';
+    }
+    if (!is_numeric($watts)) {
+        return 'Unknown';
+    }
+    $w = (float)$watts;
+    $db = abs($deadbandW);
+    if ($w > $db) {
+        return 'Charge';
+    }
+    if ($w < -$db) {
+        return 'Discharge';
+    }
+    return 'Hold';
+}
+
+/**
  * A15 live integrations (Fluvius is CSV-only and has no active flag).
  *
  * @return array<string, string> id => active settings key

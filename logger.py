@@ -684,7 +684,50 @@ def run_poll():
                 water = float(ext['value'])
 
         active_power = int(p1_data.get('active_power_w', 0))
-        home_consumption_w = max(0, total_solar_w + active_power) if has_solar else max(0, active_power)
+
+        # B1 / B1c2: Marstek L6 W for house load and readings dual-write.
+        # House = solar + grid - battery (charge +, discharge -).
+        batt_power = batt_soc = batt_chg = batt_dis = None
+        live_batt_w = None
+        if site_config.integration_active(active_check, 'marstek'):
+            ensure_warehouse_battery_schema(conn)
+            # Prefer 1 s live JSON for calculated home; minute snap for readings row.
+            live_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'marstek_live_json' LIMIT 1"
+            ).fetchone()
+            if live_row and live_row[0]:
+                try:
+                    live_obj = json.loads(str(live_row[0]))
+                    if isinstance(live_obj, dict) and live_obj.get('ac_power_w') is not None:
+                        live_batt_w = int(live_obj['ac_power_w'])
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    live_batt_w = None
+            minute_ts = int(now.replace(second=0, microsecond=0).timestamp())
+            snap = conn.execute(
+                """
+                SELECT battery_power_w, battery_soc_pct, battery_chg_kwh, battery_dis_kwh
+                FROM marstek_minute_snap
+                WHERE ts IN (?, ?)
+                ORDER BY ts DESC
+                LIMIT 1
+                """,
+                (minute_ts - 60, minute_ts),
+            ).fetchone()
+            if snap is not None:
+                batt_power, batt_soc, batt_chg, batt_dis = snap
+            if live_batt_w is None and batt_power is not None:
+                live_batt_w = int(batt_power)
+
+        if has_solar:
+            if live_batt_w is not None:
+                home_consumption_w = max(0, int(total_solar_w) + active_power - live_batt_w)
+            else:
+                home_consumption_w = max(0, int(total_solar_w) + active_power)
+        else:
+            if live_batt_w is not None:
+                home_consumption_w = max(0, active_power - live_batt_w)
+            else:
+                home_consumption_w = max(0, active_power)
 
         # A16: per-phase W (3-phase plants only); scale so sum matches active_power.
         power_l1_w, power_l2_w, power_l3_w, phase_warn = compute_phase_powers(
@@ -722,25 +765,6 @@ def run_poll():
         tot_import = float(p1_data.get('total_power_import_kwh') or 0.0)
         tot_export = float(p1_data.get('total_power_export_kwh') or 0.0)
         cap_peak = int(p1_data.get('montly_power_peak_w') or 0)
-
-        # B1: copy closed-minute Marstek snap into readings (poller never INSERTs readings).
-        batt_power = batt_soc = batt_chg = batt_dis = None
-        if site_config.integration_active(active_check, 'marstek'):
-            ensure_warehouse_battery_schema(conn)
-            minute_ts = int(now.replace(second=0, microsecond=0).timestamp())
-            # Prefer previous closed minute (poller finalizes at minute rollover).
-            snap = conn.execute(
-                """
-                SELECT battery_power_w, battery_soc_pct, battery_chg_kwh, battery_dis_kwh
-                FROM marstek_minute_snap
-                WHERE ts IN (?, ?)
-                ORDER BY ts DESC
-                LIMIT 1
-                """,
-                (minute_ts - 60, minute_ts),
-            ).fetchone()
-            if snap is not None:
-                batt_power, batt_soc, batt_chg, batt_dis = snap
 
         # 8. Commit to Database
         try:

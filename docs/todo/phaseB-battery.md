@@ -1,8 +1,8 @@
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1** / **B1b** **Done** (2026-12-01). **B1c** kickoff locks complete (await `implement` / `patch`). **B2** architecture & policy design **100% locked** (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`). Hardware-probe items (`Q6.3`, `Q6.4`, `Q1.3` firmware gate) remain until Venus E 3.0 probe closes for **B2**.
+**Status:** **B1** / **B1b** / **B1c** / **B1c2** **Done** (2026-12-01). **B1d** kickoff (warehouse SOC → analytics). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`); hardware-probe items remain for **B2**.
 
-**Last updated:** 2026-12-01 (**B1c** kickoff locked)
+**Last updated:** 2026-12-01 (**B1c** family closed; **B1d** kickoff)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -18,21 +18,25 @@
 * [5. Scenario 3 — Tariffs & Grid-Charging (Q5.x — Locked)](#5-scenario-3--tariffs--grid-charging-q5x--locked)
 * [6. B1 — Observe (Done)](#6-b1--observe-done)
 * [6b. B1b — Remaining graphs (Done)](#6b-b1b--remaining-graphs-done)
-* [6c. B1c — Richer `/marstek` live status (Queued)](#6c-b1c--richer-marstek-live-status-queued)
+* [6c. B1c — Richer `/marstek` live status (Done)](#6c-b1c--richer-marstek-live-status-done)
+* [6d. B1c2 — Index hero Battery + chart colors (Done)](#6d-b1c2--index-hero-battery--chart-colors-done)
+* [6e. B1d — Warehouse SOC into analytics (kickoff)](#6e-b1d--warehouse-soc-into-analytics-kickoff)
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
 
 ---
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1` / `B1b` (Done) → `W1` → **`B1c`** (richer `/marstek` status) → `B2` (Policy Engine) → `B3+` (Euro/ROI) → `Ops9` → `Ops7`.  
-*(Note: B2 depends on soak baselines + hardware Modbus probe, not on W1. **B1c** stays after **W1** — do not pull ahead.)*
+**Global Pipeline:** `B1` / `B1b` / `B1c` / `B1c2` (Done) → **`B1d`** (warehouse SOC → analytics) → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.  
+*(Note: B2 depends on soak baselines + hardware Modbus probe, not on W1.)*
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
 | **B1** | **Done** 2026-12-01 | Observe: poller/watchdog, `marstek_raw.db`, dual-write, `/marstek`, index G1/G3/G5/G6/G9. No policy writes. |
 | **B1b** | **Done** 2026-12-01 | Analytics G2/G4/G5 + summary G7 + top-n G8; inactive history + `Battery inactive` chip. |
-| **B1c** | Kickoff locked (await implement) | `/marstek` ship-all provideable live/today rows; ±50 W deadband shown; English; no house/€/writes. |
+| **B1c** | **Done** 2026-12-01 | Rich `/marstek` + collapsed 1 s graph (Battery / P1 grid / SOC). Family closed. |
+| **B1c2** | **Done** 2026-12-01 | Index hero equation + share bars + fixed role palette. |
+| **B1d** | **Kickoff** 2026-12-01 | bugfix: reliable minute SOC/W into `readings` + analytics paint (not 1 s→explorer). |
 | **B2** | Design locked (queued) | Own policy engine UI at `/marstek` + Modbus control + SQLite intent. |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 
@@ -302,11 +306,20 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 
 ---
 
-## 6c. B1c — Richer `/marstek` live status (Queued)
+## 6c. B1c — Richer `/marstek` live status (Done)
 
-**Status:** Kickoff **locked** **2026-12-01** — await operator `implement` / `patch`.  
-**Depends on:** **B1** Done (poller + `/marstek` shell). Sequence after **W1**. Not a duplicate of **B1b** or **B2**.  
-**Out of scope (operator):** Marstek-app house diagram / cartoon flow graphic; €; control writes.
+**Status:** **Done** **2026-12-01**.  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek observe.  
+**Depends on:** **B1** Done. Shipped on operator `implement` (ahead of queued **W1**).  
+**Out of scope:** house diagram; €; control writes; app net-vs-PV charge split.
+
+### Shipped summary
+* `marstek/registers.py`: capacity **32105**, daily/monthly energy, batt I, work mode **43000**, Hold deadband **±50 W**, pack-energy helpers; soft-fail optional Modbus chunks.
+* `marstek/poller.py`: rich `marstek_live_json` (state, remaining/usable/headroom, counters, P1 + latest `readings.solar_power`, house derived); 1 s raw + minute snap.
+* `marstek/index.php`: Live / Pack / Power flows / Today / Config; English; **no meta-refresh** (reload for tiles); deadband shown; today = Modbus daily + `daily_history` / readings integral.
+* Collapsed **Live 1 s graph**: Battery L6 + **P1 grid total** + SOC from `marstek_raw` (2/5/10 min; Refresh + Live 5 s / auto-off 10 min; destroy on collapse).
+
+**Close-out (2026-12-01):** B1c observe-UI family complete with B1c2. Product truth in [`architecture.md`](../architecture.md). **B1d** takes warehouse SOC→analytics (separate). Operator may archive phase sections 6/6b/6c/6d offline when convenient (file still holds B2+).
 
 ### Verbatim (operator) — intake
 > **2026-12-01** — can you add info like this (this is the marstek app) to the marstek status page  
@@ -348,7 +361,7 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 
 | # | Topic | Decision | Lock? |
 |---|---|---|---|
-| **1** | Sequence | **Do not pull B1c ahead of W1.** Keep **W1 → B1c → B2**. (B1 observe already Done / working on unit.) | **locked** |
+| **1** | Sequence | Initially keep after W1; **superseded** by operator `implement` — **B1c shipped ahead of W1**. | **locked** (shipped) |
 | **2** | Today | **Both** sources: (a) Modbus daily chg/dis `33004`/`33006`, (b) P1+solar+battery reconstruction / warehouse day. No claim to match app net-vs-PV split. | **locked** |
 | **3** | Remaining kWh | **No dedicated remaining-kWh register** — do **not** wait for one. **Derive:** `remaining_kWh = SOC/100 × capacity`. Prefer live **32105** capacity; fallback **5.12 kWh** if register missing/bogus. Verify **32105** on unit when implementing. | **locked** |
 | **4** | Hold deadband | Start **±50 W** (L6). **Show the deadband on the status page** (operator-visible). Charge / Discharge / Hold from signed Battery W. | **locked** |
@@ -392,6 +405,120 @@ App savings € → **B3+** · house cartoon · CT green lamp unless a proven si
 
 ---
 
+## 6d. B1c2 — Index hero Battery + chart colors (Done)
+
+**Status:** **Done** **2026-12-01**. Fold into **B1c** family (observe UI), not **B2**.  
+**Product home:** [`docs/architecture.md`](../architecture.md) (index hero + chart palette).
+
+### Verbatim (operator) — intake
+> **2026-12-01** — add the battery charge/discharge power to that top dashboard status as well,  
+> and 2/ make the colors so that each can be distuinguished: these are too close to each other  
+> fold into B1c and kickoff  
+> …  
+> 1: 1 battery card · 2: yes · 3: yes · 4: analytics too  
+> 5: Blue `#0066CC` · Red `#CC0000` · Green `#009933` · Purple `#9933CC` · Orange `#FF8800`
+
+### Assess — verified
+
+**Today (index with solar):** 3 hero cards — Solar, Home Consumption, Net Grid Flow. Live Battery W + SOC sit under the pulse chart when Marstek active — **not** in the top pillar row.
+
+**Chart colors (too close):** Self-sufficient / Grid / Battery / SOC all blue–violet–sky.
+
+**Data for Battery pillar:** `$liveBatteryW` / `$liveBatterySoc` when Marstek active; L6; Hold ±50 W (B1c).
+
+### Kickoff Q&A
+
+| # | Topic | Decision | Lock? |
+|---|---|---|---|
+| **1** | Hero card | **One** Battery card: signed L6 W + Charge/Discharge/Hold + SOC | **locked** |
+| **2** | Visibility | Only when Marstek **active** | **locked** |
+| **3** | Layout | Hero equation **Solar + Grid [− Battery] = Home** (gutter `+`/`−`/`=` on md+; stack hides ops) | **locked** |
+| **4** | Color scope | Index pulse **and** analytics explorer (shared tokens) | **locked** |
+| **5** | Progressive palette | N series → slots 1..N of Blue→Red→Green→Orange→Purple→Black (hex below) | **locked** |
+| **5b** | Role → slot | Fixed semantic map; not recolored when series count changes | **locked** (implement) |
+
+### Progressive palette (operator)
+
+| Slot | Colour | Hex |
+|---|---|---|
+| 1 | Blue | `#0072B2` |
+| 2 | Red | `#D62728` |
+| 3 | Green | `#2CA02C` |
+| 4 | Orange | `#FF7F0E` |
+| 5 | Purple | `#9467BD` |
+| 6 | Black | `#000000` |
+
+### Role → slot (best proposal)
+
+| Priority | Role | Slot / hex |
+|---|---|---|
+| 1 | Home / Self-sufficient | Blue `#0072B2` |
+| 2 | Grid (import) | Red `#D62728` |
+| 3 | Surplus (export) | Green `#2CA02C` |
+| 4 | Battery (L6 + hero card) | Orange `#FF7F0E` |
+| 5 | Solar | Purple `#9467BD` |
+| 6 | SOC | Black `#000000` |
+
+**Phases (4 lines):** Sum=Blue, L1=Red, L2=Green, L3=Orange.
+
+**Hero cards when Marstek active:** Solar=Purple · Home=Blue · Grid=Red/Green by import/export · Battery=Orange.
+
+**Why fixed role→slot (not “paint order = first N”):** if Classic Home+Solar used Blue+Red, Solar would jump to Purple whenever Battery appears. Fixed map keeps Battery always Orange, Grid always Red, etc.; unused slots are simply omitted. Still uses only this six-color set.
+
+### Shipped summary
+* `hp_chart_palette()` / `hp_battery_power_state()` in `site_settings.php`.
+* Index: hero **Solar + Grid − Battery = Home** (signed Grid/Battery; gutter ops); Home/Solar **100% share bars**; Charge/Discharge/Hold ±50 W; SOC footer.
+* `/marstek`: collapsed 1 s graph (2/5/10 min; Refresh + Live 5 s / auto-off 10 min) from `marstek_raw`.
+* Index + analytics: Apex series, legends, tooltips use fixed role hexes (Home/Self Blue, Grid Red, Surplus Green, Battery Orange, Solar Purple, SOC Black; Phases Sum/L1/L2/L3 = Blue/Red/Green/Orange).
+
+---
+
+## 6e. B1d — Warehouse SOC into analytics (kickoff)
+
+**Status:** **Kickoff** **2026-12-01** (coding gated on `implement` / `patch`).  
+**Size:** S–M  
+**Depends on:** **B1b** / **B1c** Done (overlay + raw SOC exist).  
+**Product home (after ship):** [`docs/architecture.md`](../architecture.md) § Marstek observe / analytics Battery.  
+**Out of scope:** Pointing analytics at `marstek_raw` 1 s; new 1 s→5 min aggregator; B2 control; changing L6.
+
+### Verbatim (operator) — intake
+> **2026-12-01** — close B1C and triage/kickoff B1d with this "getting 1 s SOC into analytics"
+
+(Prior assess context in chat: `/marstek` 1 s graph shows SOC; analytics explorer still missing/blank SOC line; path is minute snap → logger → `readings`, not raw→explorer.)
+
+### Verified facts
+* `/marstek` graph reads **`marstek_samples_1s`** (`soc_pct`, `ac_power_w`, `p1_grid_w`, …).
+* Analytics explorer reads **`readings` / `history_5min`** (`battery_soc_pct`, `battery_power_w`) via `explorer_chart.php` — **not** `marstek_raw`.
+* Poller writes **`marstek_minute_snap`** each completed minute; **`logger.py`** copies snap into `readings` (~1/min) with `INSERT OR IGNORE` (risk: row exists without battery cols → forever null).
+* `history_5min.battery_*` filled by **`rollup.py -daily` / `-buildall`** as **AVG** of 1-min `readings` in the bucket — no direct 1 s→5 min path.
+* Explorer Apex Battery/SOC overlay + dual-axis paint fixes live in git (`chart_yaxis.js?v=a30e`, mixed `chart.type` line); NAS/cache may still serve older JS.
+
+### Intended fix path (not 1 s into analytics)
+1. Prove / harden **minute SOC+W → `readings`** (upsert battery cols if needed).  
+2. Deploy/sync analytics + `chart_yaxis.js?v=a30e`; confirm black SOC + orange Battery on Exchange/Balance.  
+3. 5-min history remains rollup of `readings` (unchanged contract).
+
+### Kickoff Q&A
+
+| # | Topic | Proposal | Lock? |
+|---|---|---|---|
+| **1** | SoT | Keep warehouse path only (`snap` → `readings` → explorer / rollup). **Do not** attach explorer to `marstek_raw`. | **locked** (kickoff) |
+| **2** | Logger | If `readings` minute row exists without battery: **UPDATE** `battery_*` from snap (fix `INSERT OR IGNORE` hole). | **locked** (kickoff) |
+| **3** | Scope | Battery W + SOC% on analytics (all views that already append overlays); index pulse already has Battery W — include SOC on pulse only if already in series / cheap; default **analytics first**. | **ask** |
+| **4** | DoD smoke | NAS SQL: recent `readings` with non-null `battery_soc_pct`; analytics 15 m / Today shows SOC line + right axis; Network `chart_yaxis.js?v=a30e` (or newer). | **locked** (kickoff) |
+| **5** | Backfill | No backfill from 1 s raw into historical `readings` unless operator asks (optional later). | **locked** default **no** |
+
+### Open before `implement`
+1. **Index pulse:** add SOC series on live 2 h chart this phase, or analytics-only?  
+2. Optional: one-shot SQL/operator check on DS723 before coding — **yes / skip**?
+
+### DoD (draft)
+* [ ] Logger (or equivalent) reliably fills `readings.battery_soc_pct` / `battery_power_w` for Marstek-active minutes.  
+* [ ] Analytics explorer paints Battery + SOC when warehouse has samples (Exchange + Balance smoke).  
+* [ ] Docs: architecture path snap→readings→explorer clear; no claim that analytics reads 1 s.  
+* [ ] No new 1 s→5 min pipeline.
+
+---
 
 ## 7. B3+ — Future Roadmap (Queued)
 

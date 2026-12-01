@@ -77,7 +77,7 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
       - Weather (`weather.php`): explorer + Week / Month / Year / **All years** from daily/monthly **averages** (A27); Records = wind speed max, module hi/lo, radiation max.
       - Cross-navigation between hubs.
 - [x] Day Explorer on `analytics.php` (**A5b** + **A19** + **A29** + **A30**):
-      - Exchange / Balance / Classic / Phases explorer: rolling presets plus calendar-day **Today** (default; chip after 24 h); day pan with arrow caps; mixed 1-min / 5-min (rule V) for ≤24 h; **>24 h / 7d = 5-min only**. View-slimmed `ajax=explorer`; cheap `ajax=range` (does not block explorer). Serial Apex mounts; compare deferred after explorer. Left **W** axis re-domained on each view paint (`chart_yaxis.js`; SOC dual-axis via `seriesName`).
+      - Exchange / Balance / Classic / Phases explorer: rolling presets plus calendar-day **Today** (default; chip after 24 h); day pan with arrow caps; mixed 1-min / 5-min (rule V) for ≤24 h; **>24 h / 7d = 5-min only**. View-slimmed `ajax=explorer`; cheap `ajax=range` (does not block explorer). Serial Apex mounts; compare deferred after explorer. Left **W** axis re-domained on each view paint (`chart_yaxis.js`; SOC dual-axis via `seriesName` + mixed line/area + `fillTo: origin`).
 - [x] Two-Day Overlay on `analytics.php` (loads after explorer; A29).
 - [x] Summary period views (`summary.php`):
       - Week, month, year, then **All years** last (lifetime bars vs live `expected_monthly` PVGIS; week/month use daily-share line; omit PVGIS when expected is 0).

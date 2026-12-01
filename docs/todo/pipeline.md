@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-01 (**A30** Done; **B1** / **B1b** Done; Sequence **W1** → **B1c** → **B2+**)
+**Last updated:** 2026-12-01 (**B1c** family closed; **B1d** kickoff; Sequence **B1d** → **W1** → **B2+**)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -47,7 +47,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **A5b** | Explorer + index 2h pulse; mixed 1/5-min V; Exchange default; CSV→Settings; drop telemetry — **2026-10-27** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **P2** | Closed as duplicate of **P1** (same ennexOS / `portal.sma.energy` login; no second Classic plant) — **2026-10-27** — [`phaseP-portals.md`](phaseP-portals.md) |
 | **P1** | Sunny Portal / ennexOS PV: `sunnyportal_pull.py` → `sunnyportal_pv_5min`; rollup empty-fill; `.env` cleanup. Non-PV after `-probe` out until re-triaged — **2026-10-28** — [`phaseP-portals.md`](phaseP-portals.md) · [`architecture.md`](../architecture.md) |
-| **A12** | Capacity peak on summary + top-n (Fluvius `piekvermogen` + live P1 open month) — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md)
+| **A12** | Capacity peak on summary + top-n (Fluvius `piekvermogen` + live P1 open month) — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **Ops6** | Task Scheduler daily 00:05 `rollup.py -daily` — **2026-10-28** — [`roadmap.md`](../roadmap.md) · [`deploy.md`](../deploy.md) |
 | **A16** | Per-phase W on `readings` + logger scale to `active_power` — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **A17** | Per-phase W on `history_5min` via downsample — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
@@ -71,7 +71,9 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **A29** | bugfix: analytics.php graph load (cheap range, defer compare, slim explorer, >24h 5-min) — **2026-11-24** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **B1** | Marstek observe: 1 s `marstek_raw.db` + poller/watchdog + `/marstek` + index battery graphs; no policy — **2026-12-01** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
 | **B1b** | Remaining graphs: analytics Battery/SOC/Balance + summary/top-n Battery — **2026-12-01** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
-| **A30** | bugfix: explorer / pulse Y-axis rescale on view switch (`chart_yaxis.js` seriesName dual-axis; no tickAmount) — **2026-12-01** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
+| **A30** | bugfix: explorer / pulse Y-axis rescale (`chart_yaxis.js` min/max; SOC dual-axis; no tickAmount) — **2026-12-01** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
+| **B1c** | `/marstek` rich live status + collapsed 1 s graph (Battery / P1 grid / SOC) — **2026-12-01** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
+| **B1c2** | Index hero equation + share bars + fixed chart palette — **2026-12-01** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
 
 ---
 
@@ -79,8 +81,8 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | # | Status | Size | Id | What | Detail |
 |---|---|---|---|---|---|
-| 1 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| 2 | open | M | **B1c** | `/marstek` richer live status (energy in pack, charge/discharge/hold, power flows; no house diagram) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 1 | open | S–M | **B1d** | bugfix: warehouse SOC/W into analytics (`snap`→`readings` harden + explorer paint; not 1 s raw) | [`phaseB-battery.md`](phaseB-battery.md) §6e |
+| 2 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | 3 | open | L | **B2** | Battery policy engine (own UI) + Modbus control + homepower contract | [`phaseB-battery.md`](phaseB-battery.md) |
 | 4 | open | M | **Ops9** | Setup Ops5 `power_db_backup` on Synology **Sofie** | [`roadmap.md`](../roadmap.md) § Ops9 · [`deploy.md`](../deploy.md) |
 | 5 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
@@ -106,6 +108,6 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
 | **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A30** Done — move file offline when convenient) |
-| **B** | Marstek battery: observe Done; **B1c** status richness queued; policy engine next | [`phaseB-battery.md`](phaseB-battery.md) (**B1** / **B1b** Done; **B1c** / **B2** queued) |
+| **B** | Marstek battery: B1–B1c2 Done; **B1d** kickoff; B2+ queued | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |

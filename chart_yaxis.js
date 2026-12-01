@@ -2,7 +2,10 @@
 /**
  * A30 (revised): left-axis W domain for explorer / pulse.
  * - No tickAmount (Apex plot/label drift).
- * - Dual-axis: one yaxis entry per power seriesName sharing min/max; SOC opposite 0-100.
+ * - Domain from all power series (incl. Battery); explicit min/max (no Apex autoscale).
+ * - Dual-axis with SOC: one left-axis config per power seriesName (shared min/max) + SOC
+ *   opposite 0-100. Requires chart.type 'line' with per-series type area|line (mixed charts).
+ * - plotOptions.area.fillTo = 'origin' so bipolar areas fill to 0, not the axis floor.
  */
 (function (global) {
     'use strict';
@@ -286,9 +289,18 @@
             }
         }
 
+        // Bipolar area charts: fill toward 0, not the panel floor (Apex default 'end'
+        // with an explicit negative min paints Surplus as a band on the axis bottom).
+        if (!options.plotOptions) {
+            options.plotOptions = {};
+        }
+        options.plotOptions.area = Object.assign({}, options.plotOptions.area || {}, {
+            fillTo: 'origin'
+        });
+
         if (socSeries && powerSeries.length) {
-            // Apex multi-axis: one config per power seriesName, same min/max; SOC opposite.
-            // Avoid yaxisIndex-only dual axis (primary autoscale ignores L1/L3).
+            // Apex multi-axis: bind by seriesName (index-matching with 2 axes + 4 series
+            // wrongly puts Surplus on the SOC scale). Shared W domain on every power axis.
             const yaxes = [];
             for (let i = 0; i < powerSeries.length; i++) {
                 const s = powerSeries[i];
@@ -306,7 +318,11 @@
                 });
             }
             delete socSeries.yaxisIndex;
-            const ySocPrev = Array.isArray(options.yaxis) && options.yaxis[1] ? options.yaxis[1] : null;
+            const ySocPrev = Array.isArray(options.yaxis) && options.yaxis[1]
+                ? options.yaxis[1]
+                : (Array.isArray(options.yaxis)
+                    ? options.yaxis[options.yaxis.length - 1]
+                    : null);
             yaxes.push(Object.assign({}, ySocPrev || {}, {
                 seriesName: 'SOC',
                 opposite: true,
@@ -341,6 +357,7 @@
                 forceNiceScale: false,
                 labels: wattLabels
             });
+            delete options.yaxis.seriesName;
             if (nonNegative && options.yaxis.min === undefined) {
                 options.yaxis.min = 0;
             }

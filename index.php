@@ -28,6 +28,7 @@ $smaIntegrationActive = hp_integration_active($hpSettings, 'sma', $hpStored);
 $webboxIntegrationActive = hp_integration_active($hpSettings, 'sunnywebbox', $hpStored);
 $marstekIntegrationActive = hp_integration_active($hpSettings, 'marstek', $hpStored);
 $showLiveYield = $smaIntegrationActive || $webboxIntegrationActive;
+$hpPalette = hp_chart_palette();
 
 // Raw Meter Registers: optional built-in rows + flagged virtual meters (A21) + header timestamp (A28).
 $rawShowImportT1 = hp_raw_show_optional($hpSettings, 'raw_show_import_t1');
@@ -415,7 +416,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
-    <script src="chart_yaxis.js?v=a30c"></script>
+    <script src="chart_yaxis.js?v=a30e"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col; }
@@ -558,63 +559,125 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     <?php endif; ?>
 
     <?php if ($hasSolar): ?>
-    <!-- WITH SOLAR: Three-Pillar Hero -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+    <?php
+        $isExporting = $p1['active_power_w'] < 0;
+        $battState = hp_battery_power_state($liveBatteryW, 50);
+        $battHeroColor = $hpPalette['battery'];
+        if ($battState === 'Discharge') {
+            $battHeroColor = $hpPalette['grid']; // red accent when discharging
+        } elseif ($battState === 'Hold') {
+            $battHeroColor = '#64748b';
+        }
+        // B1c2: house = solar + grid - battery (L6). Prefer live battery W on the page.
+        $homeDisplayW = (float)($calc['home_consumption_w'] ?? 0);
+        if ($marstekIntegrationActive && $liveBatteryW !== null) {
+            $homeDisplayW = max(0, (float)$calc['total_solar_w'] + (float)$p1['active_power_w'] - (float)$liveBatteryW);
+        }
+        $selfConsump = min((float)$calc['total_solar_w'], $homeDisplayW);
+        $selfPct = $homeDisplayW > 0 ? ($selfConsump / $homeDisplayW) * 100 : 0;
+        $solarWHero = (float)$calc['total_solar_w'];
+        $gridWHero = (float)$p1['active_power_w'];
+        $battWHero = ($marstekIntegrationActive && $liveBatteryW !== null) ? (float)$liveBatteryW : null;
+        $homeFeeds = hp_home_feed_shares_w($solarWHero, $gridWHero, $battWHero, $homeDisplayW);
+        $solarDest = hp_solar_dest_shares_w($solarWHero, $homeDisplayW, $gridWHero, $battWHero);
+        $homeBarHtml = '';
+        if ($homeFeeds !== null) {
+            $homeBarHtml = hp_hero_share_bar_html([
+                ['label' => 'Solar', 'color' => $hpPalette['solar'], 'watts' => $homeFeeds['solar']],
+                ['label' => 'Grid', 'color' => $hpPalette['grid'], 'watts' => $homeFeeds['grid']],
+                ['label' => 'Battery', 'color' => $hpPalette['battery'], 'watts' => $homeFeeds['battery']],
+            ], $homeDisplayW);
+        }
+        $solarBarHtml = '';
+        if ($solarDest !== null) {
+            $solarBarHtml = hp_hero_share_bar_html([
+                ['label' => 'Home', 'color' => $hpPalette['home'], 'watts' => $solarDest['home']],
+                ['label' => 'Battery', 'color' => $hpPalette['battery'], 'watts' => $solarDest['battery']],
+                ['label' => 'Grid', 'color' => $hpPalette['surplus'], 'watts' => $solarDest['grid']],
+            ], $solarWHero);
+        }
+        // Gutter ops between hero W numbers (md+). Hidden when cards stack.
+        $heroOpClass = 'hidden md:flex items-center justify-center shrink-0 px-0.5 text-4xl lg:text-5xl font-black text-slate-300 select-none leading-none';
+    ?>
+    <!-- WITH SOLAR: Solar + Grid [- Battery] = Home (L6). Ops between cards on md+. -->
+    <div class="flex flex-col md:flex-row md:items-stretch gap-4 md:gap-2" role="group" aria-label="Home = Solar + Grid<?= $marstekIntegrationActive ? ' - Battery' : '' ?>">
         <!-- 1. Solar Generation -->
-        <div class="card border-t-4 border-t-amber-400 justify-between">
-            <h2 class="card-title"><i data-lucide="sun" class="w-4 h-4 text-amber-500"></i> Solar Generation</h2>
+        <div class="card justify-between flex-1 min-w-0" style="border-top:4px solid <?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>">
+            <h2 class="card-title"><i data-lucide="sun" class="w-4 h-4" style="color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"></i> Solar Generation</h2>
             <div class="flex flex-col items-center justify-center py-4">
-                <div class="text-5xl font-black tracking-tight text-amber-500">
+                <div class="text-5xl font-black tracking-tight" style="color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>">
                     <?= num($calc['total_solar_w'], 0) ?> <span class="text-2xl font-normal text-slate-400">W</span>
                 </div>
-                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700">
+                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold" style="background:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>1a;color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>">
                     <i data-lucide="sun" class="w-3.5 h-3.5"></i> Active Generation
                 </div>
+                <?= $solarBarHtml ?>
             </div>
-            <div class="pt-3 border-t border-slate-100 flex justify-between text-xs text-slate-500">
-                <span>Today's Yield:</span>
-                <strong class="text-slate-800"><?= num($calc['today_solar_kwh'], 2) ?> kWh</strong>
-            </div>
-        </div>
-
-        <!-- 2. Home Consumption -->
-        <div class="card border-t-4 border-t-indigo-500 justify-between">
-            <h2 class="card-title"><i data-lucide="home" class="w-4 h-4 text-indigo-500"></i> Home Consumption</h2>
-            <div class="flex flex-col items-center justify-center py-4">
-                <div class="text-5xl font-black tracking-tight text-indigo-600">
-                    <?= num($calc['home_consumption_w'], 0) ?> <span class="text-2xl font-normal text-slate-400">W</span>
-                </div>
-                <?php
-                    $selfConsump = min($calc['total_solar_w'], $calc['home_consumption_w']);
-                    $selfPct = $calc['home_consumption_w'] > 0 ? ($selfConsump / $calc['home_consumption_w']) * 100 : 0;
-                ?>
-                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700">
-                    <i data-lucide="zap" class="w-3.5 h-3.5"></i>
-                    <?= num($selfPct, 0) ?>% Solar powered
-                </div>
-            </div>
-            <div class="pt-3 border-t border-slate-100 flex justify-between text-xs text-slate-500">
-                <span>Direct self-consumption:</span>
-                <strong class="text-slate-800"><?= num($selfConsump, 0) ?> W</strong>
+            <div class="pt-3 border-t border-slate-100 text-xs text-slate-500">
+                Today's Yield: <strong class="text-slate-800"><?= num($calc['today_solar_kwh'], 2) ?> kWh</strong>
             </div>
         </div>
 
-        <!-- 3. Net Grid Flow -->
-        <div class="card border-t-4 border-t-blue-500 justify-between">
-            <h2 class="card-title"><i data-lucide="arrow-down-up" class="w-4 h-4 text-blue-500"></i> Net Grid Flow</h2>
+        <div class="<?= htmlspecialchars($heroOpClass, ENT_QUOTES, 'UTF-8') ?>" aria-hidden="true">+</div>
+
+        <!-- 2. Net Grid Flow (signed: term in Home = Solar + Grid - Battery) -->
+        <div class="card justify-between flex-1 min-w-0" style="border-top:4px solid <?= htmlspecialchars($isExporting ? $hpPalette['surplus'] : $hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>">
+            <h2 class="card-title"><i data-lucide="arrow-down-up" class="w-4 h-4" style="color:<?= htmlspecialchars($isExporting ? $hpPalette['surplus'] : $hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"></i> Net Grid Flow</h2>
             <div class="flex flex-col items-center justify-center py-4">
-                <?php $isExporting = $p1['active_power_w'] < 0; ?>
-                <div class="text-5xl font-black tracking-tight <?= $isExporting ? 'text-emerald-600' : 'text-blue-600' ?>">
-                    <?= num(abs($p1['active_power_w']), 0) ?> <span class="text-2xl font-normal text-slate-400">W</span>
+                <div class="text-5xl font-black tracking-tight" style="color:<?= htmlspecialchars($isExporting ? $hpPalette['surplus'] : $hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>">
+                    <?= num($p1['active_power_w'], 0) ?> <span class="text-2xl font-normal text-slate-400">W</span>
                 </div>
-                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold <?= $isExporting ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700' ?>">
+                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold" style="background:<?= htmlspecialchars($isExporting ? $hpPalette['surplus'] : $hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>1a;color:<?= htmlspecialchars($isExporting ? $hpPalette['surplus'] : $hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>">
                     <i data-lucide="<?= $isExporting ? 'arrow-down-left' : 'arrow-up-right' ?>" class="w-3.5 h-3.5"></i>
                     <?= $isExporting ? 'Injecting surplus' : 'Importing from grid' ?>
                 </div>
             </div>
-            <div class="pt-3 border-t border-slate-100 flex justify-between text-xs text-slate-500">
-                <span>Active Tariff:</span>
-                <strong class="text-slate-800"><?= $p1['active_tariff'] == 1 ? 'Peak' : 'Off-peak' ?></strong>
+            <div class="pt-3 border-t border-slate-100 text-xs text-slate-500">
+                Active Tariff: <strong class="text-slate-800"><?= $p1['active_tariff'] == 1 ? 'Peak' : 'Off-peak' ?></strong>
+            </div>
+        </div>
+
+        <?php if ($marstekIntegrationActive): ?>
+        <div class="<?= htmlspecialchars($heroOpClass, ENT_QUOTES, 'UTF-8') ?>" aria-hidden="true">&minus;</div>
+
+        <!-- 3. Battery (L6) -->
+        <div class="card justify-between flex-1 min-w-0" style="border-top:4px solid <?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>">
+            <h2 class="card-title"><i data-lucide="battery-charging" class="w-4 h-4" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></i> Battery</h2>
+            <div class="flex flex-col items-center justify-center py-4">
+                <div class="text-5xl font-black tracking-tight" style="color:<?= htmlspecialchars($battHeroColor, ENT_QUOTES, 'UTF-8') ?>">
+                    <?= $liveBatteryW !== null ? num($liveBatteryW, 0) : '—' ?>
+                    <?php if ($liveBatteryW !== null): ?><span class="text-2xl font-normal text-slate-400">W</span><?php endif; ?>
+                </div>
+                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold" style="background:<?= htmlspecialchars($battHeroColor, ENT_QUOTES, 'UTF-8') ?>1a;color:<?= htmlspecialchars($battHeroColor, ENT_QUOTES, 'UTF-8') ?>">
+                    <i data-lucide="activity" class="w-3.5 h-3.5"></i>
+                    <?= htmlspecialchars($battState, ENT_QUOTES, 'UTF-8') ?>
+                    <span class="font-normal opacity-80">±50 W</span>
+                </div>
+            </div>
+            <div class="pt-3 border-t border-slate-100 text-xs text-slate-500" title="State of Charge (%)">
+                SOC: <strong class="text-slate-800"><?= $liveBatterySoc !== null ? hp_h(number_format($liveBatterySoc, 1)) . '%' : '—' ?></strong>
+            </div>
+            <p class="text-[10px] text-slate-400 mt-1 text-center">+ charge / - discharge (L6)</p>
+        </div>
+        <?php endif; ?>
+
+        <div class="<?= htmlspecialchars($heroOpClass, ENT_QUOTES, 'UTF-8') ?>" aria-hidden="true">=</div>
+
+        <!-- 4. Home Consumption (result) -->
+        <div class="card justify-between flex-1 min-w-0" style="border-top:4px solid <?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>">
+            <h2 class="card-title"><i data-lucide="home" class="w-4 h-4" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"></i> Home Consumption</h2>
+            <div class="flex flex-col items-center justify-center py-4">
+                <div class="text-5xl font-black tracking-tight" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>">
+                    <?= num($homeDisplayW, 0) ?> <span class="text-2xl font-normal text-slate-400">W</span>
+                </div>
+                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold" style="background:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>1a;color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>">
+                    <i data-lucide="zap" class="w-3.5 h-3.5"></i>
+                    <?= num($selfPct, 0) ?>% Solar powered
+                </div>
+                <?= $homeBarHtml ?>
+            </div>
+            <div class="pt-3 border-t border-slate-100 text-xs text-slate-500">
+                Direct self-consumption: <strong class="text-slate-800"><?= num($selfConsump, 0) ?> W</strong>
             </div>
         </div>
     </div>
@@ -931,49 +994,49 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                 </a>
                 <div id="liveChartLegendClassic" class="flex items-center gap-3 text-xs <?= $chartView === 'classic' ? '' : 'is-hidden' ?>">
                     <?php if ($hasSolar): ?>
-                        <span class="inline-flex items-center gap-1.5 text-indigo-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-indigo-500"></span> Home Load (W)</span>
-                        <span class="inline-flex items-center gap-1.5 text-amber-500 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span> Solar Output (W)</span>
+                        <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"></span> Home Load (W)</span>
+                        <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"></span> Solar Output (W)</span>
                     <?php else: ?>
-                        <span class="inline-flex items-center gap-1.5 text-blue-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span> Grid Import (> 0 W)</span>
-                        <span class="inline-flex items-center gap-1.5 text-emerald-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Solar Export (< 0 W)</span>
+                        <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"></span> Grid Import (> 0 W)</span>
+                        <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"></span> Solar Export (< 0 W)</span>
                     <?php endif; ?>
                 </div>
                 <div id="liveChartLegendBalance" class="flex flex-wrap items-center gap-2 text-xs <?= $chartView === 'balance' ? '' : 'is-hidden' ?>">
-                    <span class="inline-flex items-center gap-1.5 text-blue-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span> Self-sufficient</span>
-                    <span class="inline-flex items-center gap-1.5 text-violet-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-violet-600"></span> Grid</span>
-                    <span class="inline-flex items-center gap-1.5 text-emerald-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Surplus</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['self'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['self'], ENT_QUOTES, 'UTF-8') ?>"></span> Self-sufficient</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"></span> Grid</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"></span> Surplus</span>
                     <span class="inline-flex items-center gap-1.5 text-slate-600 font-medium" title="Self-sufficient + Grid (tooltip)">
-                        <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#3b82f6 50%,#7c3aed 50%)"></span> Consumption
+                        <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,<?= htmlspecialchars($hpPalette['self'], ENT_QUOTES, 'UTF-8') ?> 50%,<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?> 50%)"></span> Consumption
                     </span>
                     <span class="inline-flex items-center gap-1.5 text-slate-600 font-medium" title="Self-sufficient + Surplus (tooltip)">
-                        <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#3b82f6 50%,#10b981 50%)"></span> Production
+                        <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,<?= htmlspecialchars($hpPalette['self'], ENT_QUOTES, 'UTF-8') ?> 50%,<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?> 50%)"></span> Production
                     </span>
                 </div>
                 <div id="liveChartLegendPhases" class="flex items-center gap-3 text-xs <?= $chartView === 'phases' ? '' : 'is-hidden' ?>">
-                    <span class="inline-flex items-center gap-1.5 text-slate-500 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-slate-400/50"></span> Sum</span>
-                    <span class="inline-flex items-center gap-1.5 text-indigo-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-indigo-500"></span> L1</span>
-                    <span class="inline-flex items-center gap-1.5 text-amber-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span> L2</span>
-                    <span class="inline-flex items-center gap-1.5 text-rose-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span> L3</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"></span> Sum</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"></span> L1</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"></span> L2</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"></span> L3</span>
                 </div>
                 <div id="liveChartLegendExchange" class="flex items-center gap-3 text-xs <?= $chartView === 'exchange' ? '' : 'is-hidden' ?>">
-                    <span class="inline-flex items-center gap-1.5 text-violet-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-violet-600"></span> Grid</span>
-                    <span class="inline-flex items-center gap-1.5 text-emerald-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Surplus</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"></span> Grid</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"></span> Surplus</span>
                     <?php if ($marstekIntegrationActive): ?>
-                    <span class="inline-flex items-center gap-1.5 text-sky-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-sky-500"></span> Battery (+ charge / - discharge)</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery (+ charge / - discharge)</span>
                     <?php endif; ?>
                 </div>
             </div>
         </div>
         <?php if ($marstekIntegrationActive): ?>
         <div class="mt-3 flex flex-wrap items-center gap-4 text-sm border-t border-slate-100 pt-3">
-            <a href="marstek/" class="inline-flex items-center gap-1.5 font-semibold text-sky-700 hover:underline">
+            <a href="marstek/" class="inline-flex items-center gap-1.5 font-semibold hover:underline" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>">
                 <i data-lucide="battery-charging" class="w-4 h-4"></i> Marstek status
             </a>
-            <span class="text-slate-600">SOC
+            <span class="text-slate-600" title="State of Charge (%)">SOC
                 <strong class="font-mono text-slate-900"><?= $liveBatterySoc !== null ? hp_h(number_format($liveBatterySoc, 1)) . '%' : '—' ?></strong>
             </span>
             <span class="text-slate-600">Battery
-                <strong class="font-mono <?= ($liveBatteryW !== null && $liveBatteryW < 0) ? 'text-amber-700' : 'text-sky-700' ?>">
+                <strong class="font-mono" style="color:<?= htmlspecialchars(($liveBatteryW !== null && $liveBatteryW < 0) ? $hpPalette['grid'] : $hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>">
                     <?= $liveBatteryW !== null ? hp_h((string)$liveBatteryW) . ' W' : '—' ?>
                 </strong>
                 <span class="text-xs text-slate-400">(+ charge / - discharge)</span>
@@ -1502,6 +1565,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     const classicGrid = <?= json_encode($chartGrid) ?>;
     const batteryPowerSeries = <?= json_encode($chartBattery) ?>;
     const hasBatteryChart = <?= $marstekIntegrationActive ? 'true' : 'false' ?>;
+    const HP = <?= json_encode($hpPalette, JSON_UNESCAPED_SLASHES) ?>;
     const balanceData = {
         production: <?= json_encode($chartBalance['production']) ?>,
         consumption: <?= json_encode($chartBalance['consumption']) ?>,
@@ -1524,7 +1588,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     { name: 'Home Consumption', data: classicHome },
                     { name: 'Solar Output', data: classicSolar }
                 ],
-                colors: ['#4f46e5', '#f59e0b'],
+                colors: [HP.home, HP.solar],
                 stroke: { curve: 'straight', width: 2 },
                 fill: {
                     type: 'gradient',
@@ -1540,7 +1604,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             series: [
                 { name: 'Net Grid Power', data: classicGrid }
             ],
-            colors: ['#2563eb'],
+            colors: [HP.grid],
             stroke: { curve: 'straight', width: 2 },
             fill: {
                 type: 'gradient',
@@ -1549,11 +1613,11 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             annotations: {
                 yaxis: [{
                     y: 0,
-                    borderColor: '#10b981',
+                    borderColor: HP.surplus,
                     borderWidth: 1.5,
                     label: {
-                        borderColor: '#10b981',
-                        style: { color: '#fff', background: '#10b981', fontSize: '10px' },
+                        borderColor: HP.surplus,
+                        style: { color: '#fff', background: HP.surplus, fontSize: '10px' },
                         text: '0 W (Grid Neutral)'
                     }
                 }]
@@ -1590,7 +1654,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                 { name: 'Grid', data: grid },
                 { name: 'Surplus', data: surplus }
             ],
-            colors: ['#3b82f6', '#7c3aed', '#10b981'],
+            colors: [HP.self, HP.grid, HP.surplus],
             // HW-like silk edges on stacked bands (Classic stays straight).
             stroke: { curve: 'smooth', width: 0 },
             fill: { type: 'solid', opacity: 0.75 },
@@ -1653,10 +1717,10 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             { name: 'Grid', data: split.grid },
             { name: 'Surplus', data: split.surplus }
         ];
-        const colors = ['#7c3aed', '#10b981'];
+        const colors = [HP.grid, HP.surplus];
         if (hasBatteryChart) {
             series.push({ name: 'Battery', type: 'line', data: finiteXy(batteryPowerSeries) });
-            colors.push('#0ea5e9');
+            colors.push(HP.battery);
         }
         return {
             series: series,
@@ -1746,7 +1810,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                 { name: 'L2', type: 'line', data: l2 },
                 { name: 'L3', type: 'line', data: l3 }
             ],
-            colors: ['#94a3b8', '#6366f1', '#f59e0b', '#f43f5e'],
+            colors: [HP.phase_sum, HP.phase_l1, HP.phase_l2, HP.phase_l3],
             stroke: { curve: 'straight', width: [1, 2, 2, 2] },
             fill: { type: 'solid', opacity: [0.18, 1, 1, 1] },
             annotations: {
@@ -1899,11 +1963,11 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     const prod = stackSafeXy(balanceData.production);
                     const cons = stackSafeXy(balanceData.consumption);
                     const rows = [
-                        ['Production', prod[i] ? prod[i].y : null, '#f59e0b'],
-                        ['Consumption', cons[i] ? cons[i].y : null, '#334155'],
-                        ['Self-sufficient', tipBands.self[i] ? tipBands.self[i].y : null, '#3b82f6'],
-                        ['Grid', tipBands.grid[i] ? tipBands.grid[i].y : null, '#7c3aed'],
-                        ['Surplus', tipBands.surplus[i] ? tipBands.surplus[i].y : null, '#10b981']
+                        ['Production', prod[i] ? prod[i].y : null, HP.solar],
+                        ['Consumption', cons[i] ? cons[i].y : null, HP.home],
+                        ['Self-sufficient', tipBands.self[i] ? tipBands.self[i].y : null, HP.self],
+                        ['Grid', tipBands.grid[i] ? tipBands.grid[i].y : null, HP.grid],
+                        ['Surplus', tipBands.surplus[i] ? tipBands.surplus[i].y : null, HP.surplus]
                     ];
                     let body = '';
                     for (let r = 0; r < rows.length; r++) {
@@ -1932,10 +1996,10 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     const y2 = w.globals.series[2] ? w.globals.series[2][i] : null;
                     const y3 = w.globals.series[3] ? w.globals.series[3][i] : null;
                     const rows = [
-                        ['Sum', ySum, '#94a3b8'],
-                        ['L1', y1, '#6366f1'],
-                        ['L2', y2, '#f59e0b'],
-                        ['L3', y3, '#f43f5e']
+                        ['Sum', ySum, HP.phase_sum],
+                        ['L1', y1, HP.phase_l1],
+                        ['L2', y2, HP.phase_l2],
+                        ['L3', y3, HP.phase_l3]
                     ];
                     let body = '';
                     for (let r = 0; r < rows.length; r++) {
@@ -1957,8 +2021,11 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
         };
         // A30: fit left W axis to all visible power series (Phases Sum + L1/L2/L3, etc.).
         if (typeof hpApplyExplorerPowerYAxis === 'function') {
-            const nonNeg = (cfg.yMin === 0) || (liveChartView === 'balance')
-                || (liveChartView === 'classic' && hasSolar);
+            // Open below 0 when Battery L6 overlay is present (discharge is negative).
+            const nonNeg = !hasBatteryChart && (
+                (cfg.yMin === 0) || (liveChartView === 'balance')
+                || (liveChartView === 'classic' && hasSolar)
+            );
             hpApplyExplorerPowerYAxis(options, {
                 stacked: !!cfg.stacked,
                 nonNegative: nonNeg,

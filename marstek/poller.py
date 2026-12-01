@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # --- file: marstek/poller.py ---
-"""B1 Marstek observe daemon: 1 s Modbus + 2 s P1 -> marstek_raw; minute snap for logger.
+"""B1 / B1c Marstek observe daemon: 1 s Modbus + 2 s P1 -> marstek_raw; minute snap for logger.
 
 DSM (Q1.9):
   Boot:     /volume1/web/run_python.sh /volume1/web/marstek/poller.py
@@ -9,6 +9,7 @@ DSM (Q1.9):
   CLI:      ./watchdog.sh status|start|stop|restart|ensure
 
 Observe only - no charge/discharge setpoints.
+B1c: rich marstek_live_json for /marstek (pack energy, state, flows, daily counters).
 """
 from __future__ import annotations
 
@@ -123,6 +124,36 @@ def _fetch_p1_w(p1_ip: str) -> Optional[int]:
     return None
 
 
+def _latest_solar_w(meter_db: str) -> Optional[int]:
+    """Last logger solar_power (W) from readings; None when absent."""
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(meter_db, timeout=10)
+        try:
+            row = conn.execute(
+                "SELECT solar_power FROM readings ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    if row is None or row[0] is None:
+        return None
+    try:
+        return int(row[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def _u32_energy(bucket: Dict[int, int], addr: int) -> Optional[float]:
+    """Decode uint32 energy at addr/addr+1 when both regs present."""
+    if addr not in bucket or (addr + 1) not in bucket:
+        return None
+    raw = registers.decode_u32(bucket[addr], bucket[addr + 1])
+    return raw * registers.SCALE_ENERGY_KWH
+
+
 def _set_setting(meter_db: str, key: str, value: str) -> None:
     import sqlite3
 
@@ -154,35 +185,55 @@ def _get_setting(meter_db: str, key: str) -> str:
 
 
 def _read_sample(client: ModbusTcpClient) -> Dict[str, Any]:
-    """One observe sample from Modbus; keys match marstek_samples_1s / diag."""
+    """One observe sample from Modbus; keys match marstek_samples_1s / diag / live JSON."""
     bucket: Dict[int, int] = {}
-    for start, count in registers.READ_CHUNKS:
+    for start, count, required in registers.READ_CHUNKS:
         try:
             regs = client.read_holding_registers(start, count)
         except ModbusTcpError:
-            raise
+            if required:
+                raise
+            continue
         for i, val in enumerate(regs):
             bucket[start + i] = val
+
+    if registers.REG_AC_POWER_W not in bucket or registers.REG_SOC_PCT not in bucket:
+        raise ModbusTcpError("Required AC power / SOC registers missing.")
 
     ac_raw = registers.decode_i16(bucket.get(registers.REG_AC_POWER_W, 0))
     dc_raw = registers.decode_i16(bucket.get(registers.REG_BATTERY_POWER_W, 0))
     ac_l6 = registers.ac_power_to_l6(ac_raw)
-    # DC: apply same L6 convention when using AC-side mapping; if AC missing use -dc.
     dc_l6 = registers.ac_power_to_l6(dc_raw)
 
     soc_raw = registers.decode_u16(bucket.get(registers.REG_SOC_PCT, 0))
     soc = soc_raw * registers.SCALE_SOC
 
-    batt_v = registers.decode_u16(bucket.get(registers.REG_BATT_V, 0)) * registers.SCALE_BATT_V
+    batt_v = None
+    if registers.REG_BATT_V in bucket:
+        batt_v = registers.decode_u16(bucket[registers.REG_BATT_V]) * registers.SCALE_BATT_V
+    batt_a = None
+    if registers.REG_BATT_I in bucket:
+        batt_a = registers.decode_i16(bucket[registers.REG_BATT_I]) * registers.SCALE_BATT_I
 
-    chg = registers.decode_u32(
-        bucket.get(registers.REG_TOTAL_CHG_KWH, 0),
-        bucket.get(registers.REG_TOTAL_CHG_KWH + 1, 0),
-    ) * registers.SCALE_ENERGY_KWH
-    dis = registers.decode_u32(
-        bucket.get(registers.REG_TOTAL_DIS_KWH, 0),
-        bucket.get(registers.REG_TOTAL_DIS_KWH + 1, 0),
-    ) * registers.SCALE_ENERGY_KWH
+    capacity_raw = None
+    if registers.REG_CAPACITY_KWH in bucket:
+        capacity_raw = (
+            registers.decode_u16(bucket[registers.REG_CAPACITY_KWH])
+            * registers.SCALE_CAPACITY_KWH
+        )
+    capacity_kwh, capacity_source = registers.normalize_capacity_kwh(capacity_raw)
+    energy = registers.pack_energy_from_soc(soc, capacity_kwh)
+
+    chg = _u32_energy(bucket, registers.REG_TOTAL_CHG_KWH)
+    dis = _u32_energy(bucket, registers.REG_TOTAL_DIS_KWH)
+    daily_chg = _u32_energy(bucket, registers.REG_DAILY_CHG_KWH)
+    daily_dis = _u32_energy(bucket, registers.REG_DAILY_DIS_KWH)
+    monthly_chg = _u32_energy(bucket, registers.REG_MONTHLY_CHG_KWH)
+    monthly_dis = _u32_energy(bucket, registers.REG_MONTHLY_DIS_KWH)
+
+    rte_pct: Optional[float] = None
+    if chg is not None and dis is not None and chg > 0:
+        rte_pct = round(100.0 * dis / chg, 1)
 
     cells: List[float] = []
     for i in range(registers.REG_CELL_COUNT):
@@ -192,7 +243,13 @@ def _read_sample(client: ModbusTcpClient) -> Dict[str, Any]:
         cells.append(registers.decode_i16(raw) * registers.SCALE_CELL_V)
     cell_min = min(cells) if cells else None
     cell_max = max(cells) if cells else None
-    cycles = registers.decode_u16(bucket.get(registers.REG_CYCLES, 0))
+    cell_delta_v = None
+    if cell_min is not None and cell_max is not None:
+        cell_delta_v = round(cell_max - cell_min, 4)
+
+    cycles = None
+    if registers.REG_CYCLES in bucket:
+        cycles = registers.decode_u16(bucket[registers.REG_CYCLES])
 
     fault: Optional[int] = None
     if registers.REG_FAULT_CODE is not None and registers.REG_FAULT_CODE in bucket:
@@ -200,22 +257,74 @@ def _read_sample(client: ModbusTcpClient) -> Dict[str, Any]:
 
     inv_state = bucket.get(registers.REG_INV_STATE)
     work_mode = bucket.get(registers.REG_WORK_MODE)
+    rs485_control = bucket.get(registers.REG_RS485_CONTROL)
+    power_state = registers.power_state_l6(ac_l6, registers.HOLD_DEADBAND_W)
 
     return {
         "ac_power_w": ac_l6,
         "dc_power_w": dc_l6,
         "soc_pct": soc,
         "batt_v": batt_v,
+        "batt_a": batt_a,
         "inv_state": inv_state,
         "work_mode": work_mode,
+        "work_mode_label": registers.decode_work_mode(work_mode),
+        "rs485_control": rs485_control,
         "fault_code": fault,
         "total_chg_kwh": chg,
         "total_dis_kwh": dis,
+        "daily_chg_kwh": daily_chg,
+        "daily_dis_kwh": daily_dis,
+        "monthly_chg_kwh": monthly_chg,
+        "monthly_dis_kwh": monthly_dis,
+        "rte_pct": rte_pct,
+        "capacity_kwh": capacity_kwh,
+        "capacity_source": capacity_source,
+        "remaining_kwh": energy["remaining_kwh"],
+        "usable_kwh": energy["usable_kwh"],
+        "usable_pct": energy["usable_pct"],
+        "headroom_kwh": energy["headroom_kwh"],
+        "soc_floor_pct": registers.SOC_FLOOR_PCT,
+        "power_state": power_state,
+        "hold_deadband_w": registers.HOLD_DEADBAND_W,
         "cell_min_v": cell_min,
         "cell_max_v": cell_max,
+        "cell_delta_v": cell_delta_v,
         "cycles": cycles,
         "temp_c": None,  # no stable temp register in provisional map
     }
+
+
+def _build_live_payload(
+    sample: Dict[str, Any],
+    ts: int,
+    p1_grid_w: Optional[int],
+    solar_w: Optional[int],
+) -> Dict[str, Any]:
+    """Status-page JSON: Modbus sample + P1/solar flows (B1c)."""
+    batt_w = sample.get("ac_power_w")
+    house_w: Optional[int] = None
+    imbalance_w: Optional[int] = None
+    if p1_grid_w is not None and batt_w is not None:
+        # House load (L6): solar + grid - battery. Solar null => treat as 0 for house,
+        # but mark solar_missing so UI can show partial.
+        sol = 0 if solar_w is None else int(solar_w)
+        house_w = int(sol) + int(p1_grid_w) - int(batt_w)
+        if solar_w is not None:
+            imbalance_w = house_w  # derived house; no independent load meter
+    payload = dict(sample)
+    payload.update(
+        {
+            "ts": ts,
+            "fault_label": registers.decode_fault(sample.get("fault_code")),
+            "p1_grid_w": p1_grid_w,
+            "solar_w": solar_w,
+            "house_w": house_w,
+            "imbalance_w": imbalance_w,
+            "solar_missing": solar_w is None,
+        }
+    )
+    return payload
 
 
 def _flush_samples(raw_conn: Any, rows: List[Tuple[Any, ...]]) -> None:
@@ -375,6 +484,8 @@ def run_forever() -> None:
     current_minute = -1
     p1_cache: Optional[int] = None
     p1_last_fetch = 0.0
+    solar_cache: Optional[int] = None
+    solar_last_fetch = 0.0
     link_ok = False
 
     try:
@@ -429,25 +540,18 @@ def run_forever() -> None:
                 p1_cache = _fetch_p1_w(p1_ip)
                 p1_last_fetch = now
 
+            # Latest logger solar every 5 s (SMA/WebBox via readings).
+            if (now - solar_last_fetch) >= 5.0:
+                solar_cache = _latest_solar_w(meter_db)
+                solar_last_fetch = now
+
             try:
                 assert client is not None
                 sample = _read_sample(client)
                 link_ok = True
+                live = _build_live_payload(sample, ts, p1_cache, solar_cache)
                 _set_setting(meter_db, "marstek_link_ok", "1")
-                _set_setting(
-                    meter_db,
-                    "marstek_live_json",
-                    json.dumps(
-                        {
-                            "ts": ts,
-                            "soc_pct": sample.get("soc_pct"),
-                            "ac_power_w": sample.get("ac_power_w"),
-                            "fault_code": sample.get("fault_code"),
-                            "fault_label": registers.decode_fault(sample.get("fault_code")),
-                            "p1_grid_w": p1_cache,
-                        }
-                    ),
-                )
+                _set_setting(meter_db, "marstek_live_json", json.dumps(live))
             except (ModbusTcpError, OSError) as exc:
                 link_ok = False
                 _set_setting(meter_db, "marstek_link_ok", "0")
