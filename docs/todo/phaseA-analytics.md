@@ -58,7 +58,7 @@ A30 closed. Last DoD docs audit: `architecture.md`, `README.md`, `roadmap.md`, `
 
 > implement
 
-Shipped `chart_yaxis.js`: nice min/max only (no tickAmount). Dual-axis = per-power `seriesName` + SOC opposite; Battery/SOC overlays require mixed `chart.type` **line** + `plotOptions.area.fillTo: origin` (area chart.type + 2-axis index bind put Surplus on SOC scale / blanked lines). Smoke Exchange 15m with Battery+SOC.
+Shipped `chart_yaxis.js`: nice min/max only (no tickAmount). Dual-axis = `yaxisIndex` 0=W / 1=SOC (per-power `seriesName` clones blank Battery/SOC lines — do not use). Battery/SOC overlays require mixed `chart.type` **line** + `plotOptions.area.fillTo: origin`. Smoke Exchange 15m with Battery+SOC **lines**.
 
 ### 2026-12-01 - A30 revert + revisit
 

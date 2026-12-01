@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-01 (**B1c** family closed; **B1d** kickoff; Sequence **B1d** → **W1** → **B2+**)
+**Last updated:** 2026-12-01 (**B1d** implemented — sync/smoke; Sequence **B1d** → **W1** → **B2+**)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -81,7 +81,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | # | Status | Size | Id | What | Detail |
 |---|---|---|---|---|---|
-| 1 | open | S–M | **B1d** | bugfix: warehouse SOC/W into analytics (`snap`→`readings` harden + explorer paint; not 1 s raw) | [`phaseB-battery.md`](phaseB-battery.md) §6e |
+| 1 | coding | S–M | **B1d** | bugfix: warehouse SOC/W into analytics + index pulse (`snap` upsert + paint `a30f`) — sync/smoke | [`phaseB-battery.md`](phaseB-battery.md) §6e |
 | 2 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | 3 | open | L | **B2** | Battery policy engine (own UI) + Modbus control + homepower contract | [`phaseB-battery.md`](phaseB-battery.md) |
 | 4 | open | M | **Ops9** | Setup Ops5 `power_db_backup` on Synology **Sofie** | [`roadmap.md`](../roadmap.md) § Ops9 · [`deploy.md`](../deploy.md) |

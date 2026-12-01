@@ -358,8 +358,8 @@ $defaultCompare2 = $twoDaysAgo;
     <title>Historical Analytics | Energy Dashboard</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
-    <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
-    <script src="chart_yaxis.js?v=a30e"></script>
+    <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
+    <script src="chart_yaxis.js?v=a30j"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -986,8 +986,8 @@ $defaultCompare2 = $twoDaysAgo;
         const n0 = options.series.length;
         const strokeW = [];
         const fillOp = [];
-        // Apex mixed charts require chart.type 'line' + per-series type. Keeping
-        // chart.type 'area' drops Battery/SOC strokes and mis-binds Surplus to the SOC axis.
+        // Apex mixed: chart.type must be line + per-series type. Battery/SOC use
+        // stroke-only area (line type often marker-only here). Axis: chart_yaxis.js.
         const wasArea = !!(options.chart && options.chart.type === 'area');
         const wasStacked = !!(options.chart && options.chart.stacked);
         if (!options.chart) {
@@ -1029,23 +1029,42 @@ $defaultCompare2 = $twoDaysAgo;
                 fillOp.push(band ? (wasStacked ? 0.75 : 0.55) : 1);
             }
         }
+        // Apex mixed: type:line often paints markers only (no path) beside area bands.
+        // Stroke-only area (fill opacity 0) draws a continuous line. Own stack group so
+        // Balance stacked bands are not polluted by Battery W.
+        if (wasStacked) {
+            for (let i = 0; i < n0; i++) {
+                const s = options.series[i];
+                if (s && !s.group) {
+                    s.group = 'hp_balance';
+                }
+            }
+        }
         if (battPts.length) {
-            options.series.push({ name: 'Battery', type: 'line', data: battPts });
+            options.series.push({
+                name: 'Battery',
+                type: 'area',
+                group: 'hp_overlay',
+                data: battPts
+            });
             options.colors.push(HP.battery);
             strokeW.push(2);
-            fillOp.push(0);
+            // Tiny fill: opacity 0 can make Apex drop the whole area path (no stroke).
+            fillOp.push(0.06);
         }
         if (socPts.length) {
             options.series.push({
                 name: 'SOC',
-                type: 'line',
+                type: 'area',
+                group: 'hp_overlay',
                 data: socPts
             });
             options.colors.push(HP.soc);
             strokeW.push(2);
-            fillOp.push(0);
+            fillOp.push(0.06);
         }
         options.stroke = Object.assign({}, options.stroke || {}, {
+            show: true,
             curve: (options.stroke && options.stroke.curve) ? options.stroke.curve : 'smooth',
             width: strokeW
         });
@@ -1053,6 +1072,7 @@ $defaultCompare2 = $twoDaysAgo;
             type: 'solid',
             opacity: fillOp
         });
+        options.markers = { size: 0, hover: { sizeOffset: 2 } };
         if (!options.plotOptions) {
             options.plotOptions = {};
         }
@@ -1078,7 +1098,7 @@ $defaultCompare2 = $twoDaysAgo;
             }
         };
         if (socPts.length) {
-            // Placeholder dual-axis; hpApplyExplorerPowerYAxis expands seriesName binds.
+            // Placeholder; hpApplyExplorerPowerYAxis expands to one yaxis per series.
             options.yaxis = [yLeft || {}, ySoc];
             decorateSocTooltip(options);
         } else if (yLeft) {
@@ -1677,7 +1697,7 @@ $defaultCompare2 = $twoDaysAgo;
             };
         }
         appendBatterySocSeries(options, data);
-        // A30: left W domain from all power series. Dual-axis: yaxisIndex 0/1 + fixed min/max.
+        // A30/B1d: left W domain; dual-axis via one yaxis per series + fixed min/max.
         if (typeof hpApplyExplorerPowerYAxis === 'function') {
             let hasBattOverlay = false;
             if (Array.isArray(options.series)) {

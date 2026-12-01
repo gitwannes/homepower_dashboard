@@ -802,6 +802,46 @@ def run_poll():
                     batt_chg,
                     batt_dis,
                 ))
+                # B1d: INSERT OR IGNORE leaves a prior row forever null if the snap
+                # was late. Apply minute snaps onto readings in that local minute.
+                if site_config.integration_active(active_check, 'marstek'):
+                    for snap_ts in (minute_ts - 60, minute_ts):
+                        snap_row = conn.execute(
+                            """
+                            SELECT battery_power_w, battery_soc_pct,
+                                   battery_chg_kwh, battery_dis_kwh
+                            FROM marstek_minute_snap WHERE ts = ? LIMIT 1
+                            """,
+                            (snap_ts,),
+                        ).fetchone()
+                        if snap_row is None:
+                            continue
+                        sp, ss, sc, sd = snap_row
+                        if sp is None and ss is None and sc is None and sd is None:
+                            continue
+                        minute_start = datetime.fromtimestamp(snap_ts).strftime(
+                            '%Y-%m-%d %H:%M:00'
+                        )
+                        minute_end = datetime.fromtimestamp(snap_ts).strftime(
+                            '%Y-%m-%d %H:%M:59'
+                        )
+                        conn.execute(
+                            """
+                            UPDATE readings
+                            SET battery_power_w = COALESCE(?, battery_power_w),
+                                battery_soc_pct = COALESCE(?, battery_soc_pct),
+                                battery_chg_kwh = COALESCE(?, battery_chg_kwh),
+                                battery_dis_kwh = COALESCE(?, battery_dis_kwh)
+                            WHERE timestamp >= ? AND timestamp <= ?
+                              AND (
+                                battery_power_w IS NULL
+                                OR battery_soc_pct IS NULL
+                                OR battery_chg_kwh IS NULL
+                                OR battery_dis_kwh IS NULL
+                              )
+                            """,
+                            (sp, ss, sc, sd, minute_start, minute_end),
+                        )
                 conn.execute("""
                     INSERT INTO latest_state (id, updated_at, data_json)
                     VALUES (1, ?, ?)

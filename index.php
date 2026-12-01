@@ -415,8 +415,8 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     <title><?= htmlspecialchars($pageTitle, ENT_QUOTES, 'UTF-8') ?></title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
-    <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
-    <script src="chart_yaxis.js?v=a30e"></script>
+    <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
+    <script src="chart_yaxis.js?v=a30j"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col; }
@@ -992,13 +992,17 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                 <a href="analytics.php<?= htmlspecialchars(hp_chart_view_query([], $chartView), ENT_QUOTES, 'UTF-8') ?>" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm transition-all">
                     <i data-lucide="line-chart" class="w-3.5 h-3.5 text-indigo-600"></i> Analytics
                 </a>
-                <div id="liveChartLegendClassic" class="flex items-center gap-3 text-xs <?= $chartView === 'classic' ? '' : 'is-hidden' ?>">
+                <div id="liveChartLegendClassic" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'classic' ? '' : 'is-hidden' ?>">
                     <?php if ($hasSolar): ?>
                         <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"></span> Home Load (W)</span>
                         <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"></span> Solar Output (W)</span>
                     <?php else: ?>
                         <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"></span> Grid Import (> 0 W)</span>
                         <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"></span> Solar Export (< 0 W)</span>
+                    <?php endif; ?>
+                    <?php if ($marstekIntegrationActive): ?>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
                     <?php endif; ?>
                 </div>
                 <div id="liveChartLegendBalance" class="flex flex-wrap items-center gap-2 text-xs <?= $chartView === 'balance' ? '' : 'is-hidden' ?>">
@@ -1011,18 +1015,27 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     <span class="inline-flex items-center gap-1.5 text-slate-600 font-medium" title="Self-sufficient + Surplus (tooltip)">
                         <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,<?= htmlspecialchars($hpPalette['self'], ENT_QUOTES, 'UTF-8') ?> 50%,<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?> 50%)"></span> Production
                     </span>
+                    <?php if ($marstekIntegrationActive): ?>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
+                    <?php endif; ?>
                 </div>
-                <div id="liveChartLegendPhases" class="flex items-center gap-3 text-xs <?= $chartView === 'phases' ? '' : 'is-hidden' ?>">
+                <div id="liveChartLegendPhases" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'phases' ? '' : 'is-hidden' ?>">
                     <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"></span> Sum</span>
                     <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"></span> L1</span>
                     <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"></span> L2</span>
                     <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"></span> L3</span>
+                    <?php if ($marstekIntegrationActive): ?>
+                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
+                    <?php endif; ?>
                 </div>
-                <div id="liveChartLegendExchange" class="flex items-center gap-3 text-xs <?= $chartView === 'exchange' ? '' : 'is-hidden' ?>">
+                <div id="liveChartLegendExchange" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'exchange' ? '' : 'is-hidden' ?>">
                     <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"></span> Grid</span>
                     <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"></span> Surplus</span>
                     <?php if ($marstekIntegrationActive): ?>
                     <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery (+ charge / - discharge)</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
                     <?php endif; ?>
                 </div>
             </div>
@@ -1564,6 +1577,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     const classicSolar = <?= json_encode($chartSolar) ?>;
     const classicGrid = <?= json_encode($chartGrid) ?>;
     const batteryPowerSeries = <?= json_encode($chartBattery) ?>;
+    const batterySocSeries = <?= json_encode($chartSoc) ?>;
     const hasBatteryChart = <?= $marstekIntegrationActive ? 'true' : 'false' ?>;
     const HP = <?= json_encode($hpPalette, JSON_UNESCAPED_SLASHES) ?>;
     const balanceData = {
@@ -1713,20 +1727,14 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
 
     function exchangeChartConfig() {
         const split = splitSignedNet(classicGrid);
-        const series = [
-            { name: 'Grid', data: split.grid },
-            { name: 'Surplus', data: split.surplus }
-        ];
-        const colors = [HP.grid, HP.surplus];
-        if (hasBatteryChart) {
-            series.push({ name: 'Battery', type: 'line', data: finiteXy(batteryPowerSeries) });
-            colors.push(HP.battery);
-        }
         return {
-            series: series,
-            colors: colors,
-            stroke: { curve: 'smooth', width: hasBatteryChart ? [0, 0, 2] : 0 },
-            fill: { type: 'solid', opacity: hasBatteryChart ? [0.55, 0.55, 0] : 0.55 },
+            series: [
+                { name: 'Grid', data: split.grid },
+                { name: 'Surplus', data: split.surplus }
+            ],
+            colors: [HP.grid, HP.surplus],
+            stroke: { curve: 'smooth', width: 0 },
+            fill: { type: 'solid', opacity: 0.55 },
             annotations: {
                 yaxis: [{ y: 0, borderColor: '#94a3b8', borderWidth: 1 }]
             },
@@ -1735,6 +1743,180 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             yMin: undefined,
             autoScaleYaxis: true
         };
+    }
+
+    /**
+     * B1d: append Battery (L6) + SOC (% opposite) to every live pulse view.
+     * Mixed charts need chart.type 'line' + per-series types (same as analytics).
+     *
+     * @param {object} options
+     * @returns {object}
+     */
+    function appendLiveBatterySoc(options) {
+        if (!options || !hasBatteryChart) {
+            return options;
+        }
+        const battPts = finiteXy(batteryPowerSeries);
+        const socPts = finiteXy(batterySocSeries);
+        if (!battPts.length && !socPts.length) {
+            return options;
+        }
+        if (!Array.isArray(options.series)) {
+            options.series = [];
+        }
+        if (!Array.isArray(options.colors)) {
+            options.colors = [];
+        }
+        const n0 = options.series.length;
+        const strokeW = [];
+        const fillOp = [];
+        const wasArea = !!(options.chart && options.chart.type === 'area')
+            || options.chartType === 'area';
+        const wasStacked = !!(options.chart && options.chart.stacked) || !!options.stacked;
+        if (!options.chart) {
+            options.chart = {};
+        }
+        // Apex mixed: base type must be line; bands keep type area.
+        options.chart.type = 'line';
+        options.chartType = 'line';
+        const prevStroke = (options.stroke && options.stroke.width);
+        const prevFill = (options.fill && options.fill.opacity);
+        for (let i = 0; i < n0; i++) {
+            const s = options.series[i];
+            if (s) {
+                delete s.yaxisIndex;
+                if (!s.type) {
+                    if (wasArea || s.name === 'Sum' || s.name === 'Self-sufficient'
+                        || s.name === 'Grid' || s.name === 'Surplus') {
+                        s.type = 'area';
+                    } else {
+                        s.type = 'line';
+                    }
+                }
+            }
+            const band = !!(s && s.type === 'area');
+            if (Array.isArray(prevStroke)) {
+                strokeW.push(prevStroke[i] !== undefined ? prevStroke[i] : (band ? 0 : 2));
+            } else if (typeof prevStroke === 'number') {
+                strokeW.push(band ? prevStroke : (prevStroke > 0 ? prevStroke : 2));
+            } else {
+                strokeW.push(band ? 0 : 2);
+            }
+            if (Array.isArray(prevFill)) {
+                fillOp.push(prevFill[i] !== undefined ? prevFill[i] : (band ? (wasStacked ? 0.75 : 0.55) : 1));
+            } else if (typeof prevFill === 'number') {
+                fillOp.push(band ? prevFill : 0);
+            } else {
+                fillOp.push(band ? (wasStacked ? 0.75 : 0.55) : 1);
+            }
+        }
+        // Stroke-only area (fill 0) draws a continuous line; type:line often marker-only
+        // beside area bands in Apex mixed charts. Separate stack group for Balance.
+        if (wasStacked) {
+            for (let i = 0; i < n0; i++) {
+                const s = options.series[i];
+                if (s && !s.group) {
+                    s.group = 'hp_balance';
+                }
+            }
+        }
+        if (battPts.length) {
+            options.series.push({
+                name: 'Battery',
+                type: 'area',
+                group: 'hp_overlay',
+                data: battPts
+            });
+            options.colors.push(HP.battery);
+            strokeW.push(2);
+            // Tiny fill: opacity 0 can make Apex drop the whole area path (no stroke).
+            fillOp.push(0.06);
+        }
+        if (socPts.length) {
+            options.series.push({
+                name: 'SOC',
+                type: 'area',
+                group: 'hp_overlay',
+                data: socPts
+            });
+            options.colors.push(HP.soc);
+            strokeW.push(2);
+            fillOp.push(0.06);
+        }
+        options.stroke = Object.assign({}, options.stroke || {}, {
+            show: true,
+            curve: (options.stroke && options.stroke.curve) ? options.stroke.curve : 'smooth',
+            width: strokeW
+        });
+        options.fill = Object.assign({}, options.fill || {}, {
+            type: (options.fill && options.fill.type) ? options.fill.type : 'solid',
+            opacity: fillOp
+        });
+        options.markers = { size: 0, hover: { sizeOffset: 2 } };
+        if (!options.plotOptions) {
+            options.plotOptions = {};
+        }
+        options.plotOptions.area = Object.assign({}, options.plotOptions.area || {}, {
+            fillTo: 'origin'
+        });
+        if (socPts.length) {
+            const yLeft = Array.isArray(options.yaxis) ? options.yaxis[0] : options.yaxis;
+            options.yaxis = [
+                yLeft || {},
+                {
+                    opposite: true,
+                    min: 0,
+                    max: 100,
+                    tickAmount: 5,
+                    labels: {
+                        formatter: function (val) {
+                            if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+                                return '';
+                            }
+                            return Number(val).toFixed(0) + '%';
+                        },
+                        style: { fontSize: '10px', colors: HP.soc }
+                    },
+                    title: {
+                        text: 'SOC %',
+                        style: { color: HP.soc, fontSize: '11px' }
+                    }
+                }
+            ];
+            if (!options.tooltip) {
+                options.tooltip = {};
+            }
+            if (typeof options.tooltip.custom !== 'function') {
+                const prevY = options.tooltip.y;
+                const prevFmt = (prevY && typeof prevY.formatter === 'function') ? prevY.formatter : null;
+                options.tooltip.y = Object.assign({}, (prevY && typeof prevY === 'object') ? prevY : {}, {
+                    formatter: function (val, opts) {
+                        const name = opts && opts.w && opts.w.globals && opts.seriesIndex != null
+                            ? opts.w.globals.seriesNames[opts.seriesIndex]
+                            : '';
+                        if (name === 'SOC') {
+                            if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+                                return '';
+                            }
+                            return Number(val).toFixed(1) + '%';
+                        }
+                        if (prevFmt) {
+                            return prevFmt(val, opts);
+                        }
+                        if (val === null || val === undefined) {
+                            return '';
+                        }
+                        return Math.round(Number(val)) + ' W';
+                    }
+                });
+                options.tooltip.y.title = {
+                    formatter: function (seriesName) {
+                        return seriesName === 'SOC' ? 'State of Charge (%)' : seriesName;
+                    }
+                };
+            }
+        }
+        return options;
     }
 
     /**
@@ -1888,6 +2070,37 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
 
     let historyChart = null;
 
+    function liveBatterySocTooltipRows(w, dataPointIndex) {
+        if (!w || !w.globals || !Array.isArray(w.globals.seriesNames)) {
+            return '';
+        }
+        const names = w.globals.seriesNames;
+        let html = '';
+        for (let i = 0; i < names.length; i++) {
+            const name = names[i];
+            if (name !== 'Battery' && name !== 'SOC') {
+                continue;
+            }
+            const arr = w.globals.series[i];
+            const raw = arr ? arr[dataPointIndex] : null;
+            let label = name;
+            let text = '-';
+            let color = name === 'SOC' ? HP.soc : HP.battery;
+            if (name === 'SOC') {
+                label = 'State of Charge (%)';
+                if (raw !== null && raw !== undefined && Number.isFinite(Number(raw))) {
+                    text = Number(raw).toFixed(1) + '%';
+                }
+            } else if (raw !== null && raw !== undefined && Number.isFinite(Number(raw))) {
+                text = Math.round(Number(raw)) + ' W';
+            }
+            html += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0">'
+                + '<span style="width:8px;height:8px;border-radius:50%;background:' + color + '"></span>'
+                + '<span>' + label + ': <strong>' + text + '</strong></span></div>';
+        }
+        return html;
+    }
+
     function renderLiveHistoryChart() {
         const cfg = liveChartConfigForView();
         const tipBands = cfg.tipBands || null;
@@ -1975,6 +2188,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                             + '<span style="width:8px;height:8px;border-radius:50%;background:' + rows[r][2] + '"></span>'
                             + '<span>' + rows[r][0] + ': <strong>' + fmt(rows[r][1]) + '</strong></span></div>';
                     }
+                    body += liveBatterySocTooltipRows(w, i);
                     return '<div style="padding:8px 10px;font-size:12px">'
                         + '<div style="margin-bottom:4px;font-weight:600">' + when + '</div>'
                         + body + '</div>';
@@ -2007,6 +2221,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                             + '<span style="width:8px;height:8px;border-radius:50%;background:' + rows[r][2] + '"></span>'
                             + '<span>' + rows[r][0] + ': <strong>' + fmt(rows[r][1]) + '</strong></span></div>';
                     }
+                    body += liveBatterySocTooltipRows(w, i);
                     return '<div style="padding:8px 10px;font-size:12px">'
                         + '<div style="margin-bottom:4px;font-weight:600">' + when + '</div>'
                         + body + '</div>';
@@ -2019,10 +2234,22 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             }),
             legend: { show: false }
         };
-        // A30: fit left W axis to all visible power series (Phases Sum + L1/L2/L3, etc.).
+        // Carry stacked/area flags for appendLiveBatterySoc (cfg, not only chart).
+        options.stacked = !!cfg.stacked;
+        options.chartType = cfg.chartType || 'area';
+        appendLiveBatterySoc(options);
+        // A30 / B1d: fit left W axis; SOC opposite via per-series yaxis index match.
         if (typeof hpApplyExplorerPowerYAxis === 'function') {
-            // Open below 0 when Battery L6 overlay is present (discharge is negative).
-            const nonNeg = !hasBatteryChart && (
+            let hasBattOverlay = false;
+            if (Array.isArray(options.series)) {
+                for (let si = 0; si < options.series.length; si++) {
+                    if (options.series[si] && options.series[si].name === 'Battery') {
+                        hasBattOverlay = true;
+                        break;
+                    }
+                }
+            }
+            const nonNeg = !hasBattOverlay && (
                 (cfg.yMin === 0) || (liveChartView === 'balance')
                 || (liveChartView === 'classic' && hasSolar)
             );

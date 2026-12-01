@@ -1,11 +1,15 @@
 // --- file: chart_yaxis.js ---
 /**
- * A30 (revised): left-axis W domain for explorer / pulse.
+ * A30 (revised) + B1d: left-axis W domain for explorer / pulse.
  * - No tickAmount (Apex plot/label drift).
  * - Domain from all power series (incl. Battery); explicit min/max (no Apex autoscale).
- * - Dual-axis with SOC: one left-axis config per power seriesName (shared min/max) + SOC
- *   opposite 0-100. Requires chart.type 'line' with per-series type area|line (mixed charts).
- * - plotOptions.area.fillTo = 'origin' so bipolar areas fill to 0, not the axis floor.
+ * - Dual-axis with SOC: one yaxis entry PER series in series order (Apex index match).
+ *   Power axes share min/max; only the first power axis is shown; SOC is opposite 0-100.
+ *   Do NOT set yaxis.seriesName (string or array) — that blanks type:line overlays in
+ *   mixed area+line charts. Do not use a 2-axis yaxisIndex-only bind either (Surplus
+ *   lands on the SOC scale when series count > axis count).
+ * - Mixed charts need chart.type 'line' + per-series type area|line, and
+ *   plotOptions.area.fillTo = 'origin' so bipolar areas fill to 0, not the axis floor.
  */
 (function (global) {
     'use strict';
@@ -155,7 +159,8 @@
                 if (!s || isSocSeries(s)) {
                     continue;
                 }
-                if (s.type === 'line') {
+                // Battery may be type area (stroke-only) so it still draws; never stack it.
+                if (s.type === 'line' || s.name === 'Battery' || s.group === 'hp_overlay') {
                     overlays.push(s);
                 } else {
                     bands.push(s);
@@ -299,56 +304,69 @@
         });
 
         if (socSeries && powerSeries.length) {
-            // Apex multi-axis: bind by seriesName (index-matching with 2 axes + 4 series
-            // wrongly puts Surplus on the SOC scale). Shared W domain on every power axis.
-            const yaxes = [];
-            for (let i = 0; i < powerSeries.length; i++) {
-                const s = powerSeries[i];
-                delete s.yaxisIndex;
-                yaxes.push({
-                    seriesName: s.name,
-                    min: domain.min,
-                    max: domain.max,
-                    forceNiceScale: false,
-                    show: i === 0,
-                    showAlways: i === 0,
-                    labels: i === 0 ? wattLabels : { show: false },
-                    axisBorder: { show: i === 0 },
-                    axisTicks: { show: i === 0 }
-                });
-            }
-            delete socSeries.yaxisIndex;
-            const ySocPrev = Array.isArray(options.yaxis) && options.yaxis[1]
-                ? options.yaxis[1]
-                : (Array.isArray(options.yaxis)
-                    ? options.yaxis[options.yaxis.length - 1]
-                    : null);
-            yaxes.push(Object.assign({}, ySocPrev || {}, {
-                seriesName: 'SOC',
-                opposite: true,
-                min: 0,
-                max: 100,
-                tickAmount: 5,
-                forceNiceScale: false,
-                show: true,
-                labels: (ySocPrev && ySocPrev.labels) ? ySocPrev.labels : {
+            // One yaxis per series (index match). No seriesName — that blanks line strokes.
+            const ySocPrev = Array.isArray(options.yaxis) && options.yaxis.length
+                ? options.yaxis[options.yaxis.length - 1]
+                : null;
+            const socLabels = (ySocPrev && ySocPrev.labels && ySocPrev.opposite)
+                ? ySocPrev.labels
+                : {
                     formatter: function (val) {
                         if (val === null || val === undefined || !Number.isFinite(Number(val))) {
                             return '';
                         }
                         return Number(val).toFixed(0) + '%';
                     },
-                    style: { fontSize: '10px', colors: '#0891b2' }
-                },
-                title: (ySocPrev && ySocPrev.title) ? ySocPrev.title : {
+                    style: { fontSize: '10px', colors: '#000000' }
+                };
+            const socTitle = (ySocPrev && ySocPrev.title && ySocPrev.opposite)
+                ? ySocPrev.title
+                : {
                     text: 'SOC %',
-                    style: { color: '#0891b2', fontSize: '11px' }
+                    style: { color: '#000000', fontSize: '11px' }
+                };
+            const yaxes = [];
+            let shownW = false;
+            for (let i = 0; i < options.series.length; i++) {
+                const s = options.series[i];
+                if (!s) {
+                    continue;
                 }
-            }));
+                delete s.yaxisIndex;
+                if (isSocSeries(s)) {
+                    yaxes.push({
+                        opposite: true,
+                        min: 0,
+                        max: 100,
+                        tickAmount: 5,
+                        forceNiceScale: false,
+                        show: true,
+                        labels: socLabels,
+                        title: socTitle,
+                        axisBorder: { show: true },
+                        axisTicks: { show: true }
+                    });
+                } else {
+                    const showAxis = !shownW;
+                    shownW = true;
+                    yaxes.push({
+                        min: domain.min,
+                        max: domain.max,
+                        forceNiceScale: false,
+                        show: showAxis,
+                        showAlways: showAxis,
+                        labels: showAxis ? wattLabels : { show: false },
+                        axisBorder: { show: showAxis },
+                        axisTicks: { show: showAxis }
+                    });
+                }
+            }
             options.yaxis = yaxes;
         } else {
-            for (let i = 0; i < powerSeries.length; i++) {
-                delete powerSeries[i].yaxisIndex;
+            for (let i = 0; i < options.series.length; i++) {
+                if (options.series[i]) {
+                    delete options.series[i].yaxisIndex;
+                }
             }
             const base = (yLeftPrev && typeof yLeftPrev === 'object') ? yLeftPrev : {};
             options.yaxis = Object.assign({}, base, {
@@ -358,6 +376,7 @@
                 labels: wattLabels
             });
             delete options.yaxis.seriesName;
+            delete options.yaxis.opposite;
             if (nonNegative && options.yaxis.min === undefined) {
                 options.yaxis.min = 0;
             }

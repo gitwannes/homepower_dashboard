@@ -36,7 +36,7 @@
 | **B1b** | **Done** 2026-12-01 | Analytics G2/G4/G5 + summary G7 + top-n G8; inactive history + `Battery inactive` chip. |
 | **B1c** | **Done** 2026-12-01 | Rich `/marstek` + collapsed 1 s graph (Battery / P1 grid / SOC). Family closed. |
 | **B1c2** | **Done** 2026-12-01 | Index hero equation + share bars + fixed role palette. |
-| **B1d** | **Kickoff** 2026-12-01 | bugfix: reliable minute SOC/W into `readings` + analytics paint (not 1 s→explorer). |
+| **B1d** | **Implemented** 2026-12-01 | Logger snap upsert + analytics/index SOC paint (`a30f`). Sync/smoke. |
 | **B2** | Design locked (queued) | Own policy engine UI at `/marstek` + Modbus control + SQLite intent. |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 
@@ -473,12 +473,12 @@ App savings € → **B3+** · house cartoon · CT green lamp unless a proven si
 
 ---
 
-## 6e. B1d — Warehouse SOC into analytics (kickoff)
+## 6e. B1d — Warehouse SOC into analytics
 
-**Status:** **Kickoff** **2026-12-01** (coding gated on `implement` / `patch`).  
+**Status:** **Implemented** **2026-12-01** (operator sync + smoke).  
 **Size:** S–M  
-**Depends on:** **B1b** / **B1c** Done (overlay + raw SOC exist).  
-**Product home (after ship):** [`docs/architecture.md`](../architecture.md) § Marstek observe / analytics Battery.  
+**Depends on:** **B1b** / **B1c** Done.  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek observe / analytics Battery.  
 **Out of scope:** Pointing analytics at `marstek_raw` 1 s; new 1 s→5 min aggregator; B2 control; changing L6.
 
 ### Verbatim (operator) — intake
@@ -504,19 +504,30 @@ App savings € → **B3+** · house cartoon · CT green lamp unless a proven si
 |---|---|---|---|
 | **1** | SoT | Keep warehouse path only (`snap` → `readings` → explorer / rollup). **Do not** attach explorer to `marstek_raw`. | **locked** (kickoff) |
 | **2** | Logger | If `readings` minute row exists without battery: **UPDATE** `battery_*` from snap (fix `INSERT OR IGNORE` hole). | **locked** (kickoff) |
-| **3** | Scope | Battery W + SOC% on analytics (all views that already append overlays); index pulse already has Battery W — include SOC on pulse only if already in series / cheap; default **analytics first**. | **ask** |
-| **4** | DoD smoke | NAS SQL: recent `readings` with non-null `battery_soc_pct`; analytics 15 m / Today shows SOC line + right axis; Network `chart_yaxis.js?v=a30e` (or newer). | **locked** (kickoff) |
+| **3** | Scope | Analytics explorer **and** index 2 h pulse: Battery W + SOC% (dual-axis) when warehouse/live samples exist. | **locked** |
+| **4** | DoD smoke | NAS: recent `readings` with non-null `battery_soc_pct`; analytics 15 m / Today + index pulse show SOC line + right axis; Network `chart_yaxis.js?v=a30e` (or newer). | **locked** (kickoff) |
 | **5** | Backfill | No backfill from 1 s raw into historical `readings` unless operator asks (optional later). | **locked** default **no** |
 
 ### Open before `implement`
-1. **Index pulse:** add SOC series on live 2 h chart this phase, or analytics-only?  
-2. Optional: one-shot SQL/operator check on DS723 before coding — **yes / skip**?
+*None.* Index pulse SOC locked; NAS smoke done (below).
 
-### DoD (draft)
-* [ ] Logger (or equivalent) reliably fills `readings.battery_soc_pct` / `battery_power_w` for Marstek-active minutes.  
-* [ ] Analytics explorer paints Battery + SOC when warehouse has samples (Exchange + Balance smoke).  
-* [ ] Docs: architecture path snap→readings→explorer clear; no claim that analytics reads 1 s.  
-* [ ] No new 1 s→5 min pipeline.
+### NAS smoke (operator) — 2026-12-01 ~15:40 CET
+* Last 15 `readings`: SOC/W present on almost all rows (e.g. `15:39:02` → `-356` / `42.7`). One hole: `15:27:02` both null.
+* Last hour: **59** rows, **57** with SOC, **57** with W.
+* `marstek_minute_snap` filled (aligned with readings, ~1 min lag/offset normal).
+
+**Verdict:** Warehouse path is **mostly working**. Analytics blank SOC is **primarily sync/paint** (`chart_yaxis.js?v=a30e` + mixed chart), not “no SOC in DB”. Still harden logger upsert for rare null minutes (e.g. 15:27) in B1d.
+
+### Shipped
+* `logger.py`: after `INSERT OR IGNORE`, **UPDATE** null `battery_*` on readings in the snap’s local minute (current + previous) from `marstek_minute_snap`.
+* `index.php`: pulse **Battery + SOC** on all views (`appendLiveBatterySoc`; mixed line/area + `fillTo: origin`); legends + tooltips.
+* `chart_yaxis.js?v=a30j`: dual-axis = one yaxis per series (index match). Battery/SOC = stroke-only `area` (fill 0) so Apex draws a continuous path; `group: hp_overlay` keeps Balance stacks clean. Apex pinned `@3.54.1`.
+
+### DoD (operator smoke after sync)
+* [ ] Analytics 15 m / Today: Grid/Surplus areas + orange Battery **line** + black SOC **line**.  
+* [ ] Index 2 h pulse: same.  
+* [ ] Network loads `chart_yaxis.js?v=a30j` + `apexcharts@3.54.1`.  
+* [ ] Rare null minutes backfilled on next logger poll (optional re-check SQL).
 
 ---
 
