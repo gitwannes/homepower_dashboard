@@ -61,7 +61,7 @@ Example config shape (placeholders only — put real values only in the local JS
 - Web Station: PHP with `curl`, `pdo_sqlite`, and `sqlite3`. `exec()` must be allowed. The dashboard poll button already uses it. The PHP `zip` extension is not used for the Settings backup.
 - Settings backup and restore run `db_backup.py` via `hp_python_bin()` (same picker as the poll button, powertests, and import dashboard): Package Center 3.14 first, then versioned `/usr/local/bin/python3.14` .. `python3.9`, then bare `python3`. DS723 resolves to 3.14; Sofie to 3.9 when that binary exists. That script uses the Python standard library plus OpenSSL `libcrypto`, which DSM already has. No extra pip package. The key is read from `.env` inside Python. It is not a command argument.
 - Download and restore call `set_time_limit(0)`. On Linux the wait for Python is outside PHP `max_execution_time`. The web server or PHP-FPM can still close the request. In Web Station, Core `default_socket_timeout` and `hard_timeout` are not that limit. `hard_timeout` is only the extra seconds after `max_execution_time`. The values that can still cut the request are Core `max_execution_time` (if `set_time_limit` is disabled), FPM `request_terminate_timeout`, and the web server read timeout.
-- Task Scheduler: every 1 minute `logger.py -poll`; **boot** long-running `marstek/poller.py` (B1); **every 1 minute** `marstek/watchdog.sh` (Q1.9 keep-alive); daily at 00:05 `rollup.py -daily`; daily at **04:00** Ops5 DB zip (separate job — not folded into rollup); weekly Sunday `PRAGMA optimize`. Run Python jobs through `run_python.sh` (same candidate order as `hp_python_bin()`), so DS723 and Sofie share one task command without hardcoding 3.14 vs 3.9:
+- Task Scheduler: every 1 minute `logger.py -poll`; **boot** long-running `marstek/poller.py` (observe); **every 1 minute** `marstek/watchdog.sh` (keep-alive); daily at 00:05 `rollup.py -daily`; daily at **04:00** Ops5 DB zip (separate job — not folded into rollup); weekly Sunday `PRAGMA optimize`. Run Python jobs through `run_python.sh` (same candidate order as `hp_python_bin()`), so DS723 and Sofie share one task command without hardcoding 3.14 vs 3.9:
   - `/volume1/web/run_python.sh /volume1/web/logger.py -poll`
   - `/volume1/web/run_python.sh /volume1/web/marstek/poller.py` (Triggered at **boot**; forever loop; lockfile `marstek/poller.lock`)
   - `/volume1/web/marstek/watchdog.sh` (every **1 minute**; empty `marstek_ip` = no-op; kill+restart only if heartbeat age **> 30 s** and cmdline matches `marstek/poller.py`; backgrounds poller and exits)
@@ -79,7 +79,7 @@ Example config shape (placeholders only — put real values only in the local JS
 |---|---|
 | Drop dir | `/volume1/data/wlw_db_backup` (same folder Hyper Backup already mirrors to C2; shared with WLW `wlw-db-*`) |
 | Names | `power-db-D-YYYYMMDD-HHMMSS.zip` · `power-db-W-…` · `power-db-M-…` (Europe/Brussels) |
-| Contents | SQLite online `.backup` of `meter_history.db`; during B1 soak also `marstek_raw.db` when present (`HP_BACKUP_MARSTEK_RAW=0` to exclude; plain zip; no encrypt; no `.env`) |
+| Contents | SQLite online `.backup` of `meter_history.db`; also `marstek_raw.db` when present (`HP_BACKUP_MARSTEK_RAW=0` to exclude; plain zip; no encrypt; no `.env`) |
 | Cadence | Always **D**; also **W** on Sunday; also **M** on day 1 — one 04:00 fire |
 | Prune | In-script after write: `power-db-D-*` >14d / `W` >90d / `M` >365d; never deletes `wlw-db-*` |
 | Schedule | **Separate** DSM task daily **04:00** (leave `-daily` at 00:05) |
