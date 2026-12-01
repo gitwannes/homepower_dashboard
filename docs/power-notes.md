@@ -3,7 +3,20 @@
 
 Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Delivery backlog: [`todo/pipeline.md`](todo/pipeline.md).
 
-**Last checked:** 2026-11-12 (Ops5 closed DS723; Ops9 Sofie)
+**Last checked:** 2026-12-01 (**H1** Settings Save hardening; `find_p1.py` LAN discovery)
+
+---
+
+## Hardware diagnostics (NAS CLI via `run_python.sh`)
+
+```
+/volume1/web/run_python.sh powertests.py
+	probes configured P1, SMA, WebBox (ignores *_active flags)
+
+/volume1/web/run_python.sh find_p1.py [CIDR_OR_IP]
+	scans local /24 (plus stored p1_ip /24) for HomeWizard P1 (/api + /api/v1/data)
+	flags DHCP IP drift or disabled HomeWizard Local API; read-only DB lookup
+```
 
 ---
 

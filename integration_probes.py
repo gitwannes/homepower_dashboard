@@ -7,6 +7,7 @@ No pip dependencies. Console / JSON CLI for PHP.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import socket
@@ -14,7 +15,7 @@ import ssl
 import sys
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 import site_config
 
@@ -190,9 +191,17 @@ def probe_sunnyportal(
         )
     try:
         # Local import keeps powertests / Settings free of portal pull side effects.
+        # H1: bound per-step (8s) and total login time (15s) so cloud stalls never
+        # trip 60s HTTP gateway / PHP-FPM timeouts during Settings Save.
         import sunnyportal_pull
 
-        sunnyportal_pull.login_and_token(plant, u, p)
+        sunnyportal_pull.login_and_token(
+            plant,
+            u,
+            p,
+            timeout=8.0,
+            max_total_seconds=15.0,
+        )
         zone = (timezone_name or "").strip() or "Europe/Paris"
         return _result(
             "ok",
@@ -333,43 +342,69 @@ def probe_wanos(ip: str, api_key: str) -> ProbeResult:
         return _result("fail", f"WanOS probe error: {exc}")
 
 
+def _probe_one(settings: Dict[str, str], name: str) -> ProbeResult:
+    """Execute one named integration probe against resolved settings."""
+    if name == "p1":
+        return probe_p1(settings.get("p1_ip", ""))
+    if name == "sma":
+        return probe_sma(
+            settings.get("sma_ip", ""),
+            settings.get("sma_user", "") or "usr",
+            settings.get("sma_password", ""),
+        )
+    if name == "sunnywebbox":
+        return probe_webbox(
+            settings.get("sunnywebbox_ip", ""),
+            settings.get("sunnywebbox_password", ""),
+        )
+    if name == "sunnyportal":
+        return probe_sunnyportal(
+            settings.get("sunnyportal_user", ""),
+            settings.get("sunnyportal_password", ""),
+            settings.get("sunnyportal_plant_id", ""),
+            settings.get("sunnyportal_timezone", ""),
+        )
+    if name == "wanos":
+        return probe_wanos(
+            settings.get("wanos_ip", ""),
+            settings.get("wanos_api_key", ""),
+        )
+    if name == "marstek":
+        return probe_marstek(
+            settings.get("marstek_ip", ""),
+            settings.get("marstek_unit_id", "1"),
+        )
+    return _result("fail", f"Unknown integration: {name}")
+
+
 def probe_selected(settings: Dict[str, str], names: List[str]) -> Dict[str, ProbeResult]:
-    """Run named probes against a settings dict (resolved passwords)."""
-    out: Dict[str, ProbeResult] = {}
-    for name in names:
-        if name == "p1":
-            out["p1"] = probe_p1(settings.get("p1_ip", ""))
-        elif name == "sma":
-            out["sma"] = probe_sma(
-                settings.get("sma_ip", ""),
-                settings.get("sma_user", "") or "usr",
-                settings.get("sma_password", ""),
-            )
-        elif name == "sunnywebbox":
-            out["sunnywebbox"] = probe_webbox(
-                settings.get("sunnywebbox_ip", ""),
-                settings.get("sunnywebbox_password", ""),
-            )
-        elif name == "sunnyportal":
-            out["sunnyportal"] = probe_sunnyportal(
-                settings.get("sunnyportal_user", ""),
-                settings.get("sunnyportal_password", ""),
-                settings.get("sunnyportal_plant_id", ""),
-                settings.get("sunnyportal_timezone", ""),
-            )
-        elif name == "wanos":
-            out["wanos"] = probe_wanos(
-                settings.get("wanos_ip", ""),
-                settings.get("wanos_api_key", ""),
-            )
-        elif name == "marstek":
-            out["marstek"] = probe_marstek(
-                settings.get("marstek_ip", ""),
-                settings.get("marstek_unit_id", "1"),
-            )
-        else:
-            out[name] = _result("fail", f"Unknown integration: {name}")
-    return out
+    """Run named probes concurrently against a settings dict (resolved passwords)."""
+    unique_names: List[str] = []
+    seen: Set[str] = set()
+    for raw_name in names:
+        if raw_name not in seen:
+            seen.add(raw_name)
+            unique_names.append(raw_name)
+    if not unique_names:
+        return {}
+    if len(unique_names) == 1:
+        only = unique_names[0]
+        return {only: _probe_one(settings, only)}
+
+    results_by_name: Dict[str, ProbeResult] = {}
+    workers = max(1, min(6, len(unique_names)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        future_map = {
+            pool.submit(_probe_one, settings, name): name for name in unique_names
+        }
+        for fut in concurrent.futures.as_completed(future_map):
+            name = future_map[fut]
+            try:
+                results_by_name[name] = fut.result()
+            except Exception as exc:
+                results_by_name[name] = _result("fail", f"{name} probe error: {exc}")
+
+    return {name: results_by_name[name] for name in unique_names}
 
 
 def main() -> None:

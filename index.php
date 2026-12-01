@@ -574,7 +574,6 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             $homeDisplayW = max(0, (float)$calc['total_solar_w'] + (float)$p1['active_power_w'] - (float)$liveBatteryW);
         }
         $selfConsump = min((float)$calc['total_solar_w'], $homeDisplayW);
-        $selfPct = $homeDisplayW > 0 ? ($selfConsump / $homeDisplayW) * 100 : 0;
         $solarWHero = (float)$calc['total_solar_w'];
         $gridWHero = (float)$p1['active_power_w'];
         $battWHero = ($marstekIntegrationActive && $liveBatteryW !== null) ? (float)$liveBatteryW : null;
@@ -669,10 +668,6 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             <div class="flex flex-col items-center justify-center py-4">
                 <div class="text-5xl font-black tracking-tight" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>">
                     <?= num($homeDisplayW, 0) ?> <span class="text-2xl font-normal text-slate-400">W</span>
-                </div>
-                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold" style="background:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>1a;color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>">
-                    <i data-lucide="zap" class="w-3.5 h-3.5"></i>
-                    <?= num($selfPct, 0) ?>% Solar powered
                 </div>
                 <?= $homeBarHtml ?>
             </div>

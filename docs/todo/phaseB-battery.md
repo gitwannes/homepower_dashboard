@@ -1,8 +1,8 @@
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1** / **B1b** / **B1c** / **B1c2** **Done** (2026-12-01). **B1d** kickoff (warehouse SOC → analytics). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`); hardware-probe items remain for **B2**.
+**Status:** **B1** / **B1b** / **B1c** / **B1c2** **Done** (closed 2026-12-01). **B1d** coding/smoke (warehouse SOC → analytics). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`); hardware-probe items remain for **B2**.
 
-**Last updated:** 2026-12-01 (**B1c** family closed; **B1d** kickoff)
+**Last updated:** 2026-12-01 (**B1c** / **B1c2** Last DoD close-out; **B1d** open)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -20,7 +20,7 @@
 * [6b. B1b — Remaining graphs (Done)](#6b-b1b--remaining-graphs-done)
 * [6c. B1c — Richer `/marstek` live status (Done)](#6c-b1c--richer-marstek-live-status-done)
 * [6d. B1c2 — Index hero Battery + chart colors (Done)](#6d-b1c2--index-hero-battery--chart-colors-done)
-* [6e. B1d — Warehouse SOC into analytics (kickoff)](#6e-b1d--warehouse-soc-into-analytics-kickoff)
+* [6e. B1d — Warehouse SOC into analytics](#6e-b1d--warehouse-soc-into-analytics)
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
 
 ---
@@ -308,168 +308,41 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 
 ## 6c. B1c — Richer `/marstek` live status (Done)
 
-**Status:** **Done** **2026-12-01**.  
-**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek observe.  
-**Depends on:** **B1** Done. Shipped on operator `implement` (ahead of queued **W1**).  
-**Out of scope:** house diagram; €; control writes; app net-vs-PV charge split.
+**Status:** **Done** **2026-12-01** (Last DoD close-out).  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller/watchdog).
 
-### Shipped summary
-* `marstek/registers.py`: capacity **32105**, daily/monthly energy, batt I, work mode **43000**, Hold deadband **±50 W**, pack-energy helpers; soft-fail optional Modbus chunks.
-* `marstek/poller.py`: rich `marstek_live_json` (state, remaining/usable/headroom, counters, P1 + latest `readings.solar_power`, house derived); 1 s raw + minute snap.
-* `marstek/index.php`: Live / Pack / Power flows / Today / Config; English; **no meta-refresh** (reload for tiles); deadband shown; today = Modbus daily + `daily_history` / readings integral.
-* Collapsed **Live 1 s graph**: Battery L6 + **P1 grid total** + SOC from `marstek_raw` (2/5/10 min; Refresh + Live 5 s / auto-off 10 min; destroy on collapse).
+### Shipped (archive)
+* Rich `/marstek` (English): pack energy (32105 / 5.12; 12% floor), Charge/Discharge/Hold **±50 W**, flows (`house = solar + grid − battery`), today dual sources, link/health.
+* Collapsed **Live 1 s graph** from `marstek_raw`: Battery L6 + P1 grid + SOC (2/5/10 min; Live 5 s / auto-off 10 min).
+* Poller: rich `marstek_live_json` + soft-fail optional Modbus chunks.
 
-**Close-out (2026-12-01):** B1c observe-UI family complete with B1c2. Product truth in [`architecture.md`](../architecture.md). **B1d** takes warehouse SOC→analytics (separate). Operator may archive phase sections 6/6b/6c/6d offline when convenient (file still holds B2+).
+### DoD (close-out)
+* [x] Ship list rows on `/marstek` (null/omit when input missing)
+* [x] Product docs match shipped (`architecture.md` / `deploy.md` / `roadmap.md`)
+* [x] Out of scope held: house cartoon, €, control writes, app net-vs-PV split
+* [x] Last DoD docs audit **2026-12-01**
 
-### Verbatim (operator) — intake
-> **2026-12-01** — can you add info like this (this is the marstek app) to the marstek status page  
-> not the house, but at least  
-> - how much power is in the battery  
-> - laden or ontladen or hold  
-> - how much is pulled from the net / from PV / sent to house (for zero-summing)  
-> - etc  
-> - which others?  
-> - no code, assess first  
-> - triage & kickoff
+**Locks (delivery):** English UI; Hold ±50 W shown; remaining kWh = SOC×capacity (no remaining-kWh register); today = Modbus daily + warehouse/reconstruction (not app net-vs-PV).
 
-### Assess — verified vs gaps
-
-**Already on `/marstek` today:** SOC %, Battery W (L6), Modbus link, poller heartbeat / restart, fault label when known.
-
-**Already sampled by poller / provisional registers (often not shown on status page):** DC W, pack V, lifetime charge/discharge kWh totals, cycles, cell min/max V, `work_mode` / `inv_state` (map unconfirmed — **Q6.4**), P1 grid W every 2 s into `marstek_live_json` / 1 s raw.
-
-**Marstek app fields (from operator screenshot) vs our stack:**
-
-| App field | Feasible in B1c? | Notes |
-|---|---|---|
-| SOC % | Yes (already) | Live from Modbus |
-| Energy in pack (kWh) | **Derive or probe** | App shows remaining kWh. We can derive from SOC × pack capacity (lock capacity; Venus E 3.0 nominal **5.12 kWh**, usable above **12%** floor). Prefer a Modbus remaining-kWh register if **Q6.4** finds one. |
-| Laden / ontladen / hold | **Derive** | From signed Battery W (L6) + deadband → Charge / Discharge / Hold (idle). Optional decode of `inv_state` if hardware probe confirms. |
-| Mode (Zelfconsumptie / …) | **Maybe** | Needs confirmed `work_mode` map (**Q6.4**). Until then show raw or omit. |
-| Grid W (live) | Yes | Poller already has P1 `active_power_w` (signed). |
-| Solar W (live) | **Site-dependent** | From active SMA / WebBox / (later) warehouse — not from Marstek alone. |
-| House / load W | **Derive** | Balance rule already locked: `house ≈ solar + grid_net − battery_w` (L6). Null solar ⇒ show partial / gap. |
-| Backup W | **Unknown** | App-specific; no confirmed register yet. |
-| Today charged (net vs PV split) | **Hard / probably out** | App-internal day counters. Lifetime Modbus totals ≠ today. Day charge/discharge from warehouse after rollup is summary/top-n territory, not live zero-sum. Reconstructing “from grid vs PV” for charge needs continuous solar+grid+batt and still won’t match the app. |
-| Today discharged | Same | Prefer summary Battery day, not fake on status. |
-| Savings € | **Out → B3+** | Already queued under euro/ROI. |
-| CT indicator | **Maybe** | Fault map already has CT/P1 abnormality codes; green CT lamp may be app-only. |
-
-**Candidate extras (ask which to include):** pack V, cycles, cell min/max ΔV, lifetime chg/dis kWh, usable SOC above 12% floor, link age / last sample ts, auto-refresh, P1 vs Marstek CT disagreement (soak).
-
-### Kickoff Q&A
-
-| # | Topic | Decision | Lock? |
-|---|---|---|---|
-| **1** | Sequence | Initially keep after W1; **superseded** by operator `implement` — **B1c shipped ahead of W1**. | **locked** (shipped) |
-| **2** | Today | **Both** sources: (a) Modbus daily chg/dis `33004`/`33006`, (b) P1+solar+battery reconstruction / warehouse day. No claim to match app net-vs-PV split. | **locked** |
-| **3** | Remaining kWh | **No dedicated remaining-kWh register** — do **not** wait for one. **Derive:** `remaining_kWh = SOC/100 × capacity`. Prefer live **32105** capacity; fallback **5.12 kWh** if register missing/bogus. Verify **32105** on unit when implementing. | **locked** |
-| **4** | Hold deadband | Start **±50 W** (L6). **Show the deadband on the status page** (operator-visible). Charge / Discharge / Hold from signed Battery W. | **locked** |
-| **5** | First-patch rows | **Ship all** measurable / calculated / derived rows listed in **Ship list** below (null/omit only when input missing or register smoke fails). | **locked** |
-| **6** | UI language | **English** on `/marstek`. | **locked** |
-
-**Correction (Q3):** Earlier “prefer / wait for a Modbus remaining-kWh register” was wrong — community Gen3 maps never expose remaining energy as a register; HA/evcc-style stacks **calculate** it. Waiting was a bad proposal.
-
-**Why app “charged from net vs PV” won’t match 1:1:** App Opgeladen split is EMS-internal. Modbus has daily **totals** only. Homepower (a) Modbus daily totals and/or (b) P1+solar+battery zero-sum — different ledger → drift vs app OK.
-
-### Re-assess — B1c scope (locked for first patch)
-
-**In scope:** observe-only richer `/marstek` (English). No house diagram. No €. No Modbus writes.
-
-**Depends / risk:** Register map provisional until on-unit smoke (**Q6.4**). Wrong/missing register → show **—** / omit that row; do not invent values.
-
-**Still open before code:** none on field set — **Ship list** is the DoD surface. Layout grouping on the page is implement detail (keep readable; no cartoon).
-
-### Ship list — first B1c patch (all provideable)
-
-**Link / health (keep + extend)**  
-SOC % · Battery W (L6) · Charge / Discharge / Hold · deadband **±50 W** (shown) · Modbus link · poller heartbeat · last restart · sample age · fault label/code when known.
-
-**Pack (Modbus + derive)**  
-Pack capacity (32105 or fallback 5.12; label source) · remaining kWh · usable kWh / usable % above **12%** floor · headroom kWh to 100% · pack V · pack current if readable · cycles · cell min V · cell max V · cell ΔV (imbalance) · lifetime charge kWh · lifetime discharge kWh · lifetime RTE % (`dis/chg` when chg &gt; 0).
-
-**Mode (best-effort)**  
-`work_mode` / `inv_state` raw and decoded label when map known; else raw or —.
-
-**Live power flows**  
-Grid W (P1) · Solar W (active SMA/WebBox; — if none) · Battery W (L6) · House W (`solar + grid_net − battery_w`; partial if solar null) · zero-sum residual / imbalance when all terms present.
-
-**Today (local calendar) — both**  
-Marstek Modbus daily charge kWh · daily discharge kWh (`33004`/`33006`) · homepower-side today battery charge/discharge from warehouse and/or P1+solar+battery reconstruction where computable · **not** app net-vs-PV split.
-
-**Also if already in poller chunks without extra protocol cost**  
-DC/batt W alongside AC L6 when distinct.
-
-**Out of first patch / later**  
-App savings € → **B3+** · house cartoon · CT green lamp unless a proven signal · control / mode writes → **B2** · inventing net-vs-PV charge attribution.
+> Verbatim intake **2026-12-01:** richer `/marstek` like the Marstek app (pack / laden-ontladen-hold / flows) — assess then triage/kickoff.
 
 ---
 
 ## 6d. B1c2 — Index hero Battery + chart colors (Done)
 
-**Status:** **Done** **2026-12-01**. Fold into **B1c** family (observe UI), not **B2**.  
-**Product home:** [`docs/architecture.md`](../architecture.md) (index hero + chart palette).
+**Status:** **Done** **2026-12-01** (Last DoD close-out). Fold into **B1c** family.  
+**Product home:** [`docs/architecture.md`](../architecture.md) (index hero + `hp_chart_palette()`).
 
-### Verbatim (operator) — intake
-> **2026-12-01** — add the battery charge/discharge power to that top dashboard status as well,  
-> and 2/ make the colors so that each can be distuinguished: these are too close to each other  
-> fold into B1c and kickoff  
-> …  
-> 1: 1 battery card · 2: yes · 3: yes · 4: analytics too  
-> 5: Blue `#0066CC` · Red `#CC0000` · Green `#009933` · Purple `#9933CC` · Orange `#FF8800`
+### Shipped (archive)
+* Index hero **Solar + Grid − Battery = Home** (signed W; gutter ops); Home/Solar **100% share bars**; no `% Solar powered` pill on Home.
+* Fixed role palette (Home/Self Blue, Grid Red, Surplus Green, Battery Orange, Solar Purple, SOC Black; Phases Sum/L1/L2/L3 = Blue/Red/Green/Orange) on index + analytics.
 
-### Assess — verified
+### DoD (close-out)
+* [x] Hero Battery when Marstek active; shared palette on explorer
+* [x] Product docs match shipped
+* [x] Last DoD docs audit **2026-12-01**
 
-**Today (index with solar):** 3 hero cards — Solar, Home Consumption, Net Grid Flow. Live Battery W + SOC sit under the pulse chart when Marstek active — **not** in the top pillar row.
-
-**Chart colors (too close):** Self-sufficient / Grid / Battery / SOC all blue–violet–sky.
-
-**Data for Battery pillar:** `$liveBatteryW` / `$liveBatterySoc` when Marstek active; L6; Hold ±50 W (B1c).
-
-### Kickoff Q&A
-
-| # | Topic | Decision | Lock? |
-|---|---|---|---|
-| **1** | Hero card | **One** Battery card: signed L6 W + Charge/Discharge/Hold + SOC | **locked** |
-| **2** | Visibility | Only when Marstek **active** | **locked** |
-| **3** | Layout | Hero equation **Solar + Grid [− Battery] = Home** (gutter `+`/`−`/`=` on md+; stack hides ops) | **locked** |
-| **4** | Color scope | Index pulse **and** analytics explorer (shared tokens) | **locked** |
-| **5** | Progressive palette | N series → slots 1..N of Blue→Red→Green→Orange→Purple→Black (hex below) | **locked** |
-| **5b** | Role → slot | Fixed semantic map; not recolored when series count changes | **locked** (implement) |
-
-### Progressive palette (operator)
-
-| Slot | Colour | Hex |
-|---|---|---|
-| 1 | Blue | `#0072B2` |
-| 2 | Red | `#D62728` |
-| 3 | Green | `#2CA02C` |
-| 4 | Orange | `#FF7F0E` |
-| 5 | Purple | `#9467BD` |
-| 6 | Black | `#000000` |
-
-### Role → slot (best proposal)
-
-| Priority | Role | Slot / hex |
-|---|---|---|
-| 1 | Home / Self-sufficient | Blue `#0072B2` |
-| 2 | Grid (import) | Red `#D62728` |
-| 3 | Surplus (export) | Green `#2CA02C` |
-| 4 | Battery (L6 + hero card) | Orange `#FF7F0E` |
-| 5 | Solar | Purple `#9467BD` |
-| 6 | SOC | Black `#000000` |
-
-**Phases (4 lines):** Sum=Blue, L1=Red, L2=Green, L3=Orange.
-
-**Hero cards when Marstek active:** Solar=Purple · Home=Blue · Grid=Red/Green by import/export · Battery=Orange.
-
-**Why fixed role→slot (not “paint order = first N”):** if Classic Home+Solar used Blue+Red, Solar would jump to Purple whenever Battery appears. Fixed map keeps Battery always Orange, Grid always Red, etc.; unused slots are simply omitted. Still uses only this six-color set.
-
-### Shipped summary
-* `hp_chart_palette()` / `hp_battery_power_state()` in `site_settings.php`.
-* Index: hero **Solar + Grid − Battery = Home** (signed Grid/Battery; gutter ops); Home/Solar **100% share bars**; Charge/Discharge/Hold ±50 W; SOC footer.
-* `/marstek`: collapsed 1 s graph (2/5/10 min; Refresh + Live 5 s / auto-off 10 min) from `marstek_raw`.
-* Index + analytics: Apex series, legends, tooltips use fixed role hexes (Home/Self Blue, Grid Red, Surplus Green, Battery Orange, Solar Purple, SOC Black; Phases Sum/L1/L2/L3 = Blue/Red/Green/Orange).
+> Verbatim intake **2026-12-01:** battery on top dashboard status + distinguishable chart colors — fold into B1c.
 
 ---
 
