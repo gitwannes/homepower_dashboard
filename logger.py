@@ -14,6 +14,7 @@ from datetime import datetime
 
 import site_config
 from phase_power import compute_phase_powers
+from marstek.schema import ensure_warehouse_battery_schema
 
 # Allow both cron (www-data) and personal user to access created database
 os.umask(0)
@@ -63,6 +64,8 @@ def init_db():
         for col in ("power_l1_w", "power_l2_w", "power_l3_w"):
             if col not in reading_cols:
                 conn.execute(f"ALTER TABLE readings ADD COLUMN {col} INTEGER")
+        # B1: battery columns + minute snap + intent tables.
+        ensure_warehouse_battery_schema(conn)
 
         # 5-Minute Weather & SensorBox History (Permanent 17-year archive)
         conn.execute("""
@@ -720,6 +723,25 @@ def run_poll():
         tot_export = float(p1_data.get('total_power_export_kwh') or 0.0)
         cap_peak = int(p1_data.get('montly_power_peak_w') or 0)
 
+        # B1: copy closed-minute Marstek snap into readings (poller never INSERTs readings).
+        batt_power = batt_soc = batt_chg = batt_dis = None
+        if site_config.integration_active(active_check, 'marstek'):
+            ensure_warehouse_battery_schema(conn)
+            minute_ts = int(now.replace(second=0, microsecond=0).timestamp())
+            # Prefer previous closed minute (poller finalizes at minute rollover).
+            snap = conn.execute(
+                """
+                SELECT battery_power_w, battery_soc_pct, battery_chg_kwh, battery_dis_kwh
+                FROM marstek_minute_snap
+                WHERE ts IN (?, ?)
+                ORDER BY ts DESC
+                LIMIT 1
+                """,
+                (minute_ts - 60, minute_ts),
+            ).fetchone()
+            if snap is not None:
+                batt_power, batt_soc, batt_chg, batt_dis = snap
+
         # 8. Commit to Database
         try:
             with conn:
@@ -728,8 +750,9 @@ def run_poll():
                     (timestamp, active_power, solar_power, import_t1, import_t2, export_t1, export_t2,
                      total_import, total_export, capacity_peak_w, solar_total_kwh,
                      solar_radiation, temp_module, wind_speed, gas, water,
-                     power_l1_w, power_l2_w, power_l3_w)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     power_l1_w, power_l2_w, power_l3_w,
+                     battery_power_w, battery_soc_pct, battery_chg_kwh, battery_dis_kwh)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     timestamp,
                     active_power,
@@ -750,6 +773,10 @@ def run_poll():
                     power_l1_w,
                     power_l2_w,
                     power_l3_w,
+                    batt_power,
+                    batt_soc,
+                    batt_chg,
+                    batt_dis,
                 ))
                 conn.execute("""
                     INSERT INTO latest_state (id, updated_at, data_json)

@@ -99,12 +99,52 @@ function hp_live_chart_series(array $rows): array
         $ms = $ts * 1000;
         $gridW = (int)($row['active_power'] ?? 0);
         $solarW = (int)($row['solar_power'] ?? 0);
-        $home[] = ['x' => $ms, 'y' => max(0, $solarW + $gridW)];
+        $battRaw = $row['battery_power_w'] ?? null;
+        $battW = ($battRaw === null || $battRaw === '') ? 0 : (int)round((float)$battRaw);
+        // House load with battery (L6): solar + grid - battery.
+        $home[] = ['x' => $ms, 'y' => max(0, $solarW + $gridW - $battW)];
         $solar[] = ['x' => $ms, 'y' => $solarW];
         $grid[] = ['x' => $ms, 'y' => $gridW];
         $prev = $ts;
     }
     return ['home' => $home, 'solar' => $solar, 'grid' => $grid];
+}
+
+/**
+ * Apex datetime points for battery power (L6) and SOC from 1-minute readings.
+ *
+ * @param array<int, array<string, mixed>> $rows Oldest first.
+ * @return array{battery: array<int, array{x: int, y: int|null}>, soc: array<int, array{x: int, y: float|null}>}
+ */
+function hp_live_chart_battery_series(array $rows): array
+{
+    $battery = [];
+    $soc = [];
+    $prev = null;
+    foreach ($rows as $row) {
+        $ts = strtotime((string)($row['timestamp'] ?? ''));
+        if ($ts === false) {
+            continue;
+        }
+        if ($prev !== null && ($ts - $prev) > 180) {
+            $breakAt = ($prev * 1000) + 1000;
+            $battery[] = ['x' => $breakAt, 'y' => null];
+            $soc[] = ['x' => $breakAt, 'y' => null];
+        }
+        $ms = $ts * 1000;
+        $battRaw = $row['battery_power_w'] ?? null;
+        $socRaw = $row['battery_soc_pct'] ?? null;
+        $battery[] = [
+            'x' => $ms,
+            'y' => ($battRaw === null || $battRaw === '') ? null : (int)round((float)$battRaw),
+        ];
+        $soc[] = [
+            'x' => $ms,
+            'y' => ($socRaw === null || $socRaw === '') ? null : (float)$socRaw,
+        ];
+        $prev = $ts;
+    }
+    return ['battery' => $battery, 'soc' => $soc];
 }
 
 /**
@@ -137,9 +177,11 @@ function hp_live_chart_balance_series(array $rows): array
         $ms = $ts * 1000;
         $solarRaw = $row['solar_power'] ?? null;
         $gridRaw = $row['active_power'] ?? null;
+        $battRaw = $row['battery_power_w'] ?? null;
         $solarW = ($solarRaw === null || $solarRaw === '') ? null : (float)$solarRaw;
         $gridNetW = ($gridRaw === null || $gridRaw === '') ? null : (float)$gridRaw;
-        $parts = hp_balance_parts($solarW, $gridNetW);
+        $battW = ($battRaw === null || $battRaw === '') ? null : (float)$battRaw;
+        $parts = hp_balance_parts($solarW, $gridNetW, $battW);
         // Need grid net for balance bands; skip solar-only rows (null bands blank Apex stacks).
         if ($parts === null || $parts['consumption'] === null) {
             $prev = $ts;

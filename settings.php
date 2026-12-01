@@ -689,8 +689,22 @@ function hp_settings_from_post(array $stored): array
         'pac_rad_floor' => $radRaw,
         'fluvius_ean_electricity' => (string)preg_replace('/\D/', '', $text('fluvius_ean_electricity')),
         'fluvius_ean_gas' => (string)preg_replace('/\D/', '', $text('fluvius_ean_gas')),
+        'marstek_ip' => $text('marstek_ip'),
+        'marstek_unit_id' => $text('marstek_unit_id') !== '' ? $text('marstek_unit_id') : '1',
+        'site_lat' => $text('site_lat'),
+        'site_lon' => $text('site_lon'),
         'config_saved' => '1',
     ];
+    $marstekUnit = $settings['marstek_unit_id'];
+    if ($settings['marstek_ip'] !== '' && !preg_match('/^\d+$/', $marstekUnit)) {
+        $errors[] = 'Marstek Modbus unit ID must be an integer (default 1).';
+    }
+    if ($settings['site_lat'] !== '' && !is_numeric($settings['site_lat'])) {
+        $errors[] = 'Site latitude must be a number or empty.';
+    }
+    if ($settings['site_lon'] !== '' && !is_numeric($settings['site_lon'])) {
+        $errors[] = 'Site longitude must be a number or empty.';
+    }
     // Optional Raw Meter Registers rows: unchecked checkbox => '0'.
     foreach (array_keys(hp_raw_optional_meter_labels()) as $rawKey) {
         $settings[$rawKey] = (isset($_POST[$rawKey]) && (string)$_POST[$rawKey] === '1') ? '1' : '0';
@@ -737,6 +751,7 @@ $chipSma = hp_integration_chip_state($settings, $stored, 'sma');
 $chipWb = hp_integration_chip_state($settings, $stored, 'sunnywebbox');
 $chipPortal = hp_integration_chip_state($settings, $stored, 'sunnyportal');
 $chipWanos = hp_integration_chip_state($settings, $stored, 'wanos');
+$chipMarstek = hp_integration_chip_state($settings, $stored, 'marstek');
 $integrationLabels = hp_integration_labels();
 $wanosBridgeLive = hp_wanos_active($settings, $stored);
 $wanosMappings = hp_wanos_list_mappings($pdo);
@@ -1056,6 +1071,27 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             <label class="block text-sm font-semibold">Gas EAN
                 <input name="fluvius_ean_gas" inputmode="numeric" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'fluvius_ean_gas')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
             </label>
+        </section>
+
+        <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">Marstek (battery)
+                <?= hp_integration_chip_html($chipMarstek) ?>
+            </h2>
+            <p class="text-xs text-slate-500">Optional Venus E observe (B1). Wired Ethernet Modbus TCP port 502. Register map lives in <code>marstek/registers.py</code> (updated when the unit arrives). Status page: <a class="text-indigo-600 hover:underline" href="marstek/">/marstek</a>. Site lat/lon are stored now; solar forecast uses them in B2 only.</p>
+            <label class="block text-sm font-semibold">Marstek IP
+                <input name="marstek_ip" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_ip')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+            </label>
+            <label class="block text-sm font-semibold">Modbus unit ID
+                <input name="marstek_unit_id" inputmode="numeric" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_unit_id') !== '' ? hp_field($settings, 'marstek_unit_id') : '1') ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+            </label>
+            <div class="grid grid-cols-2 gap-3">
+                <label class="block text-sm font-semibold">Site latitude
+                    <input name="site_lat" inputmode="decimal" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'site_lat')) ?>" placeholder="e.g. 51.05" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                </label>
+                <label class="block text-sm font-semibold">Site longitude
+                    <input name="site_lon" inputmode="decimal" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'site_lon')) ?>" placeholder="e.g. 3.72" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                </label>
+            </div>
         </section>
 
         <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">

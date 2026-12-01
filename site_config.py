@@ -47,6 +47,11 @@ SETTING_DEFAULTS = {
     # W2 WanOS display bridge
     'wanos_ip': '',
     'wanos_api_key': '',
+    # B1 Marstek Venus (observe)
+    'marstek_ip': '',
+    'marstek_unit_id': '1',
+    'site_lat': '',
+    'site_lon': '',
     # A15: active flags are written on Save probe. Absent key + filled = grandfather active.
 }
 
@@ -57,6 +62,7 @@ INTEGRATION_ACTIVE_KEYS = {
     'sunnywebbox': 'sunnywebbox_active',
     'sunnyportal': 'sunnyportal_active',
     'wanos': 'wanos_active',
+    'marstek': 'marstek_active',
 }
 
 
@@ -210,6 +216,8 @@ def integration_filled(settings: Dict[str, str], name: str) -> bool:
             or (settings.get('sunnyportal_password') or '').strip() != ''
             or (settings.get('sunnyportal_plant_id') or '').strip() != ''
         )
+    if name == 'marstek':
+        return (settings.get('marstek_ip') or '').strip() != ''
     return False
 
 

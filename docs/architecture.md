@@ -23,7 +23,9 @@ A **standalone** home energy hub: poll P1 + optional SMA / Sunny WebBox, store t
 ```
 .env  (DB_BACKUP_ENCRYPTION_KEY only; encrypted storage -> host by hand)
     -> settings page writes meter_history.db app_settings (devices, titles, plant, Fluvius EANs)
-    -> logger.py (poll P1 / SMA / WebBox)  -> readings (1 min)
+    -> logger.py (poll P1 / SMA / WebBox)  -> readings (1 min; optional battery_* from Marstek snap)
+    -> marstek/poller.py (B1 daemon: 1 s Modbus + 2 s P1 -> marstek_raw.db; minute snap for logger)
+    -> marstek/watchdog.sh (DSM every 1 min; restart if heartbeat > 30 s; empty IP = no start)
     -> importer.py (+ -outerzip for a master container) -> staging (5 min)
     -> fluvius_import.py -> fluvius_interval (CSV in import_queue/fluvius/)
     -> sunnyportal_pull.py -> sunnyportal_pv_5min (ennexOS PV; on-demand)

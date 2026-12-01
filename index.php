@@ -26,6 +26,7 @@ foreach (hp_integration_active_keys() as $intId => $_activeKey) {
 $p1IntegrationActive = hp_integration_active($hpSettings, 'p1', $hpStored);
 $smaIntegrationActive = hp_integration_active($hpSettings, 'sma', $hpStored);
 $webboxIntegrationActive = hp_integration_active($hpSettings, 'sunnywebbox', $hpStored);
+$marstekIntegrationActive = hp_integration_active($hpSettings, 'marstek', $hpStored);
 $showLiveYield = $smaIntegrationActive || $webboxIntegrationActive;
 
 // Raw Meter Registers: optional built-in rows + flagged virtual meters (A21) + header timestamp (A28).
@@ -116,6 +117,10 @@ $displayHistory = [];
 $chartGrid = [];
 $chartSolar = [];
 $chartHome = [];
+$chartBattery = [];
+$chartSoc = [];
+$liveBatterySoc = null;
+$liveBatteryW = null;
 $chartBalance = [
     'production' => [],
     'consumption' => [],
@@ -176,7 +181,8 @@ if (!$fatalError) {
                 $chartRows = [];
                 try {
                     $chartStmt = $pdo->prepare(
-                        'SELECT timestamp, active_power, solar_power, power_l1_w, power_l2_w, power_l3_w
+                        'SELECT timestamp, active_power, solar_power, power_l1_w, power_l2_w, power_l3_w,
+                                battery_power_w, battery_soc_pct
                          FROM readings WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC'
                     );
                     $chartStmt->execute([
@@ -185,20 +191,49 @@ if (!$fatalError) {
                     ]);
                     $chartRows = $chartStmt->fetchAll(PDO::FETCH_ASSOC);
                 } catch (Throwable $e) {
-                    $chartStmt = $pdo->prepare(
-                        'SELECT timestamp, active_power, solar_power FROM readings
-                         WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC'
-                    );
-                    $chartStmt->execute([
-                        date('Y-m-d H:i:s', $chartWindow['start']),
-                        date('Y-m-d H:i:s', $chartWindow['end']),
-                    ]);
-                    $chartRows = $chartStmt->fetchAll(PDO::FETCH_ASSOC);
+                    try {
+                        $chartStmt = $pdo->prepare(
+                            'SELECT timestamp, active_power, solar_power, power_l1_w, power_l2_w, power_l3_w
+                             FROM readings WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC'
+                        );
+                        $chartStmt->execute([
+                            date('Y-m-d H:i:s', $chartWindow['start']),
+                            date('Y-m-d H:i:s', $chartWindow['end']),
+                        ]);
+                        $chartRows = $chartStmt->fetchAll(PDO::FETCH_ASSOC);
+                    } catch (Throwable $e2) {
+                        $chartStmt = $pdo->prepare(
+                            'SELECT timestamp, active_power, solar_power FROM readings
+                             WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC'
+                        );
+                        $chartStmt->execute([
+                            date('Y-m-d H:i:s', $chartWindow['start']),
+                            date('Y-m-d H:i:s', $chartWindow['end']),
+                        ]);
+                        $chartRows = $chartStmt->fetchAll(PDO::FETCH_ASSOC);
+                    }
                 }
                 $chartBuilt = hp_live_chart_series($chartRows);
                 $chartHome = $chartBuilt['home'];
                 $chartSolar = $chartBuilt['solar'];
                 $chartGrid = $chartBuilt['grid'];
+                $chartBatteryPack = hp_live_chart_battery_series($chartRows);
+                $chartBattery = $chartBatteryPack['battery'];
+                $chartSoc = $chartBatteryPack['soc'];
+                if ($marstekIntegrationActive) {
+                    $liveRaw = trim((string)($hpSettings['marstek_live_json'] ?? ''));
+                    if ($liveRaw !== '') {
+                        $liveObj = json_decode($liveRaw, true);
+                        if (is_array($liveObj)) {
+                            if (isset($liveObj['soc_pct']) && $liveObj['soc_pct'] !== null && $liveObj['soc_pct'] !== '') {
+                                $liveBatterySoc = (float)$liveObj['soc_pct'];
+                            }
+                            if (isset($liveObj['ac_power_w']) && $liveObj['ac_power_w'] !== null && $liveObj['ac_power_w'] !== '') {
+                                $liveBatteryW = (int)$liveObj['ac_power_w'];
+                            }
+                        }
+                    }
+                }
                 $chartBalance = hp_live_chart_balance_series($chartRows);
                 $chartPhases = hp_live_chart_phases_series($chartRows);
                 $hasPhaseChartData = hp_phases_series_has_data($chartPhases);
@@ -922,9 +957,28 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                 <div id="liveChartLegendExchange" class="flex items-center gap-3 text-xs <?= $chartView === 'exchange' ? '' : 'is-hidden' ?>">
                     <span class="inline-flex items-center gap-1.5 text-violet-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-violet-600"></span> Grid</span>
                     <span class="inline-flex items-center gap-1.5 text-emerald-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Surplus</span>
+                    <?php if ($marstekIntegrationActive): ?>
+                    <span class="inline-flex items-center gap-1.5 text-sky-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-sky-500"></span> Battery (+ charge / - discharge)</span>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
+        <?php if ($marstekIntegrationActive): ?>
+        <div class="mt-3 flex flex-wrap items-center gap-4 text-sm border-t border-slate-100 pt-3">
+            <a href="marstek/" class="inline-flex items-center gap-1.5 font-semibold text-sky-700 hover:underline">
+                <i data-lucide="battery-charging" class="w-4 h-4"></i> Marstek status
+            </a>
+            <span class="text-slate-600">SOC
+                <strong class="font-mono text-slate-900"><?= $liveBatterySoc !== null ? hp_h(number_format($liveBatterySoc, 1)) . '%' : '—' ?></strong>
+            </span>
+            <span class="text-slate-600">Battery
+                <strong class="font-mono <?= ($liveBatteryW !== null && $liveBatteryW < 0) ? 'text-amber-700' : 'text-sky-700' ?>">
+                    <?= $liveBatteryW !== null ? hp_h((string)$liveBatteryW) . ' W' : '—' ?>
+                </strong>
+                <span class="text-xs text-slate-400">(+ charge / - discharge)</span>
+            </span>
+        </div>
+        <?php endif; ?>
         <div id="historyTimelineChart" class="w-full h-[280px]"></div>
     </div>
 
@@ -1445,6 +1499,8 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     const classicHome = <?= json_encode($chartHome) ?>;
     const classicSolar = <?= json_encode($chartSolar) ?>;
     const classicGrid = <?= json_encode($chartGrid) ?>;
+    const batteryPowerSeries = <?= json_encode($chartBattery) ?>;
+    const hasBatteryChart = <?= $marstekIntegrationActive ? 'true' : 'false' ?>;
     const balanceData = {
         production: <?= json_encode($chartBalance['production']) ?>,
         consumption: <?= json_encode($chartBalance['consumption']) ?>,
@@ -1592,14 +1648,20 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
 
     function exchangeChartConfig() {
         const split = splitSignedNet(classicGrid);
+        const series = [
+            { name: 'Grid', data: split.grid },
+            { name: 'Surplus', data: split.surplus }
+        ];
+        const colors = ['#7c3aed', '#10b981'];
+        if (hasBatteryChart) {
+            series.push({ name: 'Battery', type: 'line', data: finiteXy(batteryPowerSeries) });
+            colors.push('#0ea5e9');
+        }
         return {
-            series: [
-                { name: 'Grid', data: split.grid },
-                { name: 'Surplus', data: split.surplus }
-            ],
-            colors: ['#7c3aed', '#10b981'],
-            stroke: { curve: 'smooth', width: 0 },
-            fill: { type: 'solid', opacity: 0.55 },
+            series: series,
+            colors: colors,
+            stroke: { curve: 'smooth', width: hasBatteryChart ? [0, 0, 2] : 0 },
+            fill: { type: 'solid', opacity: hasBatteryChart ? [0.55, 0.55, 0] : 0.55 },
             annotations: {
                 yaxis: [{ y: 0, borderColor: '#94a3b8', borderWidth: 1 }]
             },

@@ -57,6 +57,10 @@ function hp_setting_defaults(): array
         'pac_rad_floor' => '5',
         'fluvius_ean_electricity' => '',
         'fluvius_ean_gas' => '',
+        'marstek_ip' => '',
+        'marstek_unit_id' => '1',
+        'site_lat' => '',
+        'site_lon' => '',
         // Raw Meter Registers optional rows (default on). '0' hides the row.
         'raw_show_import_t1' => '1',
         'raw_show_import_t2' => '1',
@@ -501,6 +505,7 @@ function hp_integration_active_keys(): array
         'sunnywebbox' => 'sunnywebbox_active',
         'sunnyportal' => 'sunnyportal_active',
         'wanos' => 'wanos_active',
+        'marstek' => 'marstek_active',
     ];
 }
 
@@ -515,6 +520,7 @@ function hp_integration_labels(): array
         'sunnywebbox' => 'Sunny WebBox',
         'sunnyportal' => 'Sunny Portal',
         'wanos' => 'WanOS',
+        'marstek' => 'Marstek',
     ];
 }
 
@@ -540,6 +546,9 @@ function hp_integration_filled(array $settings, string $name): bool
     if ($name === 'wanos') {
         return trim((string)($settings['wanos_ip'] ?? '')) !== ''
             && trim((string)($settings['wanos_api_key'] ?? '')) !== '';
+    }
+    if ($name === 'marstek') {
+        return trim((string)($settings['marstek_ip'] ?? '')) !== '';
     }
     return false;
 }
@@ -658,6 +667,18 @@ function hp_integration_save_plan(array $settings): array
         }
     } else {
         $inactive[] = 'wanos';
+    }
+
+    $marstekIp = trim((string)($settings['marstek_ip'] ?? ''));
+    $marstekUnit = trim((string)($settings['marstek_unit_id'] ?? ''));
+    if ($marstekIp !== '') {
+        if ($marstekUnit === '') {
+            $errors[] = 'Marstek is partial: Modbus unit ID is required when an address is set (default 1).';
+        } else {
+            $probe[] = 'marstek';
+        }
+    } else {
+        $inactive[] = 'marstek';
     }
 
     return ['errors' => $errors, 'probe' => $probe, 'inactive' => $inactive];

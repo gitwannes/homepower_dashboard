@@ -206,6 +206,93 @@ def probe_sunnyportal(
         return _result("fail", f"Sunny Portal probe error: {exc}")
 
 
+def probe_marstek(ip: str, unit_id: str = "1") -> ProbeResult:
+    """Modbus TCP probe for Marstek Venus (B1).
+
+    When the poller heartbeat is fresh, request a probe through the poller
+    (sole Modbus owner). Otherwise open a direct short-lived Modbus session.
+    """
+    host = (ip or "").strip()
+    if not host:
+        return _result("skipped", "Marstek address is empty.")
+    try:
+        unit = int(float((unit_id or "1").strip() or "1"))
+    except ValueError:
+        return _result("fail", "Marstek unit ID must be an integer (default 1).")
+
+    db_path = site_config.resolve_db_path()
+    conn = __import__("sqlite3").connect(db_path, timeout=10)
+    try:
+        site_config.ensure_schema(conn)
+        stored = site_config.load_stored(conn)
+    finally:
+        conn.close()
+
+    hb_raw = (stored.get("marstek_poller_heartbeat_ts") or "").strip()
+    try:
+        hb = int(float(hb_raw)) if hb_raw else 0
+    except ValueError:
+        hb = 0
+    poller_alive = hb > 0 and (int(__import__("time").time()) - hb) <= 15
+
+    if poller_alive:
+        import time as _time
+
+        req_ts = int(_time.time())
+        conn = __import__("sqlite3").connect(db_path, timeout=10)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    ("marstek_probe_request_ts", str(req_ts)),
+                )
+        finally:
+            conn.close()
+        deadline = _time.time() + 8.0
+        while _time.time() < deadline:
+            _time.sleep(0.4)
+            conn = __import__("sqlite3").connect(db_path, timeout=10)
+            try:
+                site_config.ensure_schema(conn)
+                stored = site_config.load_stored(conn)
+            finally:
+                conn.close()
+            done_raw = (stored.get("marstek_probe_done_ts") or "").strip()
+            try:
+                done = int(float(done_raw)) if done_raw else 0
+            except ValueError:
+                done = 0
+            if done >= req_ts:
+                raw = (stored.get("marstek_probe_result_json") or "").strip()
+                try:
+                    payload = json.loads(raw) if raw else {}
+                except json.JSONDecodeError:
+                    payload = {}
+                status = str(payload.get("status") or "fail")
+                message = str(payload.get("message") or "Marstek probe returned no message.")
+                return _result(status, message)
+        return _result("fail", "Marstek poller did not answer the probe in time.")
+
+    # Direct probe when poller is not running.
+    try:
+        from marstek.modbus_tcp import ModbusTcpClient, ModbusTcpError
+        from marstek import registers as marstek_registers
+    except Exception as exc:
+        return _result("fail", f"Marstek probe modules missing: {exc}")
+    try:
+        with ModbusTcpClient(host, unit_id=unit, timeout_s=3.0) as client:
+            regs = client.read_holding_registers(marstek_registers.REG_SOC_PCT, 1)
+            soc = marstek_registers.decode_u16(regs[0]) * marstek_registers.SCALE_SOC
+        return _result("ok", f"Marstek at {host} unit {unit} is online (SOC {soc}%).")
+    except ModbusTcpError as exc:
+        return _result("fail", f"Marstek Modbus error at {host}: {exc}")
+    except (OSError, socket.timeout) as exc:
+        return _result("offline", f"Unable to reach Marstek at {host}: {exc}")
+    except Exception as exc:
+        return _result("fail", f"Marstek probe error: {exc}")
+
+
 def probe_wanos(ip: str, api_key: str) -> ProbeResult:
     """GET /api/bridge/probe with Bearer machine API key (W2)."""
     host = (ip or "").strip()
@@ -274,6 +361,11 @@ def probe_selected(settings: Dict[str, str], names: List[str]) -> Dict[str, Prob
             out["wanos"] = probe_wanos(
                 settings.get("wanos_ip", ""),
                 settings.get("wanos_api_key", ""),
+            )
+        elif name == "marstek":
+            out["marstek"] = probe_marstek(
+                settings.get("marstek_ip", ""),
+                settings.get("marstek_unit_id", "1"),
             )
         else:
             out[name] = _result("fail", f"Unknown integration: {name}")

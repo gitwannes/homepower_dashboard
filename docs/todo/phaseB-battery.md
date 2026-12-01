@@ -2,7 +2,7 @@
 
 **Status:** **B1** kickoff locked (ready for `implement` / `patch`). **B2** architecture & policy design **100% locked** (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`). Only live hardware-probe items (`Q6.3`, `Q6.4`, and `Q1.3` firmware gate) remain open until the Venus E 3.0 arrives.
 
-**Last updated:** 2026-11-30
+**Last updated:** 2026-12-01
 
 ---
 
@@ -132,49 +132,111 @@
 
 ### Q4.2 — Heavy-load prep ("Sauna Mode") button behavior
 * **Status:** `Decided`
-* **Decision:** Single 4-state engine (**`WAIT_FOR_SOLAR` → `PRE_CHARGE` → `HOLD` → `ACTIVE_SHAVE`**) driven by `target_start_ts` in `marstek_intent`, supporting preset buttons (*In 1 h / In 2 h / Tonight / Tomorrow / Cancel*). Accounts for the **12% hardware SOC floor** (`12% → 100%` ≈ `4.5 kWh` usable ≈ `2.0 h` at `2,500 W`):
+* **Decision:** Single 4-state engine (**`WAIT_FOR_SOLAR` → `PRE_CHARGE` → `HOLD` → `ACTIVE_SHAVE`**) driven by `target_start_ts` in `marstek_intent`, supporting preset buttons (*In 1 h / In 2 h / Tonight / Tomorrow / Cancel*). Accounts for the **12% hardware SOC floor** (`12% → 100%` ≈ `4.5 kWh` usable).
+
+#### Acronyms & Shorthand
+* **SOC:** State of Charge — battery fill percentage (`12%` hardware floor = empty, `100%` = full).
+* **P1:** Digital meter P1 port (read via HomeWizard P1 meter) providing live grid import/export power.
+* **Modbus (TCP):** Local network protocol (`:502`) used by our Python daemon to read/override the Marstek Venus.
+* **ts:** Unix epoch timestamp (seconds), e.g., `target_start_ts` = scheduled heavy-load start time.
+* **lead_h:** Dynamic lead-time window (hours) required to charge `needed_kwh` at the throttled charge rate.
+* **est_remaining_kwh / needed_kwh:** Open-Meteo estimated remaining solar generation vs. kWh needed to reach `target_soc`.
+* **W / kWh:** Watts (instantaneous power) / Kilowatt-hours (energy).
+* **Q3.2 / Q4.3:** Locked policy section references in this document.
+* **O8 / O9 / O11:** Open-item tracking IDs (dynamic lead window, Peak Guard trigger, and `HOLD` register probe).
+
+#### State Machine Flowchart (Blocks 1–15)
 
 ```mermaid
+---
+config:
+  layout: elk
+---
 flowchart TD
-    IDLE["IDLE: Native Self Consumption (0 W Zero-Sum)<br/>+ Always-On P1 Peak Guard"]
-    BTN{"User taps Heavy-Load Button<br/>(writes target_start_ts to marstek_intent)"}
-    IDLE --> BTN
-    BTN -->|"Cancel / Clear"| IDLE
-    BTN -->|"In 1 h / 2 h / Tonight / Tomorrow"| LEAD{"Lead time >= 2.5 h?"}
+    subgraph S1 ["A. Trigger & Lead Check"]
+        direction LR
+        IDLE["1. IDLE<br/>Self Consumption +<br/>App Peak Guard"]
+        BTN{"2. Heavy-Load<br/>Button"}
+        LEAD{"3. Inside<br/>lead_h?"}
+        SOC_SHORT{"4. SOC >=<br/>target?"}
 
-    LEAD -->|"No (< 2.5 h)"| SOC_SHORT{"SOC >= target_soc (95%)?"}
+        IDLE --> BTN
+        BTN -->|"Cancel / Clear"| IDLE
+        BTN -->|"Preset"| LEAD
+        LEAD -->|"Yes"| SOC_SHORT
+    end
+
+    subgraph S2 ["B. Solar Wait & Forecast"]
+        direction LR
+        WAIT["5. WAIT_FOR_SOLAR<br/>Self Consumption"]
+        CHECK_SOC{"6. SOC >=<br/>target?"}
+        FORECAST{"7. Solar Forecast<br/>(Open-Meteo)"}
+        MED_WIN{"8. now >=<br/>start - lead_h?"}
+        LOW_WIN{"9. Low-load or<br/>start - lead_h?"}
+
+        WAIT --> CHECK_SOC
+        CHECK_SOC -->|"No"| FORECAST
+        FORECAST -->|"High (>= 1.3x)"| WAIT
+        FORECAST -->|"Med (0.6-1.3x)"| MED_WIN
+        FORECAST -->|"Low (< 0.6x)"| LOW_WIN
+        MED_WIN -->|"No"| WAIT
+        LOW_WIN -->|"No"| WAIT
+    end
+
+    subgraph S3 ["C. Pre-Charge & Hold"]
+        direction LR
+        PRE_CHARGE["10. PRE_CHARGE<br/>Modbus Force-Charge"]
+        PC_CHECK{"11. SOC >= target<br/>OR start?"}
+        HOLD["12. HOLD<br/>Modbus Hold +<br/>App Peak Guard"]
+        HOLD_CHECK{"13. Start<br/>reached?"}
+
+        PRE_CHARGE --> PC_CHECK
+        PC_CHECK -->|"No"| PRE_CHARGE
+        PC_CHECK -->|"SOC reached"| HOLD
+        HOLD --> HOLD_CHECK
+        HOLD_CHECK -->|"No"| HOLD
+    end
+
+    subgraph S4 ["D. Active Shave"]
+        direction LR
+        ACTIVE["14. ACTIVE_SHAVE<br/>Release to Self Consumption"]
+        EXP{"15. Elapsed >= duration<br/>OR Done/Cancel?"}
+
+        ACTIVE --> EXP
+        EXP -->|"No"| ACTIVE
+    end
+
+    %% Cross-band transitions
+    LEAD -->|"No"| WAIT
     SOC_SHORT -->|"Yes"| HOLD
     SOC_SHORT -->|"No"| PRE_CHARGE
-
-    LEAD -->|"Yes (>= 2.5 h)"| WAIT["WAIT_FOR_SOLAR (Stay in Self Consumption)"]
-    WAIT --> CHECK_SOC{"SOC >= target_soc?"}
-    CHECK_SOC -->|"Yes (charged by sun)"| HOLD
-    CHECK_SOC -->|"No"| FORECAST{"Open-Meteo est_remaining_kwh vs needed_kwh (Q3.2)"}
-
-    FORECAST -->|"High (>= 1.3x)"| WAIT
-    FORECAST -->|"Medium (0.6x - 1.3x)"| MED_WIN{"now >= target - 2.5 h?"}
-    MED_WIN -->|"No"| WAIT
+    CHECK_SOC -->|"Yes"| HOLD
     MED_WIN -->|"Yes"| PRE_CHARGE
-    FORECAST -->|"Low (< 0.6x)"| LOW_WIN{"Low-load window or now >= target - 2.5 h?"}
-    LOW_WIN -->|"No"| WAIT
     LOW_WIN -->|"Yes"| PRE_CHARGE
-
-    PRE_CHARGE["PRE_CHARGE (Modbus Force-Charge)<br/>Throttle: min(2500 W, peak_ceiling - house_load - margin)"]
-    PRE_CHARGE --> PC_CHECK{"SOC >= target_soc OR now >= target_start_ts?"}
-    PC_CHECK -->|"No"| PRE_CHARGE
-    PC_CHECK -->|"SOC reached early"| HOLD
-    PC_CHECK -->|"Start time reached"| ACTIVE
-
-    HOLD["HOLD (Modbus Discharge = 0 W)<br/>Solar surplus allowed; P1 Peak Guard overrides if ceiling threatened"]
-    HOLD --> HOLD_CHECK{"now >= target_start_ts?"}
-    HOLD_CHECK -->|"No"| HOLD
+    PC_CHECK -->|"Start reached"| ACTIVE
     HOLD_CHECK -->|"Yes"| ACTIVE
-
-    ACTIVE["ACTIVE_SHAVE (Release Modbus -> Self Consumption)<br/>Battery discharges up to 2,500 W as heavy load runs"]
-    ACTIVE --> EXP{"Elapsed >= duration (2-3 h) OR User taps Done/Cancel?"}
-    EXP -->|"No"| ACTIVE
     EXP -->|"Yes"| IDLE
 ```
+
+#### Block-by-Block Reference
+
+| # | Block | Explanation |
+| :--- | :--- | :--- |
+| **1** | `IDLE` | **Default resting state.** Marstek runs native **Self Consumption (0 W zero-sum)** as the baseline. **Peak Guard (our app's B2 policy engine)** only intervenes via Modbus if a peak reserve (`> 0%`) is held and the current clock-aligned 15-minute ceiling is threatened (`O9`). |
+| **2** | `BTN` | User taps a Heavy-Load preset (*In 1 h / 2 h / Tonight / Tomorrow*) or *Cancel / Clear* in `/marstek`, writing `target_start_ts` to `marstek_intent`. |
+| **3** | `LEAD` | Checks whether `now` is already inside the dynamic `lead_h` charging window (`O8`), calculated from `needed_kwh` and the throttled charge rate. |
+| **4** | `SOC_SHORT` | Short-lead check: if SOC is already `>= target_soc` (e.g., `95%`), skip charging and go to `HOLD`; otherwise start `PRE_CHARGE` immediately. |
+| **5** | `WAIT_FOR_SOLAR` | Enough lead time exists. Battery stays in native **Self Consumption** to let solar surplus charge it naturally before using grid power. |
+| **6** | `CHECK_SOC` | Checks if the sun has already filled the battery to `target_soc`. If yes, lock the charge in `HOLD`. |
+| **7** | `FORECAST` | Compares Open-Meteo `est_remaining_kwh` against `needed_kwh` (`Q3.2`) into three confidence tiers: High (`>= 1.3x`), Medium (`0.6x–1.3x`), or Low (`< 0.6x`). |
+| **8** | `MED_WIN` | Medium-sun gate: stays in `WAIT_FOR_SOLAR` until `now >= target_start_ts - lead_h`, then triggers `PRE_CHARGE` for only the remaining shortfall. |
+| **9** | `LOW_WIN` | Dark-day gate: triggers `PRE_CHARGE` early as soon as a low-load window opens, or at the latest when `now >= target_start_ts - lead_h`. |
+| **10** | `PRE_CHARGE` | **Modbus Force-Charge** via our app's daemon, dynamically throttled to stay within the remaining clock-aligned 15-minute quarter budget (`Q4.3`) so pre-charging never creates a new monthly peak. |
+| **11** | `PC_CHECK` | Monitors charge progress. Loops in `PRE_CHARGE` until `SOC >= target_soc` (moves to `HOLD`) or `target_start_ts` arrives (moves straight to `ACTIVE_SHAVE`). |
+| **12** | `HOLD` | **Modbus Hold** (exact register semantics gated on hardware probe `O11`) to preserve the charged SOC until the heavy load starts. **Peak Guard (our app's B2 policy engine)** can still override `HOLD` if the monthly 15-minute ceiling is threatened. |
+| **13** | `HOLD_CHECK` | Waits until `now >= target_start_ts`, then transitions to `ACTIVE_SHAVE`. |
+| **14** | `ACTIVE_SHAVE` | Releases Modbus override back to native **Self Consumption**, allowing the battery to discharge up to `2,500 W` to shave the heavy load. |
+| **15** | `EXP` | Stays in `ACTIVE_SHAVE` until the configured duration (e.g., `2–3 h`) elapses or the user taps *Done / Cancel*, then returns to `IDLE`. |
 
 ### Q4.3 — Dynamic monthly peak ceiling & pre-charge throttling
 * **Status:** `Decided`

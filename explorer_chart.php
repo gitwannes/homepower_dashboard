@@ -399,7 +399,8 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
     if (!$fiveMinOnly) {
         try {
             $stmt = $pdo->prepare(
-                'SELECT timestamp, active_power, solar_power, power_l1_w, power_l2_w, power_l3_w
+                'SELECT timestamp, active_power, solar_power, power_l1_w, power_l2_w, power_l3_w,
+                        battery_power_w, battery_soc_pct
                  FROM readings
                  WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC'
             );
@@ -425,7 +426,8 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
         $stmt = $pdo->prepare(
             'SELECT timestamp, solar_power_w, solar_radiation, grid_power_w,
                     grid_import_kwh, grid_export_kwh,
-                    power_l1_w, power_l2_w, power_l3_w
+                    power_l1_w, power_l2_w, power_l3_w,
+                    battery_power_w, battery_soc_pct
              FROM history_5min
              WHERE timestamp >= ? AND timestamp <= ?
              ORDER BY timestamp ASC'

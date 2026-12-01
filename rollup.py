@@ -26,6 +26,7 @@ import phase_power
 import site_config
 import sunnyportal_pull
 import utility_volume
+from marstek.schema import ensure_warehouse_battery_schema
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_FILE = site_config.resolve_db_path()
@@ -242,6 +243,7 @@ def init_analytical_db(conn: sqlite3.Connection) -> None:
         """)
         utility_volume.ensure_utility_volume_columns(conn)
         ensure_weather_extreme_columns(conn)
+        ensure_warehouse_battery_schema(conn)
 
         # 4. Clear Sky Envelopes (The Theoretical Best Curve)
         conn.execute("""
@@ -694,6 +696,7 @@ def build_daily_history(
     # so INSERT OR REPLACE above does not wipe gas_m3 / water_m3 on existing DBs that
     # still lack those columns in the REPLACE column list.
     utility_volume.apply_utility_day_volumes(conn, days_back=days_back)
+    apply_battery_day_volumes(conn, days_back=days_back)
 
     duration = time.time() - start_time
     count = conn.execute("SELECT COUNT(*) FROM daily_history").fetchone()[0]
@@ -707,11 +710,74 @@ def build_daily_history(
     _status_line(step, body, duration)
 
 
+def apply_battery_day_volumes(
+    conn: sqlite3.Connection,
+    days_back: Optional[int] = None,
+) -> None:
+    """B1: daily battery charge/discharge kWh from readings lifetime counter deltas.
+
+    Does not integrate battery_power_w (spike drift). Step-down over 0.01 kWh
+    leaves that day NULL (same spirit as P1 fall-out).
+    """
+    ensure_warehouse_battery_schema(conn)
+    day_filter = ""
+    if days_back is not None:
+        days = int(days_back)
+        if days < 1:
+            raise ValueError(f"days_back must be >= 1, got {days_back}")
+        day_filter = f"AND substr(timestamp, 1, 10) >= date('now', 'localtime', '-{days} days')"
+
+    with conn:
+        conn.execute(
+            f"""
+            UPDATE daily_history
+            SET battery_charge_kwh = NULL, battery_discharge_kwh = NULL
+            WHERE 1 = 1
+              {"AND date >= date('now', 'localtime', '-%d days')" % int(days_back) if days_back is not None else ""}
+            """
+        )
+        rows = conn.execute(
+            f"""
+            SELECT substr(timestamp, 1, 10) AS d,
+                   MIN(battery_chg_kwh), MAX(battery_chg_kwh),
+                   MIN(battery_dis_kwh), MAX(battery_dis_kwh),
+                   COUNT(battery_chg_kwh), COUNT(battery_dis_kwh)
+            FROM readings
+            WHERE battery_chg_kwh IS NOT NULL
+              {day_filter}
+            GROUP BY d
+            HAVING COUNT(battery_chg_kwh) >= 2
+            """
+        ).fetchall()
+        for day, chg_min, chg_max, dis_min, dis_max, n_chg, n_dis in rows:
+            chg_delta = None
+            dis_delta = None
+            if chg_min is not None and chg_max is not None and n_chg >= 2:
+                delta = float(chg_max) - float(chg_min)
+                if delta >= -0.01:
+                    chg_delta = round(max(0.0, delta), 3)
+            if dis_min is not None and dis_max is not None and n_dis >= 2:
+                delta = float(dis_max) - float(dis_min)
+                if delta >= -0.01:
+                    dis_delta = round(max(0.0, delta), 3)
+            if chg_delta is None and dis_delta is None:
+                continue
+            conn.execute(
+                """
+                UPDATE daily_history
+                SET battery_charge_kwh = ?, battery_discharge_kwh = ?
+                WHERE date = ?
+                """,
+                (chg_delta, dis_delta, day),
+            )
+
+
 def build_monthly_history(conn: sqlite3.Connection, step: int = 3) -> None:
     """Rolls up daily totals into months and tracks against PVGIS expected baselines."""
     start_time = time.time()
     utility_volume.ensure_utility_volume_columns(conn)
     ensure_weather_extreme_columns(conn)
+    ensure_warehouse_battery_schema(conn)
 
     with conn:
         conn.execute("""
@@ -745,6 +811,23 @@ def build_monthly_history(conn: sqlite3.Connection, step: int = 3) -> None:
             LEFT JOIN expected_monthly exp ON exp.month = CAST(substr(d.date, 6, 2) AS INTEGER) AND exp.inclination = 30
             GROUP BY ym;
         """)
+        # Battery cols are not in the REPLACE list; fill from daily after (same pattern as utility).
+        conn.execute(
+            """
+            UPDATE monthly_history
+            SET
+                battery_charge_kwh = (
+                    SELECT ROUND(SUM(d.battery_charge_kwh), 3)
+                    FROM daily_history d
+                    WHERE substr(d.date, 1, 7) = monthly_history.year_month
+                ),
+                battery_discharge_kwh = (
+                    SELECT ROUND(SUM(d.battery_discharge_kwh), 3)
+                    FROM daily_history d
+                    WHERE substr(d.date, 1, 7) = monthly_history.year_month
+                )
+            """
+        )
 
     duration = time.time() - start_time
     count = conn.execute("SELECT COUNT(*) FROM monthly_history").fetchone()[0]
@@ -1301,6 +1384,7 @@ def downsample_live_readings(
     start_time = time.time()
     phase_power.ensure_readings_phase_columns(conn)
     phase_power.ensure_history_phase_columns(conn)
+    ensure_warehouse_battery_schema(conn)
     # Open 5-min bucket in local time (exclude incomplete current slice)
     now_cut = """strftime('%Y-%m-%d %H:', datetime('now', 'localtime')) ||
                  printf('%02d:00', (CAST(strftime('%M', datetime('now', 'localtime')) AS INTEGER) / 5) * 5)"""
@@ -1339,7 +1423,8 @@ def downsample_live_readings(
                 total_import, total_export, capacity_peak_w, gas, water,
                 solar_power_w, solar_total_kwh, solar_radiation,
                 temp_module, wind_speed, sample_count, data_source,
-                power_l1_w, power_l2_w, power_l3_w
+                power_l1_w, power_l2_w, power_l3_w,
+                battery_power_w, battery_soc_pct
             )
             SELECT
                 strftime('%Y-%m-%d %H:', timestamp) ||
@@ -1354,7 +1439,9 @@ def downsample_live_readings(
                 COUNT(*), 'live_p1',
                 {phase_avg_l1},
                 {phase_avg_l2},
-                {phase_avg_l3}
+                {phase_avg_l3},
+                AVG(battery_power_w),
+                AVG(battery_soc_pct)
             FROM readings
             WHERE {where_sql}
             GROUP BY snapped_ts
@@ -1388,7 +1475,9 @@ def downsample_live_readings(
                 END,
                 power_l1_w      = excluded.power_l1_w,
                 power_l2_w      = excluded.power_l2_w,
-                power_l3_w      = excluded.power_l3_w;
+                power_l3_w      = excluded.power_l3_w,
+                battery_power_w = excluded.battery_power_w,
+                battery_soc_pct = excluded.battery_soc_pct;
         """
     with conn:
         cur = conn.execute(sql, where_params)

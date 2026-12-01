@@ -46,6 +46,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WEB_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 DB_FILE="${HP_DB_FILE:-${WEB_ROOT}/meter_history.db}"
+# B1 soak: include marstek_raw.db when present (set HP_BACKUP_MARSTEK_RAW=0 to exclude).
+RAW_DB_FILE="${HP_MARSTEK_RAW_DB:-${WEB_ROOT}/marstek_raw.db}"
+BACKUP_RAW="${HP_BACKUP_MARSTEK_RAW:-1}"
 DROP_DIR="${HP_DB_BACKUP_DIR:-/volume1/data/wlw_db_backup}"
 
 [[ -f "${DB_FILE}" ]] || die "missing DB: ${DB_FILE}"
@@ -80,6 +83,22 @@ EOF
 [[ -f "${SNAP_FILE}" ]] || die "sqlite .backup produced no file"
 SNAP_SIZE="$(wc -c < "${SNAP_FILE}" | tr -d ' ')"
 log "snapshot ok ($(human_bytes "${SNAP_SIZE}"))"
+
+if [[ "${BACKUP_RAW}" != "0" && -f "${RAW_DB_FILE}" ]]; then
+    RAW_SNAP="${SNAP_DIR}/marstek_raw.db"
+    RAW_SIZE="$(wc -c < "${RAW_DB_FILE}" | tr -d ' ')"
+    log "snapshot ${RAW_DB_FILE} ($(human_bytes "${RAW_SIZE}")) -> ${RAW_SNAP}"
+    sqlite3 "${RAW_DB_FILE}" <<EOF
+.timeout 60000
+.backup '${RAW_SNAP}'
+EOF
+    [[ -f "${RAW_SNAP}" ]] || die "sqlite .backup produced no marstek_raw.db"
+    RAW_SNAP_SIZE="$(wc -c < "${RAW_SNAP}" | tr -d ' ')"
+    log "marstek_raw snapshot ok ($(human_bytes "${RAW_SNAP_SIZE}"))"
+    SNAP_SIZE=$((SNAP_SIZE + RAW_SNAP_SIZE))
+elif [[ "${BACKUP_RAW}" != "0" ]]; then
+    log "marstek_raw.db absent; warehouse-only zip"
+fi
 
 make_and_write() {
     local lane="$1"   # D | W | M
