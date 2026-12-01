@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseA-analytics.md ---
 # Phase A (continued) â Analytics UI + plant config
 
-**Status:** **A4**-**A29** Done. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-11-24 (**A29** Done / Last DoD — file ready to move offline)  
-**Product pointers:** [`docs/architecture.md`](../architecture.md) - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php`
+**Status:** **A4**-**A30** Done. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
+**Last updated:** 2026-12-01 (**A30** Done / Last DoD — file ready to move offline)  
+**Product pointers:** [`docs/architecture.md`](../architecture.md) - `chart_yaxis.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
 
@@ -11,6 +11,7 @@
 
 | Id | Status | What |
 |---|---|---|
+| **A30** | Done | bugfix: Y-axis rescale on view switch. Product: [`docs/architecture.md`](../architecture.md) |
 | **A29** | Done | bugfix: analytics.php graph load (P0/1/2/3/6). Product: [`docs/architecture.md`](../architecture.md) |
 | **A28** | Done | Raw Meter Registers: header timestamp badge. Product: [`docs/architecture.md`](../architecture.md) |
 | **A4** | Done | Top-N tables (days / months / years) + graphs |
@@ -39,13 +40,60 @@
 | **A26** | Done | bugfix: purge WebBox +4h :00 clones; Virtual best-day yield + integer Y |
 | **A27** | Done | weather period avgs + Records (wind/module/rad) |
 
-**Parallel:** **A14**-**A29** + **A11** + **A23** all Done.
+**Parallel:** **A14**-**A30** + **A11** + **A23** all Done.
 
-**Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance (Done).
+**Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** Y-axis rescale (Done).
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-01 - close A30
+
+> close phase
+
+A30 closed. Last DoD docs audit: `architecture.md`, `README.md`, `roadmap.md`, `pipeline.md`, this file. Track A (A4–A30) fully Done — **manually move** `phaseA-analytics.md` to offline archive when ready (agent will not move it).
+
+### 2026-12-01 - A30 revised implement
+
+> implement
+
+Shipped `chart_yaxis.js?v=a30c`: seriesName dual-axis + nice min/max only (no tickAmount). Smoke Exchange→Phases + index; no shift.
+
+### 2026-12-01 - A30 revert + revisit
+
+> same: revert to before this graph change and re-visit the axis isssue!
+
+Product graph changes reverted (`chart_yaxis.js` deleted; `analytics.php` / `index.php` / `architecture.md` back). A30 stays open. Revisit notes in A30 section.
+
+### 2026-12-01 - A30 patch (shift + clip still broken)
+
+> wrong: graphs are shifted now + axis bug is not fixed
+
+Failed approach (shared `chart_yaxis.js` + tickAmount / forced domain). Superseded by revert.
+
+### 2026-12-01 - A30 implement (L7=B)
+
+> B is ok
+> implement
+
+First ship of `chart_yaxis.js` — **reverted** same day (shift + clip not fixed).
+
+### 2026-12-01 - A30 kickoff answers (Q1/Q2; Q3 proposal)
+
+> 1: all where these kind of picks can be made
+> 2: yes
+> 3: give proposal
+
+L1 locked: every Exchange/Balance/Classic/Phases picker (`analytics.php` + `index.php` — only those two). L3 locked: include **Sum** in Phases domain. Q3 proposal in A30 section (nice 1-2-5 domain); waiting confirm → then `implement`.
+
+### 2026-12-01 - triage + kickoff A30 (Y-axis on view switch)
+
+> when I select exchange, the move to phases, I see this
+> when moving between the views: re-calculate the Y-axis so the graphs fit
+> triage & kickoff, be ready to implement as bugfix before anything else
+
+Screenshot: analytics explorer, Phases selected after Exchange; left W axis stuck ~-1000..2000 W; L1/L3 clipped at top. Placed **A30** Sequence #1 (ahead of W1 / B1c). Kickoff section below.
 
 ### 2026-11-24 - close A29
 
@@ -1557,6 +1605,35 @@ Added timestamp badge on top right of the Raw Meter Registers modal (`#rawReadin
 ### Verbatim
 
 See Verbatim inbox **2026-11-18 - triage + kickoff A28**, **2026-11-19 - implement A28**, and **2026-11-19 - close A28**.
+
+---
+
+## A30 — bugfix: Y-axis rescale on view switch
+
+**Status:** Done 2026-12-01.  
+**Size:** S  
+**Product:** [`docs/architecture.md`](../architecture.md) — `chart_yaxis.js` · `analytics.php` · `index.php`
+
+### Shipped summary
+
+Exchange→Phases (and other view paints) clipped L1/L3 when Apex dual-Y (Battery/SOC) autoscaled from **Sum**. First helper with `tickAmount` caused plot/label shift and was reverted. Final: `chart_yaxis.js?v=a30c` sets nice 1-2-5 **min/max only**; with SOC, one left-axis config per power `seriesName` sharing that domain; SOC 0–100 opposite. Wired on analytics explorer + index pulse.
+
+### Locked (record)
+
+| # | Lock |
+|---|---|
+| L1–L7 | Both picker pages; all view paints; Sum in Phases domain; SOC 0–100; Balance/Classic `min: 0`; UI/JS; nice 1-2-5 **without** tickAmount / failed helper design. |
+
+### DoD
+
+- [x] Left W fits all power series on view switch (analytics + index)
+- [x] SOC secondary 0–100; no tickAmount shift
+- [x] Product docs (`architecture.md` / `README.md` / `roadmap.md`)
+- [x] Operator close / Last DoD docs audit 2026-12-01
+
+### Verbatim
+
+See Verbatim inbox **2026-12-01 triage/kickoff/implement/revert/revised implement/close A30**.
 
 ---
 

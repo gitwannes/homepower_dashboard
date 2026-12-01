@@ -358,6 +358,7 @@ $defaultCompare2 = $twoDaysAgo;
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+    <script src="chart_yaxis.js?v=a30c"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -1537,6 +1538,15 @@ $defaultCompare2 = $twoDaysAgo;
             };
         }
         appendBatterySocSeries(options, data);
+        // A30: left W domain from all power series. Dual-axis uses seriesName (not tickAmount).
+        if (typeof hpApplyExplorerPowerYAxis === 'function') {
+            const nonNeg = (dayChartView === 'balance' || dayChartView === 'classic');
+            hpApplyExplorerPowerYAxis(options, {
+                stacked: dayChartView === 'balance',
+                nonNegative: nonNeg,
+                forceZero: !nonNeg
+            });
+        }
         if (chartIntraday) {
             chartIntraday.destroy();
             chartIntraday = null;

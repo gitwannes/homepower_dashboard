@@ -4,8 +4,9 @@
 
 DSM (Q1.9):
   Boot:     /volume1/web/run_python.sh /volume1/web/marstek/poller.py
-  Every 1m: /volume1/web/marstek/watchdog.sh
+  Every 1m: /volume1/web/marstek/watchdog.sh ensure
             (restarts only if heartbeat age > 30s; empty marstek_ip = no start)
+  CLI:      ./watchdog.sh status|start|stop|restart|ensure
 
 Observe only - no charge/discharge setpoints.
 """

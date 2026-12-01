@@ -4,7 +4,8 @@
 ================================================================================
 P1 Sync (local only - gitignored). Reads helpers/p1-sync.config.json.
 Per-target source_subdir / exclude_dirs / exclude_files.
-Never copies .env*.
+Never copies .env*. Uses robocopy /E (never /MIR) so dest-only runtime
+files (DBs, locks, logs) are never purged.
 ================================================================================
 #>
 param(
@@ -64,9 +65,18 @@ if (-not (Test-Path -LiteralPath $RootSource)) {
 $DefaultExcludeDirs = @(
     ".git", ".idea", "docs", "import_queue", "__pycache__", "_archive"
 )
+# *.db* covers meter_history.db*, marstek_raw.db*, and SQLite -wal/-shm sidecars.
+# /E (not /MIR) means dest-only runtime files are never purged; XF is defense in depth.
+# poller.log / poller.lock: never push PC->NAS; poller.log pulled NAS->PC on run (Synology targets).
 $DefaultExcludeFiles = @(
-    "meter_history.db*", "*.sqlite", ".env", ".env.*", "*.me",
-    ".gitignore*", "LICENSE", "LICENSE.*", "*.md"
+    "*.db*", "*.sqlite", ".env", ".env.*", "*.me",
+    ".gitignore*", "LICENSE", "LICENSE.*", "*.md",
+    "poller.log", "poller.lock"
+)
+
+# Relative to Synology web root / local repo root. Pull on run only (not onedrive helpers).
+$RuntimePullRelPaths = @(
+    "marstek\poller.log"
 )
 
 function Get-JsonProp {
@@ -124,7 +134,9 @@ if ($All) {
 }
 
 $DryRun = ($Mode -eq "test")
-$runModeLabel = if ($DryRun) { "DRY RUN / PREVIEW" } else { "LIVE MIRROR" }
+# /E copies new/updated files only. Never /MIR: live Synology hosts keep dest-only
+# runtime DBs, locks, logs, and other extras that are not in the git tree.
+$runModeLabel = if ($DryRun) { "DRY RUN / PREVIEW" } else { "LIVE SYNC (no purge)" }
 
 $hasErrors = $false
 
@@ -180,6 +192,38 @@ foreach ($t in $selected) {
 
     Write-Host ("Access confirmed to {0}." -f $t.Path) -ForegroundColor Green
     Write-Host ""
+
+    # Full-app Synology targets: pull runtime logs/locks NAS -> PC (before push so
+    # they exist locally). helpers-only (source_subdir) targets skip pull.
+    $doRuntimePull = [string]::IsNullOrWhiteSpace($t.SourceSubdir)
+    if ($doRuntimePull -and $RuntimePullRelPaths.Count -gt 0) {
+        Write-Host ("=== PULL: {0} --> PC (runtime) ===" -f $t.Name) -ForegroundColor White
+        foreach ($rel in $RuntimePullRelPaths) {
+            $srcRemote = Join-Path $t.Path $rel
+            $dstLocal = Join-Path $RootSource $rel
+            $dstDir = Split-Path -Parent $dstLocal
+            if (-not (Test-Path -LiteralPath $srcRemote)) {
+                Write-Host ("  skip (missing on dest): {0}" -f $rel) -ForegroundColor DarkGray
+                continue
+            }
+            if ($DryRun) {
+                Write-Host ("  would pull: {0}" -f $rel) -ForegroundColor Yellow
+                continue
+            }
+            try {
+                if (-not (Test-Path -LiteralPath $dstDir)) {
+                    New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
+                }
+                Copy-Item -LiteralPath $srcRemote -Destination $dstLocal -Force
+                Write-Host ("  pulled: {0}" -f $rel) -ForegroundColor Green
+            } catch {
+                Write-Host ("  ERROR pulling {0}: {1}" -f $rel, $_.Exception.Message) -ForegroundColor Red
+                $hasErrors = $true
+            }
+        }
+        Write-Host ""
+    }
+
     Write-Host ("=== SYNC JOB: PC --> {0} ({1}) ===" -f $t.Name, $runModeLabel) -ForegroundColor White
     Write-Host ("  Source : {0}" -f $jobSource)
     Write-Host ("  Dest   : {0}" -f $t.Path)
@@ -190,7 +234,7 @@ foreach ($t in $selected) {
     $robocopyArgs = @(
         $jobSource,
         $t.Path,
-        "/MIR",
+        "/E",
         "/FFT",
         "/R:1",
         "/W:1",
@@ -217,11 +261,27 @@ foreach ($t in $selected) {
         Write-Host ""
     }
 
+    # XF does not stop *EXTRA listing for dest-only matches; hide known runtime pulls.
+    $extraNoise = @("poller.log", "poller.lock")
+
     & robocopy.exe @robocopyArgs | ForEach-Object {
         $line = $_
         if ([string]::IsNullOrWhiteSpace($line)) { return }
 
         if ($line -match '^\s*\*EXTRA File|\*EXTRA Dir') {
+            $skipExtra = $false
+            foreach ($name in $extraNoise) {
+                if ($line -like ("*{0}*" -f $name)) {
+                    $skipExtra = $true
+                    break
+                }
+            }
+            if ($skipExtra) {
+                if ($VerboseSync) {
+                    Write-Host ("  (ignored runtime EXTRA) {0}" -f $line.Trim()) -ForegroundColor DarkGray
+                }
+                return
+            }
             Write-Host $line -ForegroundColor Red
         } elseif ($line -match '^\s*New File|\s*Newer|\s*Older') {
             Write-Host $line -ForegroundColor Yellow

@@ -415,6 +415,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+    <script src="chart_yaxis.js?v=a30c"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col; }
@@ -1954,6 +1955,16 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             }),
             legend: { show: false }
         };
+        // A30: fit left W axis to all visible power series (Phases Sum + L1/L2/L3, etc.).
+        if (typeof hpApplyExplorerPowerYAxis === 'function') {
+            const nonNeg = (cfg.yMin === 0) || (liveChartView === 'balance')
+                || (liveChartView === 'classic' && hasSolar);
+            hpApplyExplorerPowerYAxis(options, {
+                stacked: !!cfg.stacked,
+                nonNegative: nonNeg,
+                forceZero: !nonNeg
+            });
+        }
         const host = document.querySelector('#historyTimelineChart');
         if (!host) {
             return;

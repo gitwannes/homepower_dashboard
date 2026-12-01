@@ -7,7 +7,7 @@ Sync tooling stays on the PC under `helpers/` (gitignored). It is **not** deploy
 
 | File | Role |
 |---|---|
-| `p1-sync.ps1` | Robocopy MIR — reads `p1-sync.config.json` |
+| `p1-sync.ps1` | Robocopy `/E` (copy/update, **no purge**) — reads `p1-sync.config.json` |
 | `p1-sync.bat` | Windows launcher |
 | `p1-sync.config.json` | Source + per-target path / excludes / optional `source_subdir` |
 | `README.md` | This file |
@@ -27,8 +27,18 @@ Sync tooling stays on the PC under `helpers/` (gitignored). It is **not** deploy
 | Synology (`be90` / `sofie`) | App runtime files; **`helpers/` excluded** |
 | `onedrive` | **`helpers/` only** (`source_subdir`) — sync-tool backup, not the PHP/Python app |
 
-Shared excludes: `.env*`, DBs, `.gitignore`, `LICENSE`, `*.md`, `docs/`, etc.
+Shared excludes: `.env*`, `*.db*` (all SQLite + sidecars), `poller.log` / `poller.lock` (never push), `.gitignore`, `LICENSE`, `*.md`, `docs/`, etc.
 
-## Warning
+## Safety
 
-`/MIR` purges extras on the destination. For `onedrive` (helpers-only source), old app files already under that folder may show as `*EXTRA` and be deleted on a live `run`. Preview with `test` first.
+Uses robocopy **`/E`**, not `/MIR`. Destination-only files (runtime DBs, locks, logs, host artifacts) are **never deleted**. Preview with `test` before `run` if unsure what will copy.
+
+## Runtime pull (Synology `run` only)
+
+Before the PC → NAS push, `run` copies NAS → PC (gitignored locally):
+
+- `marstek/poller.log`
+
+(`poller.lock` stays NAS-only — excluded from push and `*EXTRA` noise, never pulled.)
+
+Skipped for `onedrive` (`source_subdir`). `test` only prints `would pull`.

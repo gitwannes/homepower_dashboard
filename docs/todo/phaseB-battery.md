@@ -1,8 +1,8 @@
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1** / **B1b** **Done** (2026-12-01). **B2** architecture & policy design **100% locked** (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`). Hardware-probe items (`Q6.3`, `Q6.4`, `Q1.3` firmware gate) remain until Venus E 3.0 probe closes for **B2**.
+**Status:** **B1** / **B1b** **Done** (2026-12-01). **B1c** kickoff locks complete (await `implement` / `patch`). **B2** architecture & policy design **100% locked** (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`). Hardware-probe items (`Q6.3`, `Q6.4`, `Q1.3` firmware gate) remain until Venus E 3.0 probe closes for **B2**.
 
-**Last updated:** 2026-12-01
+**Last updated:** 2026-12-01 (**B1c** kickoff locked)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -18,19 +18,21 @@
 * [5. Scenario 3 — Tariffs & Grid-Charging (Q5.x — Locked)](#5-scenario-3--tariffs--grid-charging-q5x--locked)
 * [6. B1 — Observe (Done)](#6-b1--observe-done)
 * [6b. B1b — Remaining graphs (Done)](#6b-b1b--remaining-graphs-done)
+* [6c. B1c — Richer `/marstek` live status (Queued)](#6c-b1c--richer-marstek-live-status-queued)
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
 
 ---
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1` / `B1b` (Done) → `W1` (Power → WanOS bridge) → `B2` (Policy Engine) → `B3+` (Euro/ROI) → `Ops9` → `Ops7`.  
-*(Note: B2 depends on soak baselines + hardware Modbus probe, not on W1.)*
+**Global Pipeline:** `B1` / `B1b` (Done) → `W1` → **`B1c`** (richer `/marstek` status) → `B2` (Policy Engine) → `B3+` (Euro/ROI) → `Ops9` → `Ops7`.  
+*(Note: B2 depends on soak baselines + hardware Modbus probe, not on W1. **B1c** stays after **W1** — do not pull ahead.)*
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
 | **B1** | **Done** 2026-12-01 | Observe: poller/watchdog, `marstek_raw.db`, dual-write, `/marstek`, index G1/G3/G5/G6/G9. No policy writes. |
 | **B1b** | **Done** 2026-12-01 | Analytics G2/G4/G5 + summary G7 + top-n G8; inactive history + `Battery inactive` chip. |
+| **B1c** | Kickoff locked (await implement) | `/marstek` ship-all provideable live/today rows; ±50 W deadband shown; English; no house/€/writes. |
 | **B2** | Design locked (queued) | Own policy engine UI at `/marstek` + Modbus control + SQLite intent. |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 
@@ -297,6 +299,96 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 
 ### Verbatim (operator) — intake
 > **2026-12-01** — kickoff B1b … → lock answers → `implement` → `close B1 & B1b`
+
+---
+
+## 6c. B1c — Richer `/marstek` live status (Queued)
+
+**Status:** Kickoff **locked** **2026-12-01** — await operator `implement` / `patch`.  
+**Depends on:** **B1** Done (poller + `/marstek` shell). Sequence after **W1**. Not a duplicate of **B1b** or **B2**.  
+**Out of scope (operator):** Marstek-app house diagram / cartoon flow graphic; €; control writes.
+
+### Verbatim (operator) — intake
+> **2026-12-01** — can you add info like this (this is the marstek app) to the marstek status page  
+> not the house, but at least  
+> - how much power is in the battery  
+> - laden or ontladen or hold  
+> - how much is pulled from the net / from PV / sent to house (for zero-summing)  
+> - etc  
+> - which others?  
+> - no code, assess first  
+> - triage & kickoff
+
+### Assess — verified vs gaps
+
+**Already on `/marstek` today:** SOC %, Battery W (L6), Modbus link, poller heartbeat / restart, fault label when known.
+
+**Already sampled by poller / provisional registers (often not shown on status page):** DC W, pack V, lifetime charge/discharge kWh totals, cycles, cell min/max V, `work_mode` / `inv_state` (map unconfirmed — **Q6.4**), P1 grid W every 2 s into `marstek_live_json` / 1 s raw.
+
+**Marstek app fields (from operator screenshot) vs our stack:**
+
+| App field | Feasible in B1c? | Notes |
+|---|---|---|
+| SOC % | Yes (already) | Live from Modbus |
+| Energy in pack (kWh) | **Derive or probe** | App shows remaining kWh. We can derive from SOC × pack capacity (lock capacity; Venus E 3.0 nominal **5.12 kWh**, usable above **12%** floor). Prefer a Modbus remaining-kWh register if **Q6.4** finds one. |
+| Laden / ontladen / hold | **Derive** | From signed Battery W (L6) + deadband → Charge / Discharge / Hold (idle). Optional decode of `inv_state` if hardware probe confirms. |
+| Mode (Zelfconsumptie / …) | **Maybe** | Needs confirmed `work_mode` map (**Q6.4**). Until then show raw or omit. |
+| Grid W (live) | Yes | Poller already has P1 `active_power_w` (signed). |
+| Solar W (live) | **Site-dependent** | From active SMA / WebBox / (later) warehouse — not from Marstek alone. |
+| House / load W | **Derive** | Balance rule already locked: `house ≈ solar + grid_net − battery_w` (L6). Null solar ⇒ show partial / gap. |
+| Backup W | **Unknown** | App-specific; no confirmed register yet. |
+| Today charged (net vs PV split) | **Hard / probably out** | App-internal day counters. Lifetime Modbus totals ≠ today. Day charge/discharge from warehouse after rollup is summary/top-n territory, not live zero-sum. Reconstructing “from grid vs PV” for charge needs continuous solar+grid+batt and still won’t match the app. |
+| Today discharged | Same | Prefer summary Battery day, not fake on status. |
+| Savings € | **Out → B3+** | Already queued under euro/ROI. |
+| CT indicator | **Maybe** | Fault map already has CT/P1 abnormality codes; green CT lamp may be app-only. |
+
+**Candidate extras (ask which to include):** pack V, cycles, cell min/max ΔV, lifetime chg/dis kWh, usable SOC above 12% floor, link age / last sample ts, auto-refresh, P1 vs Marstek CT disagreement (soak).
+
+### Kickoff Q&A
+
+| # | Topic | Decision | Lock? |
+|---|---|---|---|
+| **1** | Sequence | **Do not pull B1c ahead of W1.** Keep **W1 → B1c → B2**. (B1 observe already Done / working on unit.) | **locked** |
+| **2** | Today | **Both** sources: (a) Modbus daily chg/dis `33004`/`33006`, (b) P1+solar+battery reconstruction / warehouse day. No claim to match app net-vs-PV split. | **locked** |
+| **3** | Remaining kWh | **No dedicated remaining-kWh register** — do **not** wait for one. **Derive:** `remaining_kWh = SOC/100 × capacity`. Prefer live **32105** capacity; fallback **5.12 kWh** if register missing/bogus. Verify **32105** on unit when implementing. | **locked** |
+| **4** | Hold deadband | Start **±50 W** (L6). **Show the deadband on the status page** (operator-visible). Charge / Discharge / Hold from signed Battery W. | **locked** |
+| **5** | First-patch rows | **Ship all** measurable / calculated / derived rows listed in **Ship list** below (null/omit only when input missing or register smoke fails). | **locked** |
+| **6** | UI language | **English** on `/marstek`. | **locked** |
+
+**Correction (Q3):** Earlier “prefer / wait for a Modbus remaining-kWh register” was wrong — community Gen3 maps never expose remaining energy as a register; HA/evcc-style stacks **calculate** it. Waiting was a bad proposal.
+
+**Why app “charged from net vs PV” won’t match 1:1:** App Opgeladen split is EMS-internal. Modbus has daily **totals** only. Homepower (a) Modbus daily totals and/or (b) P1+solar+battery zero-sum — different ledger → drift vs app OK.
+
+### Re-assess — B1c scope (locked for first patch)
+
+**In scope:** observe-only richer `/marstek` (English). No house diagram. No €. No Modbus writes.
+
+**Depends / risk:** Register map provisional until on-unit smoke (**Q6.4**). Wrong/missing register → show **—** / omit that row; do not invent values.
+
+**Still open before code:** none on field set — **Ship list** is the DoD surface. Layout grouping on the page is implement detail (keep readable; no cartoon).
+
+### Ship list — first B1c patch (all provideable)
+
+**Link / health (keep + extend)**  
+SOC % · Battery W (L6) · Charge / Discharge / Hold · deadband **±50 W** (shown) · Modbus link · poller heartbeat · last restart · sample age · fault label/code when known.
+
+**Pack (Modbus + derive)**  
+Pack capacity (32105 or fallback 5.12; label source) · remaining kWh · usable kWh / usable % above **12%** floor · headroom kWh to 100% · pack V · pack current if readable · cycles · cell min V · cell max V · cell ΔV (imbalance) · lifetime charge kWh · lifetime discharge kWh · lifetime RTE % (`dis/chg` when chg &gt; 0).
+
+**Mode (best-effort)**  
+`work_mode` / `inv_state` raw and decoded label when map known; else raw or —.
+
+**Live power flows**  
+Grid W (P1) · Solar W (active SMA/WebBox; — if none) · Battery W (L6) · House W (`solar + grid_net − battery_w`; partial if solar null) · zero-sum residual / imbalance when all terms present.
+
+**Today (local calendar) — both**  
+Marstek Modbus daily charge kWh · daily discharge kWh (`33004`/`33006`) · homepower-side today battery charge/discharge from warehouse and/or P1+solar+battery reconstruction where computable · **not** app net-vs-PV split.
+
+**Also if already in poller chunks without extra protocol cost**  
+DC/batt W alongside AC L6 when distinct.
+
+**Out of first patch / later**  
+App savings € → **B3+** · house cartoon · CT green lamp unless a proven signal · control / mode writes → **B2** · inventing net-vs-PV charge attribution.
 
 ---
 

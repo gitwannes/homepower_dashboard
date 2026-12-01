@@ -22,7 +22,7 @@ Use [`.env.example`](../.env.example) as the key list.
 
 | File | Role | Git |
 |---|---|---|
-| `p1-sync.ps1` / `p1-sync.bat` | Robocopy MIR PC → NAS | yes (when present) |
+| `p1-sync.ps1` / `p1-sync.bat` | Robocopy `/E` PC → NAS (copy/update, **no purge** of dest-only files) | yes (when present) |
 | `p1-sync.config.json` | Source path + named SMB targets (UNC / probe IP) | **no** |
 | `README.md` | Local / operator notes | optional |
 
@@ -30,10 +30,10 @@ Per-target rules (local `p1-sync.config.json`):
 
 | Target type | Behaviour |
 |---|---|
-| Synology | Mirror **app** files; typically **`helpers/` not copied** (`exclude_dirs`) — Ops5 script lives under tracked `backup/` so MIR reaches `/volume1/web/backup/` |
-| OneDrive (optional) | Mirror **`helpers/` only** (`source_subdir`) — backup of sync tool, not the app |
+| Synology | Sync **app** files (`/E`, no dest purge); typically **`helpers/` not copied** (`exclude_dirs`) — Ops5 script lives under tracked `backup/` so it reaches `/volume1/web/backup/` |
+| OneDrive (optional) | Sync **`helpers/` only** (`source_subdir`) — backup of sync tool, not the app |
 
-Shared excludes: `.env*`, SQLite DBs, import working dirs, `.gitignore`, `LICENSE`, `*.md`, `docs/`.
+Shared excludes: `.env*`, `*.db*` (all SQLite + sidecars), import working dirs, `.gitignore`, `LICENSE`, `*.md`, `docs/`.
 
 Example config shape (placeholders only — put real values only in the local JSON):
 
@@ -64,7 +64,7 @@ Example config shape (placeholders only — put real values only in the local JS
 - Task Scheduler: every 1 minute `logger.py -poll`; **boot** long-running `marstek/poller.py` (observe); **every 1 minute** `marstek/watchdog.sh` (keep-alive); daily at 00:05 `rollup.py -daily`; daily at **04:00** Ops5 DB zip (separate job — not folded into rollup); weekly Sunday `PRAGMA optimize`. Run Python jobs through `run_python.sh` (same candidate order as `hp_python_bin()`), so DS723 and Sofie share one task command without hardcoding 3.14 vs 3.9:
   - `/volume1/web/run_python.sh /volume1/web/logger.py -poll`
   - `/volume1/web/run_python.sh /volume1/web/marstek/poller.py` (Triggered at **boot**; forever loop; lockfile `marstek/poller.lock`)
-  - `/volume1/web/marstek/watchdog.sh` (every **1 minute**; empty `marstek_ip` = no-op; kill+restart only if heartbeat age **> 30 s** and cmdline matches `marstek/poller.py`; backgrounds poller and exits)
+  - `/volume1/web/marstek/watchdog.sh ensure` (every **1 minute**; bare `watchdog.sh` prints help and exits; empty `marstek_ip` = no-op; sweeps any orphan `/proc` `poller.py` PIDs or stale heartbeat **> 30 s**, then backgrounds one clean poller and exits). Operator CLI: `status` (`orphan_pids` / `all_pids`) / `start` / `stop` (kills lock + all `/proc` poller PIDs, clears lock, resets heartbeat keys; use `sudo` if DSM started poller as `root`) / `restart`
   - `/volume1/web/run_python.sh /volume1/web/rollup.py -daily`
   - `/volume1/web/backup/power_db_backup.sh` (Ops5; user-defined script; needs `sqlite3` + `zip` on PATH)
   After sync, `chmod +x /volume1/web/run_python.sh /volume1/web/backup/power_db_backup.sh /volume1/web/marstek/watchdog.sh`. Create the Marstek boot + watchdog tasks on **each** host (be90 and sofie) — same commands; site IP lives in that host’s Settings. Bare `python3` on Sofie is often 3.8 and cannot import `zoneinfo`. `rollup.py -buildall` is a rare full rebuild, not a weekly job. `fluvius_import.py` is manual: drop CSVs in `import_queue/fluvius/` and run it when a file arrives. `sunnyportal_pull.py -pullall` / `-lastdays` is on-demand (Settings credentials → `sunnyportal_pv_5min`); nightly `-daily` empty-fills solar and stitches Fluvius quarters.
