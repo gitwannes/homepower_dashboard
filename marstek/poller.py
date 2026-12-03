@@ -2,11 +2,12 @@
 # --- file: marstek/poller.py ---
 """B1 / B1c Marstek observe daemon: 1 s Modbus + 2 s P1 -> marstek_raw; minute snap for logger.
 
-DSM (Q1.9):
-  Boot:     /volume1/web/run_python.sh /volume1/web/marstek/poller.py
+DSM (H2):
+  Every 1m: /volume1/web/run_python.sh /volume1/web/logger.py -poll
   Every 1m: /volume1/web/marstek/watchdog.sh ensure
-            (restarts only if heartbeat age > 30s; empty marstek_ip = no start)
-  CLI:      ./watchdog.sh status|start|stop|restart|ensure
+            (cold-start + restart if missing/stale HB > 30s / orphans;
+             empty marstek_ip = no start; no boot poller Task)
+  CLI:      ./watchdog.sh status|start|stop|restart|ensure [-v]
 
 Observe only - no charge/discharge setpoints.
 B1c: rich marstek_live_json for /marstek (pack energy, state, flows, daily counters).

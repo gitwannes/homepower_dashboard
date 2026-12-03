@@ -1,8 +1,8 @@
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1** / **B1b** / **B1c** / **B1c2** **Done** (closed 2026-12-01). **B1d** coding/smoke (warehouse SOC → analytics). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`); hardware-probe items remain for **B2**.
+**Status:** **B1** / **B1b** / **B1c** / **B1c2** / **B1d** **Done** (observe family closed 2026-12-03). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`); hardware-probe items remain for **B2**.
 
-**Last updated:** 2026-12-01 (**B1c** / **B1c2** Last DoD close-out; **B1d** open)
+**Last updated:** 2026-12-03 (**B1d** Last DoD close-out)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -20,23 +20,23 @@
 * [6b. B1b — Remaining graphs (Done)](#6b-b1b--remaining-graphs-done)
 * [6c. B1c — Richer `/marstek` live status (Done)](#6c-b1c--richer-marstek-live-status-done)
 * [6d. B1c2 — Index hero Battery + chart colors (Done)](#6d-b1c2--index-hero-battery--chart-colors-done)
-* [6e. B1d — Warehouse SOC into analytics](#6e-b1d--warehouse-soc-into-analytics)
+* [6e. B1d — Warehouse SOC into analytics (Done)](#6e-b1d--warehouse-soc-into-analytics-done)
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
 
 ---
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1` / `B1b` / `B1c` / `B1c2` (Done) → **`B1d`** (warehouse SOC → analytics) → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.  
+**Global Pipeline:** `B1` / `B1b` / `B1c` / `B1c2` / `B1d` (Done) → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.  
 *(Note: B2 depends on soak baselines + hardware Modbus probe, not on W1.)*
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
 | **B1** | **Done** 2026-12-01 | Observe: poller/watchdog, `marstek_raw.db`, dual-write, `/marstek`, index G1/G3/G5/G6/G9. No policy writes. |
 | **B1b** | **Done** 2026-12-01 | Analytics G2/G4/G5 + summary G7 + top-n G8; inactive history + `Battery inactive` chip. |
-| **B1c** | **Done** 2026-12-01 | Rich `/marstek` + collapsed 1 s graph (Battery / P1 grid / SOC). Family closed. |
+| **B1c** | **Done** 2026-12-01 | Rich `/marstek` + collapsed 1 s graph (Battery / P1 grid / SOC). |
 | **B1c2** | **Done** 2026-12-01 | Index hero equation + share bars + fixed role palette. |
-| **B1d** | **Implemented** 2026-12-01 | Logger snap upsert + analytics/index SOC paint (`a30f`). Sync/smoke. |
+| **B1d** | **Done** 2026-12-03 | Logger snap upsert + analytics/index SOC paint. Product: [`architecture.md`](../architecture.md) § Marstek observe. |
 | **B2** | Design locked (queued) | Own policy engine UI at `/marstek` + Modbus control + SQLite intent. |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 
@@ -346,61 +346,30 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 
 ---
 
-## 6e. B1d — Warehouse SOC into analytics
+## 6e. B1d — Warehouse SOC into analytics (Done)
 
-**Status:** **Implemented** **2026-12-01** (operator sync + smoke).  
+**Status:** **Done** **2026-12-03** (Last DoD; operator close).  
 **Size:** S–M  
-**Depends on:** **B1b** / **B1c** Done.  
-**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek observe / analytics Battery.  
-**Out of scope:** Pointing analytics at `marstek_raw` 1 s; new 1 s→5 min aggregator; B2 control; changing L6.
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek observe / UI map (index + analytics Battery/SOC).  
+**Out of scope (still):** Pointing analytics at `marstek_raw` 1 s; new 1 s→5 min aggregator; B2 control; changing L6; historical backfill from 1 s raw.
 
 ### Verbatim (operator) — intake
 > **2026-12-01** — close B1C and triage/kickoff B1d with this "getting 1 s SOC into analytics"
 
-(Prior assess context in chat: `/marstek` 1 s graph shows SOC; analytics explorer still missing/blank SOC line; path is minute snap → logger → `readings`, not raw→explorer.)
+### Delivery locks (summary)
+* SoT = warehouse only: `marstek_minute_snap` → `logger.py` → `readings` → explorer / rollup (**not** `marstek_raw`).
+* Logger **UPDATE**s null `battery_*` when the minute row already exists (`INSERT OR IGNORE` hole).
+* Analytics explorer **and** index 2 h pulse: Battery W + SOC% dual-axis when samples exist.
+* No 1 s→historical `readings` backfill (default).
 
-### Verified facts
-* `/marstek` graph reads **`marstek_samples_1s`** (`soc_pct`, `ac_power_w`, `p1_grid_w`, …).
-* Analytics explorer reads **`readings` / `history_5min`** (`battery_soc_pct`, `battery_power_w`) via `explorer_chart.php` — **not** `marstek_raw`.
-* Poller writes **`marstek_minute_snap`** each completed minute; **`logger.py`** copies snap into `readings` (~1/min) with `INSERT OR IGNORE` (risk: row exists without battery cols → forever null).
-* `history_5min.battery_*` filled by **`rollup.py -daily` / `-buildall`** as **AVG** of 1-min `readings` in the bucket — no direct 1 s→5 min path.
-* Explorer Apex Battery/SOC overlay + dual-axis paint fixes live in git (`chart_yaxis.js?v=a30e`, mixed `chart.type` line); NAS/cache may still serve older JS.
+### Shipped summary
+* `logger.py` snap upsert; `index.php` `appendLiveBatterySoc`; `chart_yaxis.js` dual-axis + stroke-only Battery/SOC areas; Apex `@3.54.1`.
+* NAS warehouse path smoked 2026-12-01 (SOC/W on nearly all recent `readings`); paint/sync closed with operator **close B1d** 2026-12-03.
 
-### Intended fix path (not 1 s into analytics)
-1. Prove / harden **minute SOC+W → `readings`** (upsert battery cols if needed).  
-2. Deploy/sync analytics + `chart_yaxis.js?v=a30e`; confirm black SOC + orange Battery on Exchange/Balance.  
-3. 5-min history remains rollup of `readings` (unchanged contract).
-
-### Kickoff Q&A
-
-| # | Topic | Proposal | Lock? |
-|---|---|---|---|
-| **1** | SoT | Keep warehouse path only (`snap` → `readings` → explorer / rollup). **Do not** attach explorer to `marstek_raw`. | **locked** (kickoff) |
-| **2** | Logger | If `readings` minute row exists without battery: **UPDATE** `battery_*` from snap (fix `INSERT OR IGNORE` hole). | **locked** (kickoff) |
-| **3** | Scope | Analytics explorer **and** index 2 h pulse: Battery W + SOC% (dual-axis) when warehouse/live samples exist. | **locked** |
-| **4** | DoD smoke | NAS: recent `readings` with non-null `battery_soc_pct`; analytics 15 m / Today + index pulse show SOC line + right axis; Network `chart_yaxis.js?v=a30e` (or newer). | **locked** (kickoff) |
-| **5** | Backfill | No backfill from 1 s raw into historical `readings` unless operator asks (optional later). | **locked** default **no** |
-
-### Open before `implement`
-*None.* Index pulse SOC locked; NAS smoke done (below).
-
-### NAS smoke (operator) — 2026-12-01 ~15:40 CET
-* Last 15 `readings`: SOC/W present on almost all rows (e.g. `15:39:02` → `-356` / `42.7`). One hole: `15:27:02` both null.
-* Last hour: **59** rows, **57** with SOC, **57** with W.
-* `marstek_minute_snap` filled (aligned with readings, ~1 min lag/offset normal).
-
-**Verdict:** Warehouse path is **mostly working**. Analytics blank SOC is **primarily sync/paint** (`chart_yaxis.js?v=a30e` + mixed chart), not “no SOC in DB”. Still harden logger upsert for rare null minutes (e.g. 15:27) in B1d.
-
-### Shipped
-* `logger.py`: after `INSERT OR IGNORE`, **UPDATE** null `battery_*` on readings in the snap’s local minute (current + previous) from `marstek_minute_snap`.
-* `index.php`: pulse **Battery + SOC** on all views (`appendLiveBatterySoc`; mixed line/area + `fillTo: origin`); legends + tooltips.
-* `chart_yaxis.js?v=a30j`: dual-axis = one yaxis per series (index match). Battery/SOC = stroke-only `area` (fill 0) so Apex draws a continuous path; `group: hp_overlay` keeps Balance stacks clean. Apex pinned `@3.54.1`.
-
-### DoD (operator smoke after sync)
-* [ ] Analytics 15 m / Today: Grid/Surplus areas + orange Battery **line** + black SOC **line**.  
-* [ ] Index 2 h pulse: same.  
-* [ ] Network loads `chart_yaxis.js?v=a30j` + `apexcharts@3.54.1`.  
-* [ ] Rare null minutes backfilled on next logger poll (optional re-check SQL).
+### DoD (Last)
+* [x] Product docs match shipped path (architecture Marstek / UI map).  
+* [x] Pipeline **Done**; Sequence no longer lists **B1d**.  
+* [x] Phase section trimmed to delivery record + product pointer.
 
 ---
 

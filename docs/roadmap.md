@@ -75,7 +75,8 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
 - [x] Multi-page dashboard:
       - Live (`index.php`): 2-hour pulse of 1-minute readings; Exchange / Balance / Classic / Phases (Exchange default). Exploration (`analytics.php`), period summaries (`summary.php`).
       - Weather (`weather.php`): explorer + Week / Month / Year / **All years** from daily/monthly **averages** (A27); Records = wind speed max, module hi/lo, radiation max.
-      - **B1** / **B1b** / **B1c** / **B1c2** Done: Marstek observe (`marstek_raw` + poller/watchdog), analytics/summary/top-n Battery, rich `/marstek` + collapsed 1 s graph, index hero equation + share bars + fixed palette. Warehouse SOC paint harden → **B1d**. Policy control → **B2**.
+      - **B1** / **B1b** / **B1c** / **B1c2** / **B1d** Done: Marstek observe (`marstek_raw` + poller/watchdog), analytics/summary/top-n Battery, rich `/marstek` + collapsed 1 s graph, index hero equation + share bars + fixed palette, warehouse SOC/W snap upsert + index/analytics paint. Policy control → **B2**.
+      - **H2** Done: live ingest = two DSM minute Tasks only (`logger.py -poll` + `marstek/watchdog.sh ensure`); no boot `poller.py` Task; ensure exit `3` on recovery for DSM abnormal mail; `-v` timings. See [`deploy.md`](deploy.md).
       - Cross-navigation between hubs.
 - [x] Day Explorer on `analytics.php` (**A5b** + **A19** + **A29** + **A30**):
       - Exchange / Balance / Classic / Phases explorer: rolling presets plus calendar-day **Today** (default; chip after 24 h); day pan with arrow caps; mixed 1-min / 5-min (rule V) for ≤24 h; **>24 h / 7d = 5-min only**. View-slimmed `ajax=explorer`; cheap `ajax=range` (does not block explorer). Serial Apex mounts; compare deferred after explorer. Left **W** axis re-domained on each view paint (`chart_yaxis.js`; SOC dual-axis via per-series yaxis index match + mixed line/area + `fillTo: origin`).

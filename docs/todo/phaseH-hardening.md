@@ -1,8 +1,8 @@
 <!-- --- file: docs/todo/phaseH-hardening.md --- -->
 # Phase H — Operational & Settings Hardening
 
-**Status:** **H1** Done (2026-12-01); **H2** open (triaged 2026-12-01)  
-**Last updated:** 2026-12-01 (**H1** close-out / Last DoD; **H2** triaged)  
+**Status:** **H1** / **H2** Done (2026-12-03) — move this file offline when convenient  
+**Last updated:** 2026-12-03 (**H2** close-out / Last DoD)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · `settings.php` · `site_settings.php` · `integration_probes.py` · `sunnyportal_pull.py` · `logger.py` · `marstek/poller.py` · `marstek/watchdog.sh`
 
 ---
@@ -18,11 +18,61 @@ Operational reliability, configuration/probe boundary safety, error diagnostics,
 | Id | Status | Size | What |
 |---|---|---|---|
 | **H1** | Done 2026-12-01 | S–M | bugfix: Settings Save 60s probe timeout + PHP/JS error boundary |
-| **H2** | open | M | Logger + Marstek poller process model: integrate; ensure boot + stay-running (watchdog) |
+| **H2** | Done 2026-12-03 | M | Two DSM minute Tasks: logger `-poll` + `watchdog.sh ensure` (no boot poller; exit 3 / `-v`) |
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-03 — close H2
+
+> close H2
+
+**H2** closed. Last DoD docs audit completed. Product SoT: [`docs/deploy.md`](../deploy.md) · [`docs/architecture.md`](../architecture.md). **Operator:** you can move `docs/todo/phaseH-hardening.md` out of the repo into offline archive when convenient (H letter fully Done).
+
+### 2026-12-03 — patch: ensure exit 3 on recovery
+
+> patch
+
+`ensure` exits **3** after successful start/restart (DSM abnormal mail); **0** healthy/no-op; **1**/**2** hard fail / bad args. Docs updated.
+
+### 2026-12-03 — patch: -v to stderr
+
+> patch
+
+`vlog` → stderr so `$(find_*_pids)` no longer swallows verbose lines (false `watchdog_orphan_sweep` / `survived SIGKILL`).
+
+### 2026-12-03 — watchdog -v timing
+
+> implement now
+> (prior: for troubleshooting, add a -v flag (verbose) that gives info on timing on each part of the script)
+
+Implemented `-v` / `--verbose` on `marstek/watchdog.sh` (any arg order): per-step ms + `/proc` scan counts + `total`. Docs: `deploy.md` / `architecture.md`.
+
+### 2026-12-03 — two scheduled tasks only
+
+> we'll have just the 2 scheduled tasks: 1 every minute for logger; and 1 every minute for the watchdog - change docs
+
+Locked **Q2=B** (watchdog-only cold start; no boot `poller.py` Task) and **Q3** both hosts. Updated [`docs/deploy.md`](../deploy.md), [`docs/architecture.md`](../architecture.md), and DSM headers in `marstek/watchdog.sh` / `marstek/poller.py`.
+
+### 2026-12-03 — why boot if ensure exists?
+
+> if rule 3 is there (every 1 min — marstek/watchdog.sh ensure) why is running poller.py at boot needed?
+
+Answer recorded under Q2 fact: boot not required for stay-running; only faster cold start. Prefer **Q2=B** if dropping a Task.
+
+### 2026-12-03 — H2 kickoff answers (partial)
+
+> so the synology should have an additional scheduled task for "watchdog.sh ensure"?
+> don't integrate unless this is way more efficient
+
+Locked **Q1=C** (no integrate). Confirmed SoT: yes, `watchdog.sh ensure` is a separate every-1-min Task alongside logger `-poll` and boot `poller.py`. **Q2** / **Q3** still open.
+
+### 2026-12-03 — kickoff H2
+
+> kickoff H2
+
+Kickoff started. Verified facts + Q1–Q4 recorded under **H2**. No locks until operator answers.
 
 ### 2026-12-01 — close H1
 
@@ -105,26 +155,24 @@ Locked **L5** (`Save settings` visible on Unlock whenever any filled integration
 
 ---
 
-## H2 — Logger + Marstek poller process model (boot + watchdog)
+## H2 — Logger + Marstek poller process model (Done)
 
-**Status:** open (triaged)  
+**Status:** Done 2026-12-03  
 **Size:** M  
-**Prereqs:** None for kickoff (as-shipped: `logger.py -poll` 1-min Task; `marstek/poller.py` boot daemon; `marstek/watchdog.sh ensure` 1-min — see [`docs/deploy.md`](../deploy.md))
+**Product home:** [`docs/deploy.md`](../deploy.md) (Task Scheduler) · [`docs/architecture.md`](../architecture.md) § Marstek observe / Watchdog
 
-### Scope (placement only — lock at kickoff)
+### Shipped summary
 
-- Whether / how to **integrate** the 1-min logger Task with the Marstek 1 s poller + watchdog model
-- Confirm **boot** start and **stay-running** (watchdog) for the chosen process layout
-- Not a duplicate of **B1** (observe already shipped poller/watchdog); this is process-supervision / possible unify with logger
+- **No** process integrate (Q1=C): keep `logger.py -poll` one-shot + `marstek/poller.py` daemon.
+- **No** boot `poller.py` Task (Q2=B): `watchdog.sh ensure` cold-starts and keep-alives.
+- **Hosts:** be90 + sofie; same two minute commands; prefer **same non-root** Task user (e.g. `wannes`).
+- **Watchdog:** `-v` / `--verbose` (stderr timings); `ensure` exit **0** healthy/no-op, **3** recovered OK (DSM abnormal mail), **1**/**2** hard fail / bad args.
+- Healthy ensure smoke on Sofie (~3.3 s) and DS723 (~1.3 s): `matched=2`, `heartbeat fresh … ok`.
 
-### Placement (locked 2026-12-01 — operator “all ok”)
+### Definition of Done (H2)
 
-1. Name mapping: as-shipped (`logger` 1-min; Marstek `poller` 1 s + `watchdog` 1-min).
-2. Track: **H2** (not Ops / not B).
-3. Sequence: **#1** ahead of **B1d**.
-
-### Open questions (for `kickoff H2`)
-
-- Integrate how: fold minute logger into poller daemon vs shared supervisor vs leave two processes and only harden docs/tasks?
-- Boot: DSM “Triggered at boot” only, or also watchdog-only cold start?
-- Hosts in scope: both `be90` and `sofie`?
+- [x] Kickoff locks Q1–Q3 in this file.
+- [x] Product docs: two-Task model, no boot poller, exit codes, `-v`, preferred Task user.
+- [x] `marstek/watchdog.sh`: stderr verbose; exit 3 on successful recovery.
+- [x] Operator smoke (`ensure -v` healthy path both hosts; recovery path exercised earlier).
+- [x] Last DoD docs audit: `docs/architecture.md`, `docs/deploy.md`, `docs/roadmap.md`, `docs/todo/pipeline.md`, this file. (`README.md` / `power-notes.md` had no H2 drift.)

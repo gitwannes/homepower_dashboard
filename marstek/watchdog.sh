@@ -5,21 +5,29 @@
 # Usage:
 #   ./watchdog.sh                 # print usage; do nothing
 #   ./watchdog.sh ensure          # DSM every 1m keep-alive
+#   ./watchdog.sh ensure -v       # same + per-step timing (also: -v ensure)
 #   ./watchdog.sh status
 #   ./watchdog.sh start
 #   ./watchdog.sh stop            # kill all poller PIDs (lock + /proc); clear lock; reset HB
 #   ./watchdog.sh restart         # stop then start
 #
 # DSM Task Scheduler (same on be90 / sofie when app root is /volume1/web):
-#   Boot:     /volume1/web/run_python.sh /volume1/web/marstek/poller.py
+#   Every 1m: /volume1/web/run_python.sh /volume1/web/logger.py -poll
 #   Every 1m: /volume1/web/marstek/watchdog.sh ensure
+#   (No boot task for poller.py - ensure cold-starts after reboot.)
 #
 # ensure rules:
 #   - Empty marstek_ip -> exit 0 (no start)
 #   - Single live poller + heartbeat age <= 30s -> exit 0 (healthy)
-#   - Duplicate/orphan pollers or stale heartbeat (>30s) -> sweep all poller PIDs, then start one
+#   - Missing poller, duplicate/orphan PIDs, or stale heartbeat (>30s) -> sweep, then start one
 #   - Inactive-but-configured: may start (poller idles)
 #   - Always backgrounds a new poller and exits (do not hold the DSM task forever)
+#
+# ensure exit codes (DSM "abnormal" mail = any non-zero):
+#   0 = healthy or disabled no-op (no restart)
+#   3 = recovered: started/restarted poller successfully (incl. post-reboot cold start)
+#   1 = hard failure (missing deps/DB, kill failed)
+#   2 = bad arguments / usage
 #
 # Overrides: HP_DB_FILE, HP_WEB_ROOT
 #
@@ -37,21 +45,60 @@ LOG_FILE="${SCRIPT_DIR}/poller.log"
 POLLER_PY="${SCRIPT_DIR}/poller.py"
 RUN_PYTHON="${WEB_ROOT}/run_python.sh"
 STALE_SEC=30
+VERBOSE=0
+CMD=""
 
 usage() {
     cat <<'EOF'
 Usage:
   ./watchdog.sh                 print this help; do nothing
   ./watchdog.sh ensure          keep-alive (DSM every 1 min)
+  ./watchdog.sh ensure -v       keep-alive + per-step timing (-v / --verbose anywhere)
   ./watchdog.sh status          PID, orphans, lock, heartbeat, last restart
   ./watchdog.sh start           start poller if not already healthy
   ./watchdog.sh stop            kill all poller PIDs; clear lock; reset heartbeat keys
   ./watchdog.sh restart         stop then start
 
 DSM: /volume1/web/marstek/watchdog.sh ensure
+Exit (ensure): 0 healthy/no-op; 3 recovered (restarted OK); 1 hard fail; 2 bad args.
 Note: if DSM started poller as root, run stop/restart with sudo.
 EOF
 }
+
+# Parse command + optional -v / --verbose in any order.
+for _arg in "$@"; do
+    case "${_arg}" in
+        -v|--verbose)
+            VERBOSE=1
+            ;;
+        -h|--help|help)
+            if [[ -n "${CMD}" && "${CMD}" != "help" ]]; then
+                log "ERROR: multiple commands ('${CMD}' and help)"
+                usage
+                exit 2
+            fi
+            CMD="help"
+            ;;
+        ensure|status|start|stop|restart)
+            if [[ -n "${CMD}" && "${CMD}" != "help" ]]; then
+                log "ERROR: multiple commands ('${CMD}' and '${_arg}')"
+                usage
+                exit 2
+            fi
+            CMD="${_arg}"
+            ;;
+        *)
+            log "ERROR: unknown argument '${_arg}'"
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -z "${CMD}" || "${CMD}" == "help" ]]; then
+    usage
+    exit 0
+fi
 
 need_cmd() {
     command -v "$1" >/dev/null 2>&1 || { log "ERROR: missing command: $1"; exit 1; }
@@ -59,6 +106,41 @@ need_cmd() {
 
 need_cmd sqlite3
 need_cmd date
+
+# Wall-clock ms for -v (GNU date %N when available; else whole seconds * 1000).
+_now_ms() {
+    local ns
+    ns="$(date +%s%N 2>/dev/null || true)"
+    if [[ "${ns}" =~ ^[0-9]+$ ]] && [[ "${#ns}" -ge 13 ]]; then
+        echo $((10#${ns} / 1000000))
+        return 0
+    fi
+    echo $(( $(date +%s) * 1000 ))
+}
+
+_WD_RUN_T0="$(_now_ms)"
+
+# Verbose diagnostics go to stderr only. find_*_pids echo PIDs on stdout and are
+# captured by $(...); mixing vlog into stdout caused false orphan sweeps / SIGKILL errors.
+vlog() {
+    [[ "${VERBOSE}" -eq 1 ]] || return 0
+    echo "[marstek-watchdog] verbose: $*" >&2
+}
+
+# Print elapsed ms for label since t0 (from _now_ms). Safe to nest: pass saved t0.
+velapsed() {
+    [[ "${VERBOSE}" -eq 1 ]] || return 0
+    local label="$1"
+    local t0="$2"
+    local t1 ms
+    t1="$(_now_ms)"
+    ms=$((t1 - t0))
+    vlog "${label}: ${ms} ms"
+}
+
+vtotal() {
+    velapsed "total" "${_WD_RUN_T0}"
+}
 
 if [[ ! -f "${DB_FILE}" ]]; then
     log "ERROR: missing DB: ${DB_FILE}"
@@ -84,7 +166,9 @@ sql() {
     sqlite3 -batch -noheader -cmd ".timeout ${SQL_BUSY_MS}" "${DB_FILE}" "$1"
 }
 
+_t_schema="$(_now_ms)"
 sql "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);" >/dev/null
+velapsed "schema_ensure" "${_t_schema}"
 
 setting_get() {
     local key="$1"
@@ -161,12 +245,17 @@ is_python_poller() {
 find_all_poller_pids() {
     local found=()
     local d pid
+    local checked=0
     for d in /proc/[0-9]*; do
         pid="${d#/proc/}"
+        checked=$((checked + 1))
         if is_our_poller "${pid}"; then
             found+=("${pid}")
         fi
     done
+    if [[ "${VERBOSE}" -eq 1 ]]; then
+        vlog "find_all_poller_pids: checked=${checked} matched=${#found[@]}"
+    fi
     echo "${found[*]:-}"
 }
 
@@ -175,22 +264,37 @@ find_orphan_python_pids() {
     local lpid="${1:-}"
     local found=()
     local d pid
+    local checked=0
     for d in /proc/[0-9]*; do
         pid="${d#/proc/}"
+        checked=$((checked + 1))
         [[ "${pid}" == "${lpid}" ]] && continue
         if is_python_poller "${pid}"; then
             found+=("${pid}")
         fi
     done
+    if [[ "${VERBOSE}" -eq 1 ]]; then
+        vlog "find_orphan_python_pids: checked=${checked} matched=${#found[@]}"
+    fi
     echo "${found[*]:-}"
 }
 
 # Sets globals: now_ts, marstek_ip, hb_ts, hb_age, lock_pid, all_pids, orphan_pids
 refresh_state() {
+    local label="${1:-refresh_state}"
+    local t_all t
+    local hb_raw
+    t_all="$(_now_ms)"
+
+    t="$(_now_ms)"
     now_ts="$(date +%s)"
     marstek_ip="$(setting_get marstek_ip | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    local hb_raw
+    velapsed "${label}.setting_get_marstek_ip" "${t}"
+
+    t="$(_now_ms)"
     hb_raw="$(setting_get marstek_poller_heartbeat_ts | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    velapsed "${label}.setting_get_heartbeat" "${t}"
+
     hb_ts=0
     if [[ -n "${hb_raw}" && "${hb_raw}" =~ ^[0-9]+$ ]]; then
         hb_ts="${hb_raw}"
@@ -202,9 +306,20 @@ refresh_state() {
             hb_age=0
         fi
     fi
+
+    t="$(_now_ms)"
     lock_pid="$(read_lock_pid)"
+    velapsed "${label}.read_lock_pid" "${t}"
+
+    t="$(_now_ms)"
     all_pids="$(find_all_poller_pids)"
+    velapsed "${label}.find_all_poller_pids" "${t}"
+
+    t="$(_now_ms)"
     orphan_pids="$(find_orphan_python_pids "${lock_pid}")"
+    velapsed "${label}.find_orphan_python_pids" "${t}"
+
+    velapsed "${label}" "${t_all}"
 }
 
 # Kill every poller/wrapper PID (lock + /proc scan) so zero processes hold :502.
@@ -215,6 +330,8 @@ kill_all_pollers() {
     local seen=" "
     local p
 
+    local t
+    t="$(_now_ms)"
     if [[ -n "${lock_pid:-}" ]] && is_our_poller "${lock_pid}"; then
         targets+=("${lock_pid}")
         seen+=" ${lock_pid} "
@@ -225,6 +342,7 @@ kill_all_pollers() {
             seen+=" ${p} "
         fi
     done
+    velapsed "kill_all_pollers.build_targets" "${t}"
 
     if [[ "${#targets[@]}" -eq 0 ]]; then
         log "no live poller processes found"
@@ -233,6 +351,7 @@ kill_all_pollers() {
 
     log "stopping poller pids (${why}): ${targets[*]}"
     local perm_denied=0
+    t="$(_now_ms)"
     for p in "${targets[@]}"; do
         if [[ -d "/proc/${p}" ]]; then
             if ! kill -TERM "${p}" 2>/dev/null; then
@@ -242,21 +361,27 @@ kill_all_pollers() {
             fi
         fi
     done
+    velapsed "kill_all_pollers.sigterm" "${t}"
 
+    t="$(_now_ms)"
     sleep 2
+    velapsed "kill_all_pollers.sleep_2_after_term" "${t}"
 
     # Re-scan in case a wrapper spawned a child right as TERM landed.
     local survivors=()
     seen=" "
+    t="$(_now_ms)"
     for p in "${targets[@]}" $(find_all_poller_pids); do
         if [[ -n "${p}" && -d "/proc/${p}" && "${seen}" != *" ${p} "* ]]; then
             survivors+=("${p}")
             seen+=" ${p} "
         fi
     done
+    velapsed "kill_all_pollers.rescan_survivors" "${t}"
 
     if [[ "${#survivors[@]}" -gt 0 ]]; then
         log "pids still alive; sending SIGKILL: ${survivors[*]}"
+        t="$(_now_ms)"
         for p in "${survivors[@]}"; do
             if ! kill -KILL "${p}" 2>/dev/null; then
                 if [[ -d "/proc/${p}" ]]; then
@@ -264,11 +389,16 @@ kill_all_pollers() {
                 fi
             fi
         done
+        velapsed "kill_all_pollers.sigkill" "${t}"
+        t="$(_now_ms)"
         sleep 1
+        velapsed "kill_all_pollers.sleep_1_after_kill" "${t}"
     fi
 
     local remaining
+    t="$(_now_ms)"
     remaining="$(find_all_poller_pids)"
+    velapsed "kill_all_pollers.final_scan" "${t}"
     if [[ -n "${remaining}" ]]; then
         if [[ "${perm_denied}" -eq 1 ]]; then
             log "ERROR: cannot kill pid(s): ${remaining} (permission denied - try: sudo ./watchdog.sh stop)"
@@ -288,17 +418,21 @@ clear_lock() {
 reset_poller_state() {
     local reason="${1:-manual_stop}"
     local ts
+    local t
     ts="$(date +%s)"
+    t="$(_now_ms)"
     clear_lock
     setting_delete "marstek_poller_heartbeat_ts"
     setting_set "marstek_poller_last_restart_ts" "${ts}"
     setting_set "marstek_poller_last_restart_reason" "${reason}"
+    velapsed "reset_poller_state" "${t}"
 }
 
 launch_poller() {
     local reason="$1"
-    local ts
+    local ts t
     ts="$(date +%s)"
+    t="$(_now_ms)"
     setting_set "marstek_poller_last_restart_ts" "${ts}"
     setting_set "marstek_poller_last_restart_reason" "${reason}"
     {
@@ -307,13 +441,16 @@ launch_poller() {
     export MARSTEK_START_REASON="${reason}"
     nohup env MARSTEK_START_REASON="${reason}" "${RUN_PYTHON}" "${POLLER_PY}" >> "${LOG_FILE}" 2>&1 &
     log "poller launched pid=$! reason=${reason}"
+    velapsed "launch_poller" "${t}"
 }
 
 cmd_status() {
-    refresh_state
-    local last_ts last_reason proc_state
+    refresh_state "status.refresh_state"
+    local last_ts last_reason proc_state t
+    t="$(_now_ms)"
     last_ts="$(setting_get marstek_poller_last_restart_ts | tr -d '\r')"
     last_reason="$(setting_get marstek_poller_last_restart_reason | tr -d '\r')"
+    velapsed "status.extra_settings" "${t}"
     proc_state="not_running"
     if [[ -n "${lock_pid}" ]] && is_our_poller "${lock_pid}"; then
         if [[ -n "${orphan_pids}" ]]; then
@@ -349,26 +486,30 @@ cmd_status() {
     else
         echo "health=not_ok"
     fi
+    vtotal
 }
 
 cmd_stop() {
-    refresh_state
+    refresh_state "stop.refresh_state"
     if [[ -n "${lock_pid}" ]] && ! is_our_poller "${lock_pid}"; then
         log "lock pid ${lock_pid} is not our poller; will clear stale lock"
     fi
     kill_all_pollers "manual_stop"
     reset_poller_state "manual_stop"
     log "stopped; zero poller processes left; lock cleared; heartbeat reset"
+    vtotal
 }
 
 cmd_start() {
-    refresh_state
+    refresh_state "start.refresh_state"
     if [[ -z "${marstek_ip}" ]]; then
         log "marstek_ip empty; no start"
+        vtotal
         exit 0
     fi
     if [[ -n "${lock_pid}" ]] && is_our_poller "${lock_pid}" && [[ -z "${orphan_pids}" && "${hb_ts}" -gt 0 && "${hb_age}" -le "${STALE_SEC}" ]]; then
         log "already healthy (pid=${lock_pid}, hb_age=${hb_age}s); no start"
+        vtotal
         exit 0
     fi
     # Sweep any stale/orphan pollers so two instances never fight over Marstek :502.
@@ -377,6 +518,7 @@ cmd_start() {
         clear_lock
     fi
     launch_poller "manual_start"
+    vtotal
 }
 
 cmd_restart() {
@@ -385,18 +527,24 @@ cmd_restart() {
 }
 
 cmd_ensure() {
-    refresh_state
+    refresh_state "ensure.refresh_state"
     if [[ -z "${marstek_ip}" ]]; then
         log "marstek_ip empty; no start"
+        vtotal
         exit 0
     fi
 
     # Healthy only when lockfile points to our live poller, no orphan Python pollers exist,
     # and heartbeat is fresh.
+    local t_gate
+    t_gate="$(_now_ms)"
     if [[ -n "${lock_pid}" ]] && is_our_poller "${lock_pid}" && [[ -z "${orphan_pids}" && "${hb_ts}" -gt 0 && "${hb_age}" -le "${STALE_SEC}" ]]; then
+        velapsed "ensure.health_gate" "${t_gate}"
         log "heartbeat fresh (${hb_age}s, pid=${lock_pid}); ok"
+        vtotal
         exit 0
     fi
+    velapsed "ensure.health_gate" "${t_gate}"
 
     local reason
     if [[ -n "${orphan_pids}" ]]; then
@@ -416,23 +564,22 @@ cmd_ensure() {
     fi
 
     # Double-check: if somehow a healthy single peer appeared, stop.
-    refresh_state
+    refresh_state "ensure.refresh_state_recheck"
     if [[ -n "${lock_pid}" ]] && is_our_poller "${lock_pid}" && [[ -z "${orphan_pids}" && "${hb_ts}" -gt 0 && "${hb_age}" -le "${STALE_SEC}" ]]; then
         log "heartbeat became fresh during check; skip start"
+        vtotal
         exit 0
     fi
 
     log "starting poller (${reason})"
     launch_poller "${reason}"
-    exit 0
+    vtotal
+    # Non-zero so DSM Task Scheduler can mail on "terminates abnormally".
+    log "recovered (${reason}); exit 3"
+    exit 3
 }
 
-CMD="${1:-}"
 case "${CMD}" in
-    "")
-        usage
-        exit 0
-        ;;
     ensure)
         cmd_ensure
         ;;
@@ -447,10 +594,6 @@ case "${CMD}" in
         ;;
     restart)
         cmd_restart
-        ;;
-    -h|--help|help)
-        usage
-        exit 0
         ;;
     *)
         log "ERROR: unknown command '${CMD}'"
