@@ -1,3 +1,4 @@
+# --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
 **Status:** **B1** / **B1b** / **B1c** / **B1c2** / **B1d** **Done** (observe family closed 2026-12-03). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`); hardware-probe items remain for **B2**.
@@ -73,7 +74,7 @@
 ### Q1.3 — B2 control loop architecture & fail-safe fallback
 * **Status:** `Decided`
 * **Decision:** **Option A — Hybrid Override.** Keep the Marstek in native **Self Consumption (P1 zero-sum)** as its safe default baseline, and push Modbus overrides only during active policy windows (heavy-load prep, peak guard, LFP calibration). Both sites (`be90`, `sofie`) run 1 Marstek unit, and reverting to native zero-summing on host crash is the desired fail-safe.
-  * *Hardware Gate:* Verify clean Self Consumption↔Modbus handoff and check for an internal Modbus watchdog timeout during the B1 hardware probe (see Section 6 Operator Checklist).
+  * *Hardware Gate:* Verify clean Self Consumption↔Modbus handoff and check for an internal Modbus watchdog timeout during the B1 hardware probe (see §6 Carry into B2).
 
 ### Q1.4 — Homepower ↔ `/marstek` boundary contract *(formerly `Q7`)*
 * **Status:** `Decided`
