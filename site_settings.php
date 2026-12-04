@@ -57,6 +57,10 @@ function hp_setting_defaults(): array
         'pac_rad_floor' => '5',
         'fluvius_ean_electricity' => '',
         'fluvius_ean_gas' => '',
+        'marstek_ip' => '',
+        'marstek_unit_id' => '1',
+        'site_lat' => '',
+        'site_lon' => '',
         // Raw Meter Registers optional rows (default on). '0' hides the row.
         'raw_show_import_t1' => '1',
         'raw_show_import_t2' => '1',
@@ -489,6 +493,153 @@ function hp_nav_weather(bool $current = false): string
 }
 
 /**
+ * B1c2 fixed chart / hero palette (role -> hex). Same tokens on index + analytics.
+ *
+ * @return array<string, string>
+ */
+function hp_chart_palette(): array
+{
+    return [
+        'home' => '#0072B2',
+        'self' => '#0072B2',
+        'grid' => '#D62728',
+        'surplus' => '#2CA02C',
+        'battery' => '#FF7F0E',
+        'solar' => '#9467BD',
+        'soc' => '#000000',
+        'phase_sum' => '#0072B2',
+        'phase_l1' => '#D62728',
+        'phase_l2' => '#2CA02C',
+        'phase_l3' => '#FF7F0E',
+    ];
+}
+
+/**
+ * Into-home feed shares (W) for the Home hero 100% bar.
+ * Solar = min(solar, home); Grid = max(0, grid); Battery = max(0, -battery L6).
+ * Null when home W <= 0.
+ *
+ * @return array{solar: float, grid: float, battery: float}|null
+ */
+function hp_home_feed_shares_w($solarW, $gridW, $batteryW, $homeW): ?array
+{
+    if ($homeW === null || $homeW === '' || !is_numeric($homeW) || (float)$homeW <= 0) {
+        return null;
+    }
+    $home = (float)$homeW;
+    $solar = ($solarW !== null && $solarW !== '' && is_numeric($solarW)) ? max(0.0, (float)$solarW) : 0.0;
+    $grid = ($gridW !== null && $gridW !== '' && is_numeric($gridW)) ? (float)$gridW : 0.0;
+    $batt = ($batteryW !== null && $batteryW !== '' && is_numeric($batteryW)) ? (float)$batteryW : 0.0;
+    return [
+        'solar' => min($solar, $home),
+        'grid' => max(0.0, $grid),
+        'battery' => max(0.0, -$batt),
+    ];
+}
+
+/**
+ * Solar destination stack (W of current PV). Priority: home, then battery charge, then grid export.
+ * Null when solar W <= 0.
+ *
+ * @return array{home: float, battery: float, grid: float}|null
+ */
+function hp_solar_dest_shares_w($solarW, $homeW, $gridW, $batteryW): ?array
+{
+    if ($solarW === null || $solarW === '' || !is_numeric($solarW) || (float)$solarW <= 0) {
+        return null;
+    }
+    $solar = (float)$solarW;
+    $home = ($homeW !== null && $homeW !== '' && is_numeric($homeW)) ? max(0.0, (float)$homeW) : 0.0;
+    $grid = ($gridW !== null && $gridW !== '' && is_numeric($gridW)) ? (float)$gridW : 0.0;
+    $batt = ($batteryW !== null && $batteryW !== '' && is_numeric($batteryW)) ? (float)$batteryW : 0.0;
+    $toHome = min($solar, $home);
+    $rem = max(0.0, $solar - $toHome);
+    $toBatt = min($rem, max(0.0, $batt));
+    $rem = max(0.0, $rem - $toBatt);
+    $toGrid = min($rem, max(0.0, -$grid));
+    return [
+        'home' => $toHome,
+        'battery' => $toBatt,
+        'grid' => $toGrid,
+    ];
+}
+
+/**
+ * HTML for a 100% stacked share bar + legend (omit 0% slices).
+ *
+ * @param list<array{label: string, color: string, watts: float}> $parts
+ * @param float $basisW denominator (home W or solar W)
+ */
+function hp_hero_share_bar_html(array $parts, float $basisW): string
+{
+    if ($basisW <= 0) {
+        return '';
+    }
+    $visible = [];
+    $sumW = 0.0;
+    foreach ($parts as $p) {
+        $w = isset($p['watts']) ? (float)$p['watts'] : 0.0;
+        if ($w <= 0) {
+            continue;
+        }
+        $sumW += $w;
+        $visible[] = $p;
+    }
+    if ($sumW <= 0 || $visible === []) {
+        return '';
+    }
+    $segs = '';
+    $legend = '';
+    foreach ($visible as $p) {
+        $w = (float)$p['watts'];
+        $pct = (int)round(($w / $basisW) * 100);
+        if ($pct < 1 && $w > 0) {
+            $pct = 1;
+        }
+        if ($pct <= 0) {
+            continue;
+        }
+        $color = htmlspecialchars((string)$p['color'], ENT_QUOTES, 'UTF-8');
+        $label = htmlspecialchars((string)$p['label'], ENT_QUOTES, 'UTF-8');
+        // flex by watts so segments stay proportional even when rounded % drift.
+        $segs .= '<span class="h-full block min-w-0" style="flex:' . htmlspecialchars((string)$w, ENT_QUOTES, 'UTF-8')
+            . ' 0 0;background:' . $color . '" title="' . $label . ' ' . $pct . '%"></span>';
+        $legend .= '<span class="inline-flex items-center gap-1 mr-3 mt-1">'
+            . '<span class="w-2 h-2 rounded-full inline-block" style="background:' . $color . '"></span>'
+            . $label . ' ' . $pct . '%</span>';
+    }
+    if ($segs === '') {
+        return '';
+    }
+    return '<div class="mt-3 w-full">'
+        . '<div class="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-100">' . $segs . '</div>'
+        . '<div class="mt-1.5 text-[11px] text-slate-600 leading-snug">' . $legend . '</div>'
+        . '</div>';
+}
+
+/**
+ * Charge / Discharge / Hold from L6 watts (B1c deadband default 50 W).
+ */
+function hp_battery_power_state($watts, int $deadbandW = 50): string
+{
+    if ($watts === null || $watts === '') {
+        return 'Unknown';
+    }
+    if (!is_numeric($watts)) {
+        return 'Unknown';
+    }
+    $w = (float)$watts;
+    $db = abs($deadbandW);
+    if ($w > $db) {
+        return 'Charge';
+    }
+    if ($w < -$db) {
+        return 'Discharge';
+    }
+    return 'Hold';
+}
+
+/**
  * A15 live integrations (Fluvius is CSV-only and has no active flag).
  *
  * @return array<string, string> id => active settings key
@@ -501,6 +652,7 @@ function hp_integration_active_keys(): array
         'sunnywebbox' => 'sunnywebbox_active',
         'sunnyportal' => 'sunnyportal_active',
         'wanos' => 'wanos_active',
+        'marstek' => 'marstek_active',
     ];
 }
 
@@ -515,6 +667,7 @@ function hp_integration_labels(): array
         'sunnywebbox' => 'Sunny WebBox',
         'sunnyportal' => 'Sunny Portal',
         'wanos' => 'WanOS',
+        'marstek' => 'Marstek',
     ];
 }
 
@@ -540,6 +693,9 @@ function hp_integration_filled(array $settings, string $name): bool
     if ($name === 'wanos') {
         return trim((string)($settings['wanos_ip'] ?? '')) !== ''
             && trim((string)($settings['wanos_api_key'] ?? '')) !== '';
+    }
+    if ($name === 'marstek') {
+        return trim((string)($settings['marstek_ip'] ?? '')) !== '';
     }
     return false;
 }
@@ -588,20 +744,78 @@ function hp_integration_chip_state(array $settings, array $stored, string $name)
 }
 
 /**
- * Partial-fill errors and which integrations to probe vs force-inactive.
+ * True when any endpoint/credential field for an integration changed vs stored state (H1).
+ *
+ * @param array<string, string> $settings resolved form values
+ * @param array<string, string> $storedMerged hp_merge_settings($stored) baseline
+ */
+function hp_integration_settings_changed(string $name, array $settings, array $storedMerged): bool
+{
+    if ($name === 'p1') {
+        return trim((string)($settings['p1_ip'] ?? '')) !== trim((string)($storedMerged['p1_ip'] ?? ''));
+    }
+    if ($name === 'sma') {
+        return trim((string)($settings['sma_ip'] ?? '')) !== trim((string)($storedMerged['sma_ip'] ?? ''))
+            || trim((string)($settings['sma_user'] ?? '')) !== trim((string)($storedMerged['sma_user'] ?? ''))
+            || (string)($settings['sma_password'] ?? '') !== (string)($storedMerged['sma_password'] ?? '');
+    }
+    if ($name === 'sunnywebbox') {
+        return trim((string)($settings['sunnywebbox_ip'] ?? '')) !== trim((string)($storedMerged['sunnywebbox_ip'] ?? ''))
+            || (string)($settings['sunnywebbox_password'] ?? '') !== (string)($storedMerged['sunnywebbox_password'] ?? '');
+    }
+    if ($name === 'sunnyportal') {
+        return trim((string)($settings['sunnyportal_user'] ?? '')) !== trim((string)($storedMerged['sunnyportal_user'] ?? ''))
+            || (string)($settings['sunnyportal_password'] ?? '') !== (string)($storedMerged['sunnyportal_password'] ?? '')
+            || trim((string)($settings['sunnyportal_plant_id'] ?? '')) !== trim((string)($storedMerged['sunnyportal_plant_id'] ?? ''))
+            || trim((string)($settings['sunnyportal_timezone'] ?? '')) !== trim((string)($storedMerged['sunnyportal_timezone'] ?? ''));
+    }
+    if ($name === 'wanos') {
+        return trim((string)($settings['wanos_ip'] ?? '')) !== trim((string)($storedMerged['wanos_ip'] ?? ''))
+            || (string)($settings['wanos_api_key'] ?? '') !== (string)($storedMerged['wanos_api_key'] ?? '');
+    }
+    if ($name === 'marstek') {
+        return trim((string)($settings['marstek_ip'] ?? '')) !== trim((string)($storedMerged['marstek_ip'] ?? ''))
+            || trim((string)($settings['marstek_unit_id'] ?? '')) !== trim((string)($storedMerged['marstek_unit_id'] ?? ''));
+    }
+    return true;
+}
+
+/**
+ * Partial-fill errors and which integrations to probe, keep active, or force-inactive.
+ *
+ * H1 (L1): When $stored is passed, filled integrations whose fields did not change
+ * and that are currently active (including grandfathered missing *_active rows)
+ * skip probing and go into keep_active so untouched cloud logins cannot stall Save.
  *
  * @param array<string, string> $settings resolved form (passwords already resolved)
- * @return array{errors: string[], probe: string[], inactive: string[]}
+ * @param array<string, string>|null $stored raw app_settings rows prior to Save
+ * @return array{errors: string[], probe: string[], inactive: string[], keep_active: string[]}
  */
-function hp_integration_save_plan(array $settings): array
+function hp_integration_save_plan(array $settings, ?array $stored = null): array
 {
     $errors = [];
     $probe = [];
     $inactive = [];
+    $keepActive = [];
+    $storedMerged = $stored !== null ? hp_merge_settings($stored) : [];
 
-    // P1 is required by the form; always probe when address present.
+    $queueFilled = function (string $id) use (&$probe, &$keepActive, $settings, $stored, $storedMerged): void {
+        if ($stored === null) {
+            $probe[] = $id;
+            return;
+        }
+        $wasActive = hp_integration_active($storedMerged, $id, $stored);
+        $changed = hp_integration_settings_changed($id, $settings, $storedMerged);
+        if ($changed || !$wasActive) {
+            $probe[] = $id;
+        } else {
+            $keepActive[] = $id;
+        }
+    };
+
+    // P1 is required by the form; probe when changed or inactive.
     if (trim((string)($settings['p1_ip'] ?? '')) !== '') {
-        $probe[] = 'p1';
+        $queueFilled('p1');
     } else {
         $inactive[] = 'p1';
     }
@@ -614,7 +828,7 @@ function hp_integration_save_plan(array $settings): array
         if ($smaIp === '' || $smaPw === '') {
             $errors[] = 'SMA is partial: address and password are both required (or clear both).';
         } else {
-            $probe[] = 'sma';
+            $queueFilled('sma');
         }
     } else {
         $inactive[] = 'sma';
@@ -627,7 +841,7 @@ function hp_integration_save_plan(array $settings): array
         if ($wbIp === '' || $wbPw === '') {
             $errors[] = 'Sunny WebBox is partial: address and password are both required (or clear both).';
         } else {
-            $probe[] = 'sunnywebbox';
+            $queueFilled('sunnywebbox');
         }
     } else {
         $inactive[] = 'sunnywebbox';
@@ -641,7 +855,7 @@ function hp_integration_save_plan(array $settings): array
         if ($portalUser === '' || $portalPw === '' || $portalPlant === '') {
             $errors[] = 'Sunny Portal is partial: user, password, and plant id are all required (or clear all portal fields).';
         } else {
-            $probe[] = 'sunnyportal';
+            $queueFilled('sunnyportal');
         }
     } else {
         $inactive[] = 'sunnyportal';
@@ -654,26 +868,49 @@ function hp_integration_save_plan(array $settings): array
         if ($wanosIp === '' || $wanosKey === '') {
             $errors[] = 'WanOS is partial: address and API key are both required (or clear both).';
         } else {
-            $probe[] = 'wanos';
+            $queueFilled('wanos');
         }
     } else {
         $inactive[] = 'wanos';
     }
 
-    return ['errors' => $errors, 'probe' => $probe, 'inactive' => $inactive];
+    $marstekIp = trim((string)($settings['marstek_ip'] ?? ''));
+    $marstekUnit = trim((string)($settings['marstek_unit_id'] ?? ''));
+    if ($marstekIp !== '') {
+        if ($marstekUnit === '') {
+            $errors[] = 'Marstek is partial: Modbus unit ID is required when an address is set (default 1).';
+        } else {
+            $queueFilled('marstek');
+        }
+    } else {
+        $inactive[] = 'marstek';
+    }
+
+    return [
+        'errors' => $errors,
+        'probe' => $probe,
+        'inactive' => $inactive,
+        'keep_active' => $keepActive,
+    ];
 }
 
 /**
  * Run integration_probes.py with JSON on stdin. Returns per-id status/message.
  *
+ * H1 (L3): Guards proc_open() and enforces a parent wall-clock deadline (default 25s)
+ * so a wedged child process is killed cleanly before any 60s HTTP gateway timeout.
+ *
  * @param array<string, string> $settings
  * @param string[] $probeIds
  * @return array{ok: bool, results: array<string, array{status: string, message: string}>, error: string}
  */
-function hp_run_integration_probes(array $settings, array $probeIds): array
+function hp_run_integration_probes(array $settings, array $probeIds, int $timeoutSec = 25): array
 {
     if (count($probeIds) === 0) {
         return ['ok' => true, 'results' => [], 'error' => ''];
+    }
+    if (!function_exists('proc_open')) {
+        return ['ok' => false, 'results' => [], 'error' => 'PHP proc_open() is disabled on this host.'];
     }
     $script = __DIR__ . '/integration_probes.py';
     if (!is_file($script)) {
@@ -693,19 +930,110 @@ function hp_run_integration_probes(array $settings, array $probeIds): array
         1 => ['pipe', 'w'],
         2 => ['pipe', 'w'],
     ];
-    $proc = proc_open($cmd, $descriptors, $pipes, __DIR__);
+    $pipes = [];
+    $proc = @proc_open($cmd, $descriptors, $pipes, __DIR__);
     if (!is_resource($proc)) {
         return ['ok' => false, 'results' => [], 'error' => 'Could not start the probe process.'];
     }
-    fwrite($pipes[0], $payload);
-    fclose($pipes[0]);
-    $stdout = stream_get_contents($pipes[1]);
-    fclose($pipes[1]);
-    $stderr = stream_get_contents($pipes[2]);
-    fclose($pipes[2]);
-    $code = proc_close($proc);
-    if ($stdout === false || trim($stdout) === '') {
-        $hint = is_string($stderr) ? trim($stderr) : '';
+    @fwrite($pipes[0], $payload);
+    @fclose($pipes[0]);
+
+    $stdout = '';
+    $stderr = '';
+    $capturedExit = null;
+    $timedOut = false;
+
+    if (DIRECTORY_SEPARATOR === '\\') {
+        // Local Windows dev fallback (stream_select does not support proc pipes on Win32).
+        $outRaw = stream_get_contents($pipes[1]);
+        $errRaw = stream_get_contents($pipes[2]);
+        $stdout = is_string($outRaw) ? $outRaw : '';
+        $stderr = is_string($errRaw) ? $errRaw : '';
+        @fclose($pipes[1]);
+        @fclose($pipes[2]);
+    } else {
+        @stream_set_blocking($pipes[1], false);
+        @stream_set_blocking($pipes[2], false);
+        $openOut = true;
+        $openErr = true;
+        $deadline = microtime(true) + max(1, $timeoutSec);
+
+        while ($openOut || $openErr) {
+            $status = @proc_get_status($proc);
+            if (is_array($status) && empty($status['running']) && $capturedExit === null) {
+                $capturedExit = (int)$status['exitcode'];
+            }
+            $read = [];
+            if ($openOut) {
+                $read[] = $pipes[1];
+            }
+            if ($openErr) {
+                $read[] = $pipes[2];
+            }
+            $write = null;
+            $except = null;
+            $ready = @stream_select($read, $write, $except, 0, 200000);
+            if ($ready === false) {
+                break;
+            }
+            if ($openOut) {
+                $chunk = @fread($pipes[1], 8192);
+                if (is_string($chunk) && $chunk !== '') {
+                    $stdout .= $chunk;
+                }
+                if (@feof($pipes[1])) {
+                    @fclose($pipes[1]);
+                    $openOut = false;
+                }
+            }
+            if ($openErr) {
+                $chunk = @fread($pipes[2], 8192);
+                if (is_string($chunk) && $chunk !== '') {
+                    $stderr .= $chunk;
+                }
+                if (@feof($pipes[2])) {
+                    @fclose($pipes[2]);
+                    $openErr = false;
+                }
+            }
+            if ($capturedExit !== null && !$openOut && !$openErr) {
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                $timedOut = true;
+                break;
+            }
+        }
+        if ($openOut) {
+            @fclose($pipes[1]);
+        }
+        if ($openErr) {
+            @fclose($pipes[2]);
+        }
+    }
+
+    if ($timedOut) {
+        // SIGKILL (9) ensures wedged network children exit immediately on Unix/DSM.
+        @proc_terminate($proc, 9);
+        @proc_close($proc);
+        return [
+            'ok' => false,
+            'results' => [],
+            'error' => 'Integration probes timed out after ' . $timeoutSec . ' seconds.',
+        ];
+    }
+
+    if ($capturedExit === null) {
+        $finalStatus = @proc_get_status($proc);
+        if (is_array($finalStatus) && empty($finalStatus['running'])) {
+            $capturedExit = (int)$finalStatus['exitcode'];
+        }
+    }
+    $closeCode = @proc_close($proc);
+    $code = ($capturedExit !== null && $capturedExit !== -1) ? $capturedExit : $closeCode;
+
+    if (trim($stdout) === '') {
+        $hint = trim($stderr);
         return [
             'ok' => false,
             'results' => [],
@@ -736,17 +1064,27 @@ function hp_run_integration_probes(array $settings, array $probeIds): array
 }
 
 /**
- * Apply probe / clear plan onto settings active flags.
+ * Apply probe / keep-active / clear plan onto settings active flags.
  *
  * @param array<string, string> $settings
  * @param string[] $forceInactive
  * @param array<string, array{status: string, message: string}> $probeResults
+ * @param string[] $keepActive untouched active integrations preserved without re-probing (H1)
  * @return array{settings: array<string, string>, warnings: array<int, array{id: string, status: string, message: string}>}
  */
-function hp_apply_integration_probe_flags(array $settings, array $forceInactive, array $probeResults): array
-{
+function hp_apply_integration_probe_flags(
+    array $settings,
+    array $forceInactive,
+    array $probeResults,
+    array $keepActive = []
+): array {
     $keys = hp_integration_active_keys();
     $warnings = [];
+    foreach ($keepActive as $id) {
+        if (isset($keys[$id])) {
+            $settings[$keys[$id]] = '1';
+        }
+    }
     foreach ($forceInactive as $id) {
         if (isset($keys[$id])) {
             $settings[$keys[$id]] = '0';

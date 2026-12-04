@@ -384,6 +384,9 @@ function hp_explorer_day_range(PDO $pdo): array
  *   balance: array{self_sufficient: list<array{x:int,y:int|null}>, grid: list<array{x:int,y:int|null}>, surplus: list<array{x:int,y:int|null}>, production: list<array{x:int,y:int|null}>, consumption: list<array{x:int,y:int|null}>},
  *   classic: array{solar: list<array{x:int,y:int|null}>, home: list<array{x:int,y:int|null}>, grid: list<array{x:int,y:int|null}>},
  *   phases: array{l1: list<array{x:int,y:int|null}>, l2: list<array{x:int,y:int|null}>, l3: list<array{x:int,y:int|null}>},
+ *   battery: list<array{x:int,y:int|null}>,
+ *   soc: list<array{x:int,y:float|null}>,
+ *   has_battery: bool,
  *   sources: list<array{x:int, source: string}>,
  *   five_min_only: bool
  * }
@@ -399,7 +402,8 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
     if (!$fiveMinOnly) {
         try {
             $stmt = $pdo->prepare(
-                'SELECT timestamp, active_power, solar_power, power_l1_w, power_l2_w, power_l3_w
+                'SELECT timestamp, active_power, solar_power, power_l1_w, power_l2_w, power_l3_w,
+                        battery_power_w, battery_soc_pct
                  FROM readings
                  WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC'
             );
@@ -425,7 +429,8 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
         $stmt = $pdo->prepare(
             'SELECT timestamp, solar_power_w, solar_radiation, grid_power_w,
                     grid_import_kwh, grid_export_kwh,
-                    power_l1_w, power_l2_w, power_l3_w
+                    power_l1_w, power_l2_w, power_l3_w,
+                    battery_power_w, battery_soc_pct
              FROM history_5min
              WHERE timestamp >= ? AND timestamp <= ?
              ORDER BY timestamp ASC'
@@ -460,7 +465,7 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
         }
     }
 
-    /** @var array<int, list<array{ts:int, solar:?float, grid:?float, l1:?float, l2:?float, l3:?float}>> $byBucket */
+    /** @var array<int, list<array{ts:int, solar:?float, grid:?float, l1:?float, l2:?float, l3:?float, batt:?float, soc:?float}>> $byBucket */
     $byBucket = [];
     foreach ($readings as $row) {
         $ts = strtotime((string)($row['timestamp'] ?? ''));
@@ -473,6 +478,8 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
         $l1Raw = $row['power_l1_w'] ?? null;
         $l2Raw = $row['power_l2_w'] ?? null;
         $l3Raw = $row['power_l3_w'] ?? null;
+        $battRaw = $row['battery_power_w'] ?? null;
+        $socRaw = $row['battery_soc_pct'] ?? null;
         $byBucket[$bucket][] = [
             'ts' => $ts,
             'solar' => ($solarRaw === null || $solarRaw === '') ? null : (float)$solarRaw,
@@ -480,13 +487,15 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
             'l1' => ($l1Raw === null || $l1Raw === '') ? null : (float)$l1Raw,
             'l2' => ($l2Raw === null || $l2Raw === '') ? null : (float)$l2Raw,
             'l3' => ($l3Raw === null || $l3Raw === '') ? null : (float)$l3Raw,
+            'batt' => ($battRaw === null || $battRaw === '') ? null : (float)$battRaw,
+            'soc' => ($socRaw === null || $socRaw === '') ? null : (float)$socRaw,
         ];
     }
 
     $bucketStarts = array_unique(array_merge(array_keys($byBucket), array_keys($five)));
     sort($bucketStarts, SORT_NUMERIC);
 
-    /** @var list<array{ts:int, source:string, solar:?float, grid:?float, l1:?float, l2:?float, l3:?float}> $rawPoints */
+    /** @var list<array{ts:int, source:string, solar:?float, grid:?float, l1:?float, l2:?float, l3:?float, batt:?float, soc:?float}> $rawPoints */
     $rawPoints = [];
     foreach ($bucketStarts as $bucket) {
         if ($bucket + 299 < $start || $bucket > $end) {
@@ -510,6 +519,8 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
                     'l1' => $sample['l1'],
                     'l2' => $sample['l2'],
                     'l3' => $sample['l3'],
+                    'batt' => $sample['batt'],
+                    'soc' => $sample['soc'],
                 ];
             }
             continue;
@@ -545,6 +556,8 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
         $l1Raw = $row['power_l1_w'] ?? null;
         $l2Raw = $row['power_l2_w'] ?? null;
         $l3Raw = $row['power_l3_w'] ?? null;
+        $battRaw = $row['battery_power_w'] ?? null;
+        $socRaw = $row['battery_soc_pct'] ?? null;
         $rawPoints[] = [
             'ts' => $ts,
             'source' => '5min',
@@ -553,6 +566,8 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
             'l1' => ($l1Raw === null || $l1Raw === '') ? null : (float)$l1Raw,
             'l2' => ($l2Raw === null || $l2Raw === '') ? null : (float)$l2Raw,
             'l3' => ($l3Raw === null || $l3Raw === '') ? null : (float)$l3Raw,
+            'batt' => ($battRaw === null || $battRaw === '') ? null : (float)$battRaw,
+            'soc' => ($socRaw === null || $socRaw === '') ? null : (float)$socRaw,
         ];
     }
 
@@ -563,6 +578,7 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
     // Fluvius grid is 1-in-3 on history_5min (quarter starts only). Linear-bridge
     // up to 2 nulls between known grid samples so Classic Home / Balance / grid
     // draw on the intermediate solar-filled 5-min slots (day-graph rule).
+    // B1b Q4: same bridge for battery W / SOC on 5-min segments.
     // 1-min runs stay as sampled; do not bridge across a source change.
     $nPts = count($rawPoints);
     $seg = 0;
@@ -576,12 +592,46 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
             $segEnd++;
         }
         $grids = [];
+        $batts = [];
+        $socs = [];
         for ($j = $seg; $j < $segEnd; $j++) {
             $grids[] = $rawPoints[$j]['grid'];
+            $batts[] = $rawPoints[$j]['batt'];
+            $socs[] = $rawPoints[$j]['soc'];
         }
-        $bridged = hp_bridge_short_nulls($grids, 2);
+        $bridgedGrid = hp_bridge_short_nulls($grids, 2);
+        $bridgedBatt = hp_bridge_short_nulls($batts, 2);
+        $bridgedSoc = hp_bridge_short_nulls($socs, 2);
         for ($j = $seg; $j < $segEnd; $j++) {
-            $rawPoints[$j]['grid'] = $bridged[$j - $seg];
+            $rawPoints[$j]['grid'] = $bridgedGrid[$j - $seg];
+            $rawPoints[$j]['batt'] = $bridgedBatt[$j - $seg];
+            $rawPoints[$j]['soc'] = $bridgedSoc[$j - $seg];
+        }
+        $seg = $segEnd;
+    }
+
+    // Bridge short null runs inside continuous 1-min segments (Q4: <=2 missing).
+    $seg = 0;
+    while ($seg < $nPts) {
+        if ($rawPoints[$seg]['source'] !== '1min') {
+            $seg++;
+            continue;
+        }
+        $segEnd = $seg;
+        while ($segEnd < $nPts && $rawPoints[$segEnd]['source'] === '1min') {
+            $segEnd++;
+        }
+        $batts = [];
+        $socs = [];
+        for ($j = $seg; $j < $segEnd; $j++) {
+            $batts[] = $rawPoints[$j]['batt'];
+            $socs[] = $rawPoints[$j]['soc'];
+        }
+        $bridgedBatt = hp_bridge_short_nulls($batts, 2);
+        $bridgedSoc = hp_bridge_short_nulls($socs, 2);
+        for ($j = $seg; $j < $segEnd; $j++) {
+            $rawPoints[$j]['batt'] = $bridgedBatt[$j - $seg];
+            $rawPoints[$j]['soc'] = $bridgedSoc[$j - $seg];
         }
         $seg = $segEnd;
     }
@@ -600,7 +650,10 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
     $phaseL1 = [];
     $phaseL2 = [];
     $phaseL3 = [];
+    $batterySeries = [];
+    $socSeries = [];
     $sources = [];
+    $hasBattery = false;
 
     $prevTs = null;
     $prevSource = null;
@@ -633,9 +686,13 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
             $phaseL1[] = $nullPt;
             $phaseL2[] = $nullPt;
             $phaseL3[] = $nullPt;
+            $batterySeries[] = $nullPt;
+            $socSeries[] = $nullPt;
         }
 
-        $parts = hp_balance_parts($pt['solar'], $pt['grid']);
+        // B1b G5: pass battery (null => Balance without battery; do not invent 0 series).
+        $battW = $pt['batt'] ?? null;
+        $parts = hp_balance_parts($pt['solar'], $pt['grid'], $battW);
         if ($parts !== null && $parts['consumption'] !== null) {
             // Numeric bands only - nulls blank Apex stacked areas.
             $balanceSelf[] = ['x' => $ms, 'y' => hp_chart_watt0($parts['self_sufficient'])];
@@ -651,15 +708,23 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
 
         $solarY = $pt['solar'] !== null ? hp_chart_watt(max(0.0, (float)$pt['solar'])) : null;
         $gridY = $pt['grid'] !== null ? hp_chart_watt((float)$pt['grid']) : null;
-        // Home = solar + signed grid net. Grid may be Fluvius-bridged above;
-        // still require non-null grid (never coerce missing to 0).
+        // Home = solar + signed grid - battery (L6). Null battery => without battery.
         $homeY = null;
         if ($pt['grid'] !== null) {
-            $homeY = hp_chart_watt(max(0.0, (float)($pt['solar'] ?? 0.0) + (float)$pt['grid']));
+            $battHome = ($battW === null) ? 0.0 : (float)$battW;
+            $homeY = hp_chart_watt(max(0.0, (float)($pt['solar'] ?? 0.0) + (float)$pt['grid'] - $battHome));
         }
         $classicSolar[] = ['x' => $ms, 'y' => $solarY];
         $classicHome[] = ['x' => $ms, 'y' => $homeY];
         $classicGrid[] = ['x' => $ms, 'y' => $gridY];
+
+        $battY = ($battW === null) ? null : hp_chart_watt((float)$battW);
+        $socY = ($pt['soc'] === null) ? null : (float)$pt['soc'];
+        if ($battY !== null || $socY !== null) {
+            $hasBattery = true;
+        }
+        $batterySeries[] = ['x' => $ms, 'y' => $battY];
+        $socSeries[] = ['x' => $ms, 'y' => $socY];
 
         // A18: all three present or null gap (do not invent / bridge phases).
         $pl1 = $pt['l1'] ?? null;
@@ -683,6 +748,7 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
         'start' => $start,
         'end' => $end,
         'five_min_only' => $fiveMinOnly,
+        'has_battery' => $hasBattery,
         // Painted series: band thicknesses for stacked areas.
         'balance' => [
             'self_sufficient' => $balanceSelf,
@@ -708,6 +774,36 @@ function hp_explorer_mixed_series(PDO $pdo, int $start, int $end, $sanitizePac =
             'l2' => $phaseL2,
             'l3' => $phaseL3,
         ],
+        'battery' => $batterySeries,
+        'soc' => $socSeries,
         'sources' => $sources,
     ];
+}
+
+/**
+ * True when daily or monthly warehouse has any non-null battery kWh (chip gate).
+ */
+function hp_battery_warehouse_available(PDO $pdo): bool
+{
+    try {
+        $row = $pdo->query(
+            'SELECT 1 AS ok FROM daily_history
+             WHERE battery_charge_kwh IS NOT NULL OR battery_discharge_kwh IS NOT NULL
+             LIMIT 1'
+        )->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            return true;
+        }
+    } catch (Throwable $e) {
+    }
+    try {
+        $row = $pdo->query(
+            'SELECT 1 AS ok FROM monthly_history
+             WHERE battery_charge_kwh IS NOT NULL OR battery_discharge_kwh IS NOT NULL
+             LIMIT 1'
+        )->fetch(PDO::FETCH_ASSOC);
+        return (bool)$row;
+    } catch (Throwable $e) {
+        return false;
+    }
 }

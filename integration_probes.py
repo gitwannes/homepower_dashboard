@@ -7,14 +7,16 @@ No pip dependencies. Console / JSON CLI for PHP.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
+import os
 import socket
 import ssl
 import sys
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 import site_config
 
@@ -190,9 +192,17 @@ def probe_sunnyportal(
         )
     try:
         # Local import keeps powertests / Settings free of portal pull side effects.
+        # H1: bound per-step (8s) and total login time (15s) so cloud stalls never
+        # trip 60s HTTP gateway / PHP-FPM timeouts during Settings Save.
         import sunnyportal_pull
 
-        sunnyportal_pull.login_and_token(plant, u, p)
+        sunnyportal_pull.login_and_token(
+            plant,
+            u,
+            p,
+            timeout=8.0,
+            max_total_seconds=15.0,
+        )
         zone = (timezone_name or "").strip() or "Europe/Paris"
         return _result(
             "ok",
@@ -204,6 +214,106 @@ def probe_sunnyportal(
         return _result("offline", f"Sunny Portal unreachable: {exc}")
     except Exception as exc:
         return _result("fail", f"Sunny Portal probe error: {exc}")
+
+
+def probe_marstek(ip: str, unit_id: str = "1") -> ProbeResult:
+    """Modbus TCP probe for Marstek Venus (B1).
+
+    When the poller heartbeat is fresh, request a probe through the poller
+    (sole Modbus owner). Otherwise open a direct short-lived Modbus session.
+    """
+    host = (ip or "").strip()
+    if not host:
+        return _result("skipped", "Marstek address is empty.")
+    try:
+        unit = int(float((unit_id or "1").strip() or "1"))
+    except ValueError:
+        return _result("fail", "Marstek unit ID must be an integer (default 1).")
+
+    db_path = site_config.resolve_db_path()
+    conn = __import__("sqlite3").connect(db_path, timeout=10)
+    try:
+        site_config.ensure_schema(conn)
+        stored = site_config.load_stored(conn)
+    finally:
+        conn.close()
+
+    # H3: health SoT is marstek/poller.heartbeat (file); fall back to legacy app_settings.
+    import time as _time_mod
+
+    hb = 0
+    hb_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "marstek", "poller.heartbeat")
+    try:
+        with open(hb_path, "r", encoding="ascii", errors="replace") as fh:
+            hb_raw_file = (fh.read() or "").strip()
+        if hb_raw_file:
+            hb = int(float(hb_raw_file))
+    except (OSError, ValueError):
+        hb = 0
+    if hb <= 0:
+        hb_raw = (stored.get("marstek_poller_heartbeat_ts") or "").strip()
+        try:
+            hb = int(float(hb_raw)) if hb_raw else 0
+        except ValueError:
+            hb = 0
+    poller_alive = hb > 0 and (int(_time_mod.time()) - hb) <= 15
+
+    if poller_alive:
+        import time as _time
+
+        req_ts = int(_time.time())
+        conn = __import__("sqlite3").connect(db_path, timeout=10)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    ("marstek_probe_request_ts", str(req_ts)),
+                )
+        finally:
+            conn.close()
+        deadline = _time.time() + 8.0
+        while _time.time() < deadline:
+            _time.sleep(0.4)
+            conn = __import__("sqlite3").connect(db_path, timeout=10)
+            try:
+                site_config.ensure_schema(conn)
+                stored = site_config.load_stored(conn)
+            finally:
+                conn.close()
+            done_raw = (stored.get("marstek_probe_done_ts") or "").strip()
+            try:
+                done = int(float(done_raw)) if done_raw else 0
+            except ValueError:
+                done = 0
+            if done >= req_ts:
+                raw = (stored.get("marstek_probe_result_json") or "").strip()
+                try:
+                    payload = json.loads(raw) if raw else {}
+                except json.JSONDecodeError:
+                    payload = {}
+                status = str(payload.get("status") or "fail")
+                message = str(payload.get("message") or "Marstek probe returned no message.")
+                return _result(status, message)
+        return _result("fail", "Marstek poller did not answer the probe in time.")
+
+    # Direct probe when poller is not running.
+    try:
+        from marstek.modbus_tcp import ModbusTcpClient, ModbusTcpError
+        from marstek import registers as marstek_registers
+    except Exception as exc:
+        return _result("fail", f"Marstek probe modules missing: {exc}")
+    try:
+        with ModbusTcpClient(host, unit_id=unit, timeout_s=3.0) as client:
+            regs = client.read_holding_registers(marstek_registers.REG_SOC_PCT, 1)
+            soc = marstek_registers.decode_u16(regs[0]) * marstek_registers.SCALE_SOC
+        return _result("ok", f"Marstek at {host} unit {unit} is online (SOC {soc}%).")
+    except ModbusTcpError as exc:
+        return _result("fail", f"Marstek Modbus error at {host}: {exc}")
+    except (OSError, socket.timeout) as exc:
+        return _result("offline", f"Unable to reach Marstek at {host}: {exc}")
+    except Exception as exc:
+        return _result("fail", f"Marstek probe error: {exc}")
 
 
 def probe_wanos(ip: str, api_key: str) -> ProbeResult:
@@ -246,38 +356,69 @@ def probe_wanos(ip: str, api_key: str) -> ProbeResult:
         return _result("fail", f"WanOS probe error: {exc}")
 
 
+def _probe_one(settings: Dict[str, str], name: str) -> ProbeResult:
+    """Execute one named integration probe against resolved settings."""
+    if name == "p1":
+        return probe_p1(settings.get("p1_ip", ""))
+    if name == "sma":
+        return probe_sma(
+            settings.get("sma_ip", ""),
+            settings.get("sma_user", "") or "usr",
+            settings.get("sma_password", ""),
+        )
+    if name == "sunnywebbox":
+        return probe_webbox(
+            settings.get("sunnywebbox_ip", ""),
+            settings.get("sunnywebbox_password", ""),
+        )
+    if name == "sunnyportal":
+        return probe_sunnyportal(
+            settings.get("sunnyportal_user", ""),
+            settings.get("sunnyportal_password", ""),
+            settings.get("sunnyportal_plant_id", ""),
+            settings.get("sunnyportal_timezone", ""),
+        )
+    if name == "wanos":
+        return probe_wanos(
+            settings.get("wanos_ip", ""),
+            settings.get("wanos_api_key", ""),
+        )
+    if name == "marstek":
+        return probe_marstek(
+            settings.get("marstek_ip", ""),
+            settings.get("marstek_unit_id", "1"),
+        )
+    return _result("fail", f"Unknown integration: {name}")
+
+
 def probe_selected(settings: Dict[str, str], names: List[str]) -> Dict[str, ProbeResult]:
-    """Run named probes against a settings dict (resolved passwords)."""
-    out: Dict[str, ProbeResult] = {}
-    for name in names:
-        if name == "p1":
-            out["p1"] = probe_p1(settings.get("p1_ip", ""))
-        elif name == "sma":
-            out["sma"] = probe_sma(
-                settings.get("sma_ip", ""),
-                settings.get("sma_user", "") or "usr",
-                settings.get("sma_password", ""),
-            )
-        elif name == "sunnywebbox":
-            out["sunnywebbox"] = probe_webbox(
-                settings.get("sunnywebbox_ip", ""),
-                settings.get("sunnywebbox_password", ""),
-            )
-        elif name == "sunnyportal":
-            out["sunnyportal"] = probe_sunnyportal(
-                settings.get("sunnyportal_user", ""),
-                settings.get("sunnyportal_password", ""),
-                settings.get("sunnyportal_plant_id", ""),
-                settings.get("sunnyportal_timezone", ""),
-            )
-        elif name == "wanos":
-            out["wanos"] = probe_wanos(
-                settings.get("wanos_ip", ""),
-                settings.get("wanos_api_key", ""),
-            )
-        else:
-            out[name] = _result("fail", f"Unknown integration: {name}")
-    return out
+    """Run named probes concurrently against a settings dict (resolved passwords)."""
+    unique_names: List[str] = []
+    seen: Set[str] = set()
+    for raw_name in names:
+        if raw_name not in seen:
+            seen.add(raw_name)
+            unique_names.append(raw_name)
+    if not unique_names:
+        return {}
+    if len(unique_names) == 1:
+        only = unique_names[0]
+        return {only: _probe_one(settings, only)}
+
+    results_by_name: Dict[str, ProbeResult] = {}
+    workers = max(1, min(6, len(unique_names)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        future_map = {
+            pool.submit(_probe_one, settings, name): name for name in unique_names
+        }
+        for fut in concurrent.futures.as_completed(future_map):
+            name = future_map[fut]
+            try:
+                results_by_name[name] = fut.result()
+            except Exception as exc:
+                results_by_name[name] = _result("fail", f"{name} probe error: {exc}")
+
+    return {name: results_by_name[name] for name in unique_names}
 
 
 def main() -> None:

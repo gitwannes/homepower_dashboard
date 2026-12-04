@@ -1,49 +1,59 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1** kickoff locked (ready for `implement` / `patch`). **B2+** in **Plan Mode** — Groups 1–3 (`Q1.x`–`Q3.x`) **locked**; Groups 4–5 (`Q4.x`–`Q5.x`) open below.  
-**Last updated:** 2026-11-29  
-**Pointers:** Site install context: `C:\data\OneDrive\_immo\Borsbeekhuis\04-werken\thuisbatterij\thuisbatterij.md`
+**Status:** **B1** / **B1b** / **B1c** / **B1c2** / **B1d** **Done** (observe family closed 2026-12-03). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`); hardware-probe items remain for **B2**.
+
+**Last updated:** 2026-12-03 (**B1d** Last DoD close-out)
+
+**Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
 ---
 
 ## Index
 
-- [0. Architectural Context & Active Locks](#0-architectural-context--active-locks)
-- [1. General — Data, Storage, Infrastructure & Software Architecture (Q1.x — Locked)](#1-general--data-storage-infrastructure--software-architecture-q1x--locked)
-- [2. General — Electrical & Multi-Tenant Defaults (Q2.x — Locked)](#2-general--electrical--multi-tenant-defaults-q2x--locked)
-- [3. Scenario 1 — Solar Self-Consumption & Standby (Q3.x — Locked)](#3-scenario-1--solar-self-consumption--standby-q3x--locked)
-- [4. Scenario 2 — Peak Shaving & Heavy Load / Sauna (Q4.x)](#4-scenario-2--peak-shaving--heavy-load--sauna-q4x)
-- [5. Scenario 3 — Tariffs & Grid-Charging (Q5.x)](#5-scenario-3--tariffs--grid-charging-q5x)
-- [6. B1 — S6 Observe (Telemetry, Graphs, Operator Checklist & DoD)](#6-b1--s6-observe-telemetry-graphs-operator-checklist--dod)
-- [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
+* [0. Architectural Context & Active Locks](#0-architectural-context--active-locks)
+* [1. General — Data, Storage, Infrastructure & Software Architecture (Q1.x — Locked)](#1-general--data-storage-infrastructure--software-architecture-q1x--locked)
+* [2. General — Electrical & Multi-Tenant Defaults (Q2.x — Locked)](#2-general--electrical--multi-tenant-defaults-q2x--locked)
+* [3. Scenario 1 — Solar Self-Consumption & Standby (Q3.x — Locked)](#3-scenario-1--solar-self-consumption--standby-q3x--locked)
+* [4. Scenario 2 — Peak Shaving & Heavy Load / Sauna (Q4.x — Locked)](#4-scenario-2--peak-shaving--heavy-load--sauna-q4x--locked)
+* [5. Scenario 3 — Tariffs & Grid-Charging (Q5.x — Locked)](#5-scenario-3--tariffs--grid-charging-q5x--locked)
+* [6. B1 — Observe (Done)](#6-b1--observe-done)
+* [6b. B1b — Remaining graphs (Done)](#6b-b1b--remaining-graphs-done)
+* [6c. B1c — Richer `/marstek` live status (Done)](#6c-b1c--richer-marstek-live-status-done)
+* [6d. B1c2 — Index hero Battery + chart colors (Done)](#6d-b1c2--index-hero-battery--chart-colors-done)
+* [6e. B1d — Warehouse SOC into analytics (Done)](#6e-b1d--warehouse-soc-into-analytics-done)
+* [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
 
 ---
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1` (Observe) → `W1` (Power → WanOS bridge) → `B2` (Policy Engine) → `B3+` (Euro/ROI) → `Ops9` → `Ops7`.  
-*(Note: B2 depends on the B1 2-week soak, not on W1.)*
+**Global Pipeline:** `B1` / `B1b` / `B1c` / `B1c2` / `B1d` (Done) → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.  
+*(Note: B2 depends on soak baselines + hardware Modbus probe, not on W1.)*
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
-| **B1** | Kickoff locked | S6 observe: 2-week soak reading Marstek Modbus telemetry (1 s) → G1–G9 graphs + `/marstek` status page. No policy writes. |
-| **B2** | Plan mode (queued) | Own policy engine UI at `/marstek` (integrated PHP frontend + Python Modbus daemon) + contract with homepower. Starts after B1 soak. |
-| **B3+** | Queued | Euro / ROI scoring, dry-run backtesting, dynamic 15-min tariff arbitrage (if ever needed), multi-battery orchestration. |
+| **B1** | **Done** 2026-12-01 | Observe: poller/watchdog, `marstek_raw.db`, dual-write, `/marstek`, index G1/G3/G5/G6/G9. No policy writes. |
+| **B1b** | **Done** 2026-12-01 | Analytics G2/G4/G5 + summary G7 + top-n G8; inactive history + `Battery inactive` chip. |
+| **B1c** | **Done** 2026-12-01 | Rich `/marstek` + collapsed 1 s graph (Battery / P1 grid / SOC). |
+| **B1c2** | **Done** 2026-12-01 | Index hero equation + share bars + fixed role palette. |
+| **B1d** | **Done** 2026-12-03 | Logger snap upsert + analytics/index SOC paint. Product: [`architecture.md`](../architecture.md) § Marstek observe. |
+| **B2** | Design locked (queued) | Own policy engine UI at `/marstek` + Modbus control + SQLite intent. |
+| **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 
 ### Active Cross-Cutting Locks (Apply to B1 & B2+)
 
 | ID | Status | Lock |
 | :--- | :--- | :--- |
-| **L3** | Active | **Same git repo** (`homepower_dashboard`). Engine code lives in a separate folder and is served at URL path **`/marstek`** (integrated into the existing PHP app). |
-| **L4** | Active | After S6, policy owner = **own local Synology engine** via Modbus TCP (not Marstek cloud AI as source of truth). |
+| **L3** | Active | **Same git repo** (`homepower_dashboard`). Engine code lives in **`marstek/`** (`Q6.2`) and is served at URL path **`/marstek`** (integrated into the existing PHP app). |
+| **L4** | Active | After B1, policy owner = **own local Synology engine** via Modbus TCP (not Marstek cloud AI as source of truth). |
 | **L5** | Active | Engine UI at **`/marstek`** reads device config from **homepower Settings** (`app_settings` / `settings.php`). History/charts remain in homepower. |
 | **L6** | Active | Graph sign convention everywhere: **battery charge = positive (+)**, **discharge = negative (−)**. |
 | **L8** | Active | **Multi-tenant product goal:** user-configurable and deployable to any site with HomeWizard P1 + Marstek (currently **`be90`** / DS723 and **`sofie`**, 1 Marstek each; no hardcoded site values). |
-| **L10** | **Revised (`Q1.1`)** | High-speed 1 s Marstek telemetry lives in a **separate SQLite file (`marstek_raw.db`)** on a 30-day rolling window (15–30 s RAM-batched commits), **included in daily backups**. Permanent **1-min / 5-min** rollups live in `meter_history.db`. |
+| **L10** | **Revised (`Q1.1`; again by H3 2026-12-04)** | High-speed 1 s Marstek telemetry (+ 2 s P1 snapshot) lives in a **separate SQLite file (`marstek_raw.db`)** on a 30-day rolling window (15–30 s RAM-batched commits). **Backup:** `meter_history` daily (Ops5 **D**/**M**); **`marstek_raw` weekly** (Ops5 **W** / Sunday) — **H3** Q2=D. Permanent **1-min / 5-min** rollups live in `meter_history.db`. |
 | **L17** | Active | Marstek IP, unit ID, active/probe flags, site Location (`lat`/`lon`), and B2 policy feature flags (`Q2.3`, `Q3.1`) are configured in **homepower Settings** (same pattern as P1 / SMA). |
 | **L18** | Active | `/marstek` uses the same **power admin unlock** as homepower Settings (no separate password). |
-| **L21** | Active | When Marstek is **not configured / inactive**, homepower UI remains identical to today (no battery series, SOC tile, or error banner). |
+| **L21** | Active (B1b revise) | **Never configured / no battery data in range:** hide battery UI. **Index live (G1/G3):** hide when inactive. **History pages (analytics / summary / top-n):** if inactive but warehouse has battery data in range → show series + chip `Battery inactive` (§6b Q8*). |
 | **L22** | Active | **Settings Save** probes Modbus (A15 pattern): atomic validation, sets `marstek_active=1` on success, `0` + dismissible modal on fail. |
 
 ---
@@ -52,35 +62,30 @@
 
 ### Q1.1 — High-speed 1 s DB separation & backup *(Revises `L10`)*
 * **Status:** `Decided`
-* **Question / Context:** During the 2-week B1 soak (and beyond), we gather 1-second Marstek telemetry. Should this high-frequency data be isolated in a dedicated SQLite DB file so `meter_history.db` is not compromised?
 * **Decision:**
-  * Store 1 s raw Marstek telemetry in a **separate SQLite file (`marstek_raw.db`)** with a **rolling 30-day retention window** (min 2 weeks, max 1 month) using **15–30 s RAM-batched commits** to minimize NAS IOPS.
-  * **Daily backup lock:** `backup/power_db_backup.sh` / `db_backup.py` must back up `marstek_raw.db` daily alongside `meter_history.db`.
-  * Permanent post-B2 storage matches the existing warehouse spine in `meter_history.db` (already in SQLite WAL mode): **1-minute** rows (for `index.php` pulse & `Balance`) and **5-minute** rollups in `history_5min` (+ `daily_history` / `monthly_history`).
+  * Store 1 s raw Marstek telemetry (+ 2 s P1 snapshot) in a **separate SQLite file (`marstek_raw.db`)** with a **rolling 30-day retention window** (min 2 weeks, max 1 month) using **15–30 s RAM-batched commits** to minimize NAS IOPS.
+  * **Backup lock (revised H3 2026-12-04):** Ops5 `power_db_backup.sh` — `meter_history.db` on every run (**D**/**M**); `marstek_raw.db` on **weekly W** (Sunday) only. Settings `db_backup.py` encrypted download remains whole-warehouse-oriented (product docs on ship).
+  * Permanent post-B2 storage matches the existing warehouse spine in `meter_history.db` (already in SQLite WAL mode): **1-minute** rows (`readings`) and **5-minute** rollups (`history_5min` + `daily_history` / `monthly_history`).
 
 ### Q1.2 — SD card wear vs. USB stick for DB and logs
 * **Status:** `Closed (N/A)`
-* **Question / Context:** Is a USB stick useful to reduce SD card degradation?
 * **Decision:** Not applicable — both hosts (`be90` and `sofie`) run on **Synology NAS**, not Raspberry Pi SD cards. Write optimization is handled by the 15–30 s batched commits in `Q1.1`.
 
 ### Q1.3 — B2 control loop architecture & fail-safe fallback
 * **Status:** `Decided`
-* **Question / Context:** How should the `/marstek` policy engine own Modbus control after B1, and how should it fail safely if the Synology NAS reboots?
-* **Decision:** **Option A — Hybrid Override.** Keep the Marstek in native **Auto (P1 zero-sum)** as its safe default baseline, and push Modbus overrides only during active policy windows (heavy-load prep, peak guard, LFP calibration). Both sites (`be90`, `sofie`) run 1 Marstek unit, and reverting to native zero-summing on host crash is the desired fail-safe.
-  * *Hardware Gate:* Verify clean Auto↔Modbus handoff and check for an internal Modbus watchdog timeout during the B1 hardware probe (folded into Section 6 Operator Checklist).
+* **Decision:** **Option A — Hybrid Override.** Keep the Marstek in native **Self Consumption (P1 zero-sum)** as its safe default baseline, and push Modbus overrides only during active policy windows (heavy-load prep, peak guard, LFP calibration). Both sites (`be90`, `sofie`) run 1 Marstek unit, and reverting to native zero-summing on host crash is the desired fail-safe.
+  * *Hardware Gate:* Verify clean Self Consumption↔Modbus handoff and check for an internal Modbus watchdog timeout during the B1 hardware probe (see §6 Carry into B2).
 
 ### Q1.4 — Homepower ↔ `/marstek` boundary contract *(formerly `Q7`)*
 * **Status:** `Decided`
-* **Question / Context:** How do the integrated `/marstek` PHP pages communicate user commands (*"Sauna in 2 h"*, *"Cancel override"*) to the Python Modbus daemon?
 * **Decision:** **Option 1 — SQLite intent table (`marstek_intent` in `meter_history.db`).**
   * The Python daemon is the **sole Modbus TCP owner** (PHP never opens Modbus sockets directly, except via the existing `integration_probes.py` Save-probe pattern).
   * PHP reads live battery state from SQLite and writes stateful intents to `marstek_intent`; the Python daemon picks them up on its next 1–2 s tick and writes back `status` / `applied_at`. Survives reboots cleanly with zero extra HTTP ports on Synology.
 
 ### Q1.5 — Solar forecast & dynamic tariffs
 * **Status:** `Decided`
-* **Question / Context:** Do we need dynamic 15-min tariffs and a next-day solar forecast in B2, and is monthly `Expected generation (kWh)` sufficient?
 * **Decision:**
-  * **Dynamic 15-min tariffs:** Dropped from B2 (neither `be90` nor `sofie` has a 15-min dynamic contract; defer to B3+ if ever needed).
+  * **Dynamic 15-min tariffs:** Dropped from B2 (neither `be90` nor `sofie` has a 15-min dynamic contract).
   * **Solar forecast:** Kept in B2 (e.g., to decide whether to wait for afternoon sun before a sauna). Add **Location (`lat`/`lon`)** to homepower Settings and fetch next-day hourly solar radiation from **Open-Meteo** (free, no API key), scaled by each site's existing monthly `Expected generation (kWh)` baseline — no panel count, tilt, or azimuth needed.
 
 ---
@@ -89,7 +94,6 @@
 
 ### Q2.1 — Phase selection for Marstek connection
 * **Status:** `Decided`
-* **Question / Context:** Does it matter which phase (L1/L2/L3) the single-phase Marstek is connected to? Should it match a 1-phase solar inverter's phase, and if a user has a 3-phase inverter, should it be placed on the phase with the highest load?
 * **Decision:** Document as the multi-tenant installation guideline:
   * **1-phase PV inverter:** Connect the Marstek to the **same phase** as the PV inverter (reduces local 253 V voltage rise on sunny afternoons).
   * **3-phase PV inverter:** Connect to the **highest-load phase** (reduces peak current through the main breaker).
@@ -97,12 +101,10 @@
 
 ### Q2.2 — Universal default policy for multi-tenant sites
 * **Status:** `Decided`
-* **Question / Context:** Is there a sensible "fits-all" default policy for all users—for example, targeting a maximum net load of `150 W` (summarized across all 3 phases) rather than strict `0 W` zero-summing?
-* **Decision:** Keep native **Auto (0 W zero-sum)** as the universal default for all sites. Do **not** use a `150 W` net grid offset — it would break `Q1.3` Option A (Hybrid Override) and sacrifice ~€175–€200/year in solar self-consumption.
+* **Decision:** Keep native **Self Consumption (0 W zero-sum)** as the universal default for all sites. Do **not** use a `150 W` net grid offset — it would break `Q1.3` Option A (Hybrid Override) and sacrifice ~€175–€200/year in solar self-consumption.
 
 ### Q2.3 — Multi-tenant tariff & feature flags
 * **Status:** `Decided`
-* **Question / Context:** How should Settings cleanly separate sites with different profiles (e.g., single-tariff + 9 kW sauna vs. no sauna) so the same codebase deploys cleanly to `be90`, `sofie`, and future users?
 * **Decision:** Use capability-based feature flags in `app_settings` (all active policies default to `0` / off on a fresh install; zero site-specific hardcoding):
   * `marstek_policy_mode`: `observe` (B1) | `auto_hybrid` (B2)
   * `marstek_peak_guard_enabled` (`0`/`1`) + `marstek_peak_target_w` + `marstek_peak_reserve_soc_pct` (`Q3.1`)
@@ -115,146 +117,260 @@
 
 ### Q3.1 — 5 kWh capacity priority: Peak shaving vs. immediate zero-sum
 * **Status:** `Decided`
-* **Question / Context:** With "only" ~4.5–5 kWh of usable capacity, is it better to reserve stored power for peak shaving rather than immediately zero-summing as soon as the battery has charge?
-* **Decision:** **Immediate zero-sum by default**, with a user-configurable **`marstek_peak_reserve_soc_pct`** option in homepower Settings (default `0%` on heavy-load sites like `be90`, optional `15–20%` on sites like `sofie` to hold ~0.8–1.0 kWh for unexpected 15-minute peaks).
+* **Hardware Floor (`Venus E 3.0`):** The Marstek App enforces a maximum **88% Depth of Discharge (DoD)**, leaving a mandatory **12% Backup Reserve (`min_soc_pct = 12%`)** — i.e., **~4.5 kWh usable** out of `5.12 kWh` nominal. All B2 SOC/kWh math (`needed_kwh`, `peak_reserve_soc_pct`) must treat **`12%` as empty** (not `0%`).
+* **Decision:** **Immediate zero-sum by default**, with a user-configurable **`marstek_peak_reserve_soc_pct`** option in homepower Settings (reserve *above* the 12% hardware floor; default `0%` on heavy-load sites like `be90`, optional `15–20%` on sites like `sofie` to hold ~0.8–1.0 kWh for unexpected 15-minute peaks).
 
 ### Q3.2 — Solar forecast scaling & confidence
 * **Status:** `Decided`
-* **Question / Context:** Building on `Q1.5` (Open-Meteo radiation + existing monthly expected kWh), how should B2 translate tomorrow's forecast into actionable tiers for standby vs. heavy-load prep decisions?
-* **Decision:** Fetch hourly `shortwave_radiation` (W/m²) from Open-Meteo once nightly (with optional 10:00 refresh) and scale using each site's existing monthly `Expected generation (kWh)` / irradiance baseline. Compare estimated remaining solar (`est_remaining_kwh`) against needed battery charge (`needed_kwh`) using 3 tiers:
+* **Decision:** Fetch hourly `shortwave_radiation` (W/m²) from Open-Meteo once nightly (with optional 10:00 refresh) and scale using each site's existing monthly `Expected generation (kWh)` / irradiance baseline. Compute `needed_kwh` from current SOC to `target_soc` using the `5.12 kWh` pack / `12%` floor (`~4.5 kWh` usable span), and compare `est_remaining_kwh` against `needed_kwh` using 3 tiers:
   * **High (`est ≥ 1.3 × needed`):** Wait for solar; do not grid-charge.
   * **Medium (`0.6 × needed ≤ est < 1.3 × needed`):** Delay grid-charge until the final lead window, then top up only the actual shortfall.
   * **Low (`est < 0.6 × needed`):** Dark day; allow early throttled pre-charge without waiting for sun.
 
 ### Q3.3 — Low-load deadband & LFP BMS calibration
 * **Status:** `Decided`
-* **Question / Context:** Should B2 enforce a low-wattage deadband to avoid inefficient inverter toggling at tiny loads, and how should it handle periodic 100% SOC calibration during dark winter weeks?
 * **Decision:**
-  * **Low-load deadband:** Skipped — rely on Marstek's native `Auto` firmware (both `be90` and `sofie` draw 220–333 W overnight, well above the inefficient zone).
-  * **LFP BMS calibration (Option A — Automatic):** Track `last_100pct_soc_ts` in SQLite. If `> 30 days` (configurable) pass without hitting 100% SOC, B2 automatically triggers a single throttled grid-charge (e.g., `1,000 W` so it never creates a *kwartierpiek*) to 100% + 1–2 h cell-balancing hold, then returns to `Auto`.
+  * **Low-load deadband:** Skipped — rely on Marstek's native `Self Consumption` firmware (both `be90` and `sofie` draw 220–333 W overnight, well above the inefficient zone).
+  * **LFP BMS calibration (Option A — Automatic):** Track `last_100pct_soc_ts` in SQLite. If `> 30 days` (configurable) pass without hitting 100% SOC, B2 automatically triggers a single throttled grid-charge (e.g., `1,000 W` so it never creates a *kwartierpiek*) to 100% + 1–2 h cell-balancing hold, then returns to `Self Consumption`.
 
 ---
 
-## 4. Scenario 2 — Peak Shaving & Heavy Load / Sauna (`Q4.x`)
+## 4. Scenario 2 — Peak Shaving & Heavy Load / Sauna (`Q4.x` — Locked)
 
 ### Q4.1 — Shaving 3 kW peaks when a heavy load (e.g., 9 kW sauna) sets the monthly floor
-* **Status:** `Open`
-* **Question / Context:** Is there any value in shaving a 3 kW household peak when a weekly 9 kW heavy load (`marstek_heavy_load_w`) will always result in at least a `6.5 kW` (+ standby) monthly *kwartierpiek* (`9 kW − 2.5 kW`) anyway?
-* **Decision:** `TBD`
+* **Status:** `Decided`
+* **Decision:** Merged with `Q4.3`. Only discharge *existing* SOC above the 12% hardware floor (plus optional `marstek_peak_reserve_soc_pct` from `Q3.1`) to shave peaks; never grid-charge or reserve the bulk of SOC for generic peaks below the site's expected monthly peak ceiling. Heavy-Load Prep (`Q4.2`) and BMS calibration (`Q3.3`) are the sole triggers allowed to grid-charge. Optional `marstek_peak_target_w` floor in Settings (default `2500 W`).
 
 ### Q4.2 — Heavy-load prep ("Sauna Mode") button behavior
-* **Status:** `Open`
-* **Question / Context:** In the `/marstek` UI, there will be a configurable heavy-load prep button (labeled via `marstek_heavy_load_name`, e.g., *"I want to take a Sauna in 1 hr / 2 hrs / this evening / tomorrow"*). What exact charge, hold, and discharge state machine should run for each lead time (factoring in Open-Meteo afternoon solar)?
-* **Decision:** `TBD`
+* **Status:** `Decided`
+* **Decision:** Single 4-state engine (**`WAIT_FOR_SOLAR` → `PRE_CHARGE` → `HOLD` → `ACTIVE_SHAVE`**) driven by `target_start_ts` in `marstek_intent`, supporting preset buttons (*In 1 h / In 2 h / Tonight / Tomorrow / Cancel*). Accounts for the **12% hardware SOC floor** (`12% → 100%` ≈ `4.5 kWh` usable).
+
+#### Acronyms & Shorthand
+* **SOC:** State of Charge — battery fill percentage (`12%` hardware floor = empty, `100%` = full).
+* **P1:** Digital meter P1 port (read via HomeWizard P1 meter) providing live grid import/export power.
+* **Modbus (TCP):** Local network protocol (`:502`) used by our Python daemon to read/override the Marstek Venus.
+* **ts:** Unix epoch timestamp (seconds), e.g., `target_start_ts` = scheduled heavy-load start time.
+* **lead_h:** Dynamic lead-time window (hours) required to charge `needed_kwh` at the throttled charge rate.
+* **est_remaining_kwh / needed_kwh:** Open-Meteo estimated remaining solar generation vs. kWh needed to reach `target_soc`.
+* **W / kWh:** Watts (instantaneous power) / Kilowatt-hours (energy).
+* **Q3.2 / Q4.3:** Locked policy section references in this document.
+* **O8 / O9 / O11:** Open-item tracking IDs (dynamic lead window, Peak Guard trigger, and `HOLD` register probe).
+
+#### State Machine Flowchart (Blocks 1–15)
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart TD
+    subgraph S1 ["A. Trigger & Lead Check"]
+        direction LR
+        IDLE["1. IDLE<br/>Self Consumption +<br/>App Peak Guard"]
+        BTN{"2. Heavy-Load<br/>Button"}
+        LEAD{"3. Inside<br/>lead_h?"}
+        SOC_SHORT{"4. SOC >=<br/>target?"}
+
+        IDLE --> BTN
+        BTN -->|"Cancel / Clear"| IDLE
+        BTN -->|"Preset"| LEAD
+        LEAD -->|"Yes"| SOC_SHORT
+    end
+
+    subgraph S2 ["B. Solar Wait & Forecast"]
+        direction LR
+        WAIT["5. WAIT_FOR_SOLAR<br/>Self Consumption"]
+        CHECK_SOC{"6. SOC >=<br/>target?"}
+        FORECAST{"7. Solar Forecast<br/>(Open-Meteo)"}
+        MED_WIN{"8. now >=<br/>start - lead_h?"}
+        LOW_WIN{"9. Low-load or<br/>start - lead_h?"}
+
+        WAIT --> CHECK_SOC
+        CHECK_SOC -->|"No"| FORECAST
+        FORECAST -->|"High (>= 1.3x)"| WAIT
+        FORECAST -->|"Med (0.6-1.3x)"| MED_WIN
+        FORECAST -->|"Low (< 0.6x)"| LOW_WIN
+        MED_WIN -->|"No"| WAIT
+        LOW_WIN -->|"No"| WAIT
+    end
+
+    subgraph S3 ["C. Pre-Charge & Hold"]
+        direction LR
+        PRE_CHARGE["10. PRE_CHARGE<br/>Modbus Force-Charge"]
+        PC_CHECK{"11. SOC >= target<br/>OR start?"}
+        HOLD["12. HOLD<br/>Modbus Hold +<br/>App Peak Guard"]
+        HOLD_CHECK{"13. Start<br/>reached?"}
+
+        PRE_CHARGE --> PC_CHECK
+        PC_CHECK -->|"No"| PRE_CHARGE
+        PC_CHECK -->|"SOC reached"| HOLD
+        HOLD --> HOLD_CHECK
+        HOLD_CHECK -->|"No"| HOLD
+    end
+
+    subgraph S4 ["D. Active Shave"]
+        direction LR
+        ACTIVE["14. ACTIVE_SHAVE<br/>Release to Self Consumption"]
+        EXP{"15. Elapsed >= duration<br/>OR Done/Cancel?"}
+
+        ACTIVE --> EXP
+        EXP -->|"No"| ACTIVE
+    end
+
+    %% Cross-band transitions
+    LEAD -->|"No"| WAIT
+    SOC_SHORT -->|"Yes"| HOLD
+    SOC_SHORT -->|"No"| PRE_CHARGE
+    CHECK_SOC -->|"Yes"| HOLD
+    MED_WIN -->|"Yes"| PRE_CHARGE
+    LOW_WIN -->|"Yes"| PRE_CHARGE
+    PC_CHECK -->|"Start reached"| ACTIVE
+    HOLD_CHECK -->|"Yes"| ACTIVE
+    EXP -->|"Yes"| IDLE
+```
+
+#### Block-by-Block Reference
+
+| # | Block | Explanation |
+| :--- | :--- | :--- |
+| **1** | `IDLE` | **Default resting state.** Marstek runs native **Self Consumption (0 W zero-sum)** as the baseline. **Peak Guard (our app's B2 policy engine)** only intervenes via Modbus if a peak reserve (`> 0%`) is held and the current clock-aligned 15-minute ceiling is threatened (`O9`). |
+| **2** | `BTN` | User taps a Heavy-Load preset (*In 1 h / 2 h / Tonight / Tomorrow*) or *Cancel / Clear* in `/marstek`, writing `target_start_ts` to `marstek_intent`. |
+| **3** | `LEAD` | Checks whether `now` is already inside the dynamic `lead_h` charging window (`O8`), calculated from `needed_kwh` and the throttled charge rate. |
+| **4** | `SOC_SHORT` | Short-lead check: if SOC is already `>= target_soc` (e.g., `95%`), skip charging and go to `HOLD`; otherwise start `PRE_CHARGE` immediately. |
+| **5** | `WAIT_FOR_SOLAR` | Enough lead time exists. Battery stays in native **Self Consumption** to let solar surplus charge it naturally before using grid power. |
+| **6** | `CHECK_SOC` | Checks if the sun has already filled the battery to `target_soc`. If yes, lock the charge in `HOLD`. |
+| **7** | `FORECAST` | Compares Open-Meteo `est_remaining_kwh` against `needed_kwh` (`Q3.2`) into three confidence tiers: High (`>= 1.3x`), Medium (`0.6x–1.3x`), or Low (`< 0.6x`). |
+| **8** | `MED_WIN` | Medium-sun gate: stays in `WAIT_FOR_SOLAR` until `now >= target_start_ts - lead_h`, then triggers `PRE_CHARGE` for only the remaining shortfall. |
+| **9** | `LOW_WIN` | Dark-day gate: triggers `PRE_CHARGE` early as soon as a low-load window opens, or at the latest when `now >= target_start_ts - lead_h`. |
+| **10** | `PRE_CHARGE` | **Modbus Force-Charge** via our app's daemon, dynamically throttled to stay within the remaining clock-aligned 15-minute quarter budget (`Q4.3`) so pre-charging never creates a new monthly peak. |
+| **11** | `PC_CHECK` | Monitors charge progress. Loops in `PRE_CHARGE` until `SOC >= target_soc` (moves to `HOLD`) or `target_start_ts` arrives (moves straight to `ACTIVE_SHAVE`). |
+| **12** | `HOLD` | **Modbus Hold** (exact register semantics gated on hardware probe `O11`) to preserve the charged SOC until the heavy load starts. **Peak Guard (our app's B2 policy engine)** can still override `HOLD` if the monthly 15-minute ceiling is threatened. |
+| **13** | `HOLD_CHECK` | Waits until `now >= target_start_ts`, then transitions to `ACTIVE_SHAVE`. |
+| **14** | `ACTIVE_SHAVE` | Releases Modbus override back to native **Self Consumption**, allowing the battery to discharge up to `2,500 W` to shave the heavy load. |
+| **15** | `EXP` | Stays in `ACTIVE_SHAVE` until the configured duration (e.g., `2–3 h`) elapses or the user taps *Done / Cancel*, then returns to `IDLE`. |
 
 ### Q4.3 — Dynamic monthly peak ceiling & pre-charge throttling
-* **Status:** `Open`
-* **Question / Context:** Should the peak-shaving target automatically track the highest 15-minute peak *already recorded in the current calendar month* (or `marstek_heavy_load_w − 2,500 W + standby`), and how should pre-charging throttle itself so grid-charging never creates a new monthly peak?
-* **Decision:** `TBD`
+* **Status:** `Decided`
+* **Decision:**
+  * **Peak ceiling:** Compute `effective_peak_target_w = max(2500 W, month_max_15m_w, marstek_peak_target_w)`, automatically resetting on the 1st of each calendar month.
+  * **Pre-charge throttling:** Dynamically cap grid-charging at `min(2500, max(0, effective_peak_target_w − house_load_w − safety_margin_w))` so `PRE_CHARGE` or LFP calibration never creates a new monthly *kwartierpiek*.
 
 ---
 
-## 5. Scenario 3 — Tariffs & Grid-Charging (`Q5.x`)
+## 5. Scenario 3 — Tariffs & Grid-Charging (`Q5.x` — Locked)
 
 ### Q5.1 — Single-tariff reality (Bolt Plenty Variabel Online)
-* **Status:** `Open`
-* **Question / Context:** With a single flat tariff (no day/night split, per the Bolt Plenty Variabel Online tariff card), is charging the battery from the grid at night to release during the day useless—or net money-losing due to round-trip conversion losses?
-* **Decision:** `TBD`
+* **Status:** `Decided`
+* **Decision:** **No grid-charging for energy shifting** on single-tariff sites (flat tariff + ~18% round-trip conversion loss = net money-losing).
 
 ### Q5.2 — Low-power grid trickle-charging (e.g., 500 W) when idle
-* **Status:** `Open`
-* **Question / Context:** When there is no significant household load and no solar production, is it a good idea to charge the battery from the grid at ~500 W so power is available for peak shaving or night zero-summing?
-* **Decision:** `TBD`
+* **Status:** `Decided`
+* **Decision:** **No idle 500 W trickle-charging.** Grid-charging is strictly restricted to **Heavy-Load Prep (`Q4.2`)** and **30-Day LFP BMS Calibration (`Q3.3`)**.
 
 ### Q5.3 — Future-proofing for dynamic quarter-hourly contracts
-* **Status:** `Open`
-* **Question / Context:** Since 15-min tariffs are deferred out of B2 (`Q1.5`), should B2 still keep its policy state machine modular enough to plug in a dynamic tariff module in B3+ without refactoring?
-* **Decision:** `TBD`
+* **Status:** `Decided`
+* **Decision:** **No dynamic tariff module for now.** Keep the B2 policy engine focused solely on `Peak Guard` → `Heavy-Load Prep` → `BMS Calibration` → `Self Consumption`.
 
 ---
 
-## 6. B1 — S6 Observe (Telemetry, Graphs, Operator Checklist & DoD)
+## 6. B1 — Observe (Done)
 
-**Status:** Kickoff **locked** (awaiting `implement` / `patch` + hardware Modbus probe).  
-**Size:** L · **Depends on:** Venus on LAN + Ethernet Modbus; HomeWizard Local API for Marstek zero-sum. Not blocked by W1.
+**Status:** **Done** **2026-12-01** (software ship closed).  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (DSM poller + watchdog).
 
-### Summary & Locked Scope
-* **Observe Only (`L9`, `L16`):** Read Marstek over Modbus TCP, store telemetry, and render graphs. Zero charge/discharge setpoints written by our code in B1. Marstek runs in native **Auto (P1 zero-sum)** mode—not Marstek AI—for the ~2-week soak.
-* **Granularity & Storage (`L10`, `L15`, `Q1.1`):** Store **1-second** samples (`power_w`, `soc_pct`, mode/status, timestamp) in `marstek_raw.db` (30-day rolling, 15–30 s batched commits, daily backup included); fall back to **5 s** only if probe proves 1 s unsustainable. Homepower charts derive 1-min pulse / 5-min history in `meter_history.db`.
-* **Firmware & Probe (`L13`, `Q1.3`):** Upgrade Venus to latest firmware on arrival, probe Modbus registers, and verify Auto↔Modbus handoff + watchdog timeout behavior before locking B2 control assumptions.
-* **`/marstek` in B1 (`L20`):** Light status page only (live SOC, live W with L6 sign, link OK/fail, link to Settings). No history charts; no policy controls.
+### Shipped summary
+* Observe-only Modbus: `marstek/poller.py` + `marstek/watchdog.sh`; `marstek_raw.db` (1 s + 2 s P1); minute snap → `readings` via logger; Settings probe → `marstek_active`.
+* `/marstek` status (SOC/W/link/faults/heartbeat); index battery when active (G1/G3/G5/G6/G9). No policy writes.
+* Schema / folder locks: `Q6.1` / `Q6.2` decided. Intent table scaffold present for **B2**.
 
-### Graph Inventory (`L19` — Homepower Pages Only, When Configured & Active)
+### Carry into B2 (not closed by B1)
+* **Q6.3** Unit ID / **Q6.4** register map live lock; **Q1.3** Self Consumption↔Modbus handoff/watchdog on hardware.
+* Operator soak / install checklist (electrical, Fluvius, insurer) and soak baselines (RTE, lag, nightly standby, kwartierpiek) — still operator work while Marstek runs Self Consumption.
 
-| ID | What | Where | Notes |
-| :--- | :--- | :--- | :--- |
-| **G1** | **Battery power** (bipolar W) | `index.php` 2 h pulse | Beside Exchange / extra series; same refresh as P1 |
-| **G2** | **Battery power** (bipolar W) | `analytics.php` explorer | All presets + **Today** day pan; mixed 1-min/5-min rule V |
-| **G3** | **SOC %** | `index.php` tile / pulse | When Marstek active |
-| **G4** | **SOC %** | `analytics.php` | Secondary axis or companion series |
-| **G5** | **Balance** bands with battery | `index.php` + `analytics.php` `view=balance` | House load = `solar + grid_net − battery_w` (`L6`) |
-| **G6** | Exchange / Classic / Phases | Existing views | Unchanged when no battery; battery is **extra**, not a fake phase |
-| **G7** | **Charge / discharge kWh** | `summary.php` | Period bars (week/month/year/all-years) |
-| **G8** | **Charge / discharge rankings** | `topn.php` | Highest charge/discharge days (and months if data allows) |
-| **G9** | Live SOC / W / link status | Settings probe (`L22`) + homepage error banner | Banner only when configured-but-inactive (`L21`) |
+### Graphs
+Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 
-### Operator Checklist — Hardware, Network & Soak *(Merged from `operator-b1-marstek.md`)*
+---
 
-**1. Electrical & Placement**
-- [ ] Dedicated circuit / breaker **16 A** (or 20 A) — unlocks **2,500 W** (no shared socket / 800 W limit). Recommended phase (`Q2.1`): same phase as 1-phase PV inverter (e.g., L1 on `be90`), or highest-load phase if 3-phase PV (any existing dedicated circuit works identically for Fluvius billing)
-- [ ] Installed **indoors**, ideally **> 15 °C** (LFP charging throttles in cold)
-- [ ] Two people for physical placement (~63–65 kg, no wheels)
+## 6b. B1b — Remaining graphs (Done)
 
-**2. Network (Required for B1)**
-- [ ] **Wired Ethernet (RJ45)** from Marstek to local LAN switch/router
-- [ ] Assign a **static IP** (DHCP reservation on router or static IP on device)
-- [ ] Verify **Synology** reaches `Marstek-IP:502` (Modbus TCP); no port-forwarding to the internet
+**Status:** **Done** **2026-12-01**.  
+**Product home:** [`docs/architecture.md`](../architecture.md) (analytics / summary / top-n battery behaviour).
 
-**3. Marstek App — Initial Setup & Firmware Gate**
-- [ ] Commission device per Marstek manual and **update firmware to latest version** (before locking Modbus register map)
-- [ ] Meter / CT: select **P1 Meter**, enter **HomeWizard P1 IP**, save (ensure P1 Local API is enabled)
-- [ ] Phase mode: **Three-phase / Total Sum** · Max power: **2,500 W**
-- [ ] Operating mode: **Auto** (self-consumption / P1 zero-sum) — **not** Marstek AI tariff mode
-- [ ] Keep Open API / UDP (port 30000) **disabled** to avoid P1/Modbus conflicts
-- [ ] **B2 Hardware Gate (`Q1.3`):** During initial Modbus probe, verify that releasing a Modbus override cleanly reverts the battery to native **Auto (P1 zero-sum)** and document whether the firmware has an internal Modbus watchdog timeout if Synology disconnects mid-override
+### Shipped summary
+* **G2/G4/G5:** analytics Battery W + SOC% secondary axis; Balance with battery; Q4 gaps; `Battery inactive` when inactive + history.
+* **G7/G8:** summary Battery charge/discharge/net; top-n highest charge + discharge days (months if data).
+* **Q8c:** index live unchanged (hide when inactive).
 
-**4. Administration (Belgium / Flanders)**
-- [ ] Register within **30 days** on **Mijn Fluvius** (decentralized storage **2.5 kW**, Synergrid C10/26)
-- [ ] Notify **fire insurer** (*brandverzekeraar*) by email
+### Verbatim (operator) — intake
+> **2026-12-01** — kickoff B1b … → lock answers → `implement` → `close B1 & B1b`
 
-**5. B1 Software Go-Live & 2-Week Soak**
-- [ ] Enter Marstek IP in **homepower Settings** (Save probe green) and verify `/marstek` status page
-- [ ] Leave Marstek in **Auto** during the ~2-week soak (no AI, no manual force-charge unless needed)
-- [ ] Verify 1 s logging, graphs (`G1–G9`), and note anomalies (empty evening battery, peaks, link drops)
+---
 
-### Open B1 Implementation Questions (`Q6.x`)
+## 6c. B1c — Richer `/marstek` live status (Done)
 
-* **Q6.1 — Marstek table names/schema** *(defer to implement):* Exact table names/columns in `marstek_raw.db` (1 s) and `meter_history.db` (1-min/5-min rollups + `marstek_intent`).
-* **Q6.2 — Repo folder name for `/marstek`** *(defer to implement):* Directory name inside `homepower_dashboard`.
-* **Q6.3 — Modbus Unit ID** *(defer to probe):* Default `1`; verify on hardware.
-* **Q6.4 — Modbus register map** *(defer to probe):* Lock exact registers after firmware upgrade + live probe.
+**Status:** **Done** **2026-12-01** (Last DoD close-out).  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller/watchdog).
 
-### B1 Soak Baselines to Extract (Input for B2)
-1. **Empirical Round-Trip Efficiency (`RTE %`):** Low-load standby (200–350 W) vs. high-load bursts (2,000–2,500 W).
-2. **Native Zero-Sum Reaction Lag:** Latency (seconds) between P1 `grid_net` changes and Marstek `power_w` response, plus HomeWizard P1 double-polling stability (keep Synology P1 poll ≥ 2 s).
-3. **Nightly Standby Consumption (`22:00–07:00`):** kWh distribution per site (`be90` vs. `sofie`).
-4. **Monthly *Kwartierpiek* Baseline:** Running 15-minute averages and heavy-appliance/sauna signatures.
+### Shipped (archive)
+* Rich `/marstek` (English): pack energy (32105 / 5.12; 12% floor), Charge/Discharge/Hold **±50 W**, flows (`house = solar + grid − battery`), today dual sources, link/health.
+* Collapsed **Live 1 s graph** from `marstek_raw`: Battery L6 + P1 grid + SOC (2/5/10 min; Live 5 s / auto-off 10 min).
+* Poller: rich `marstek_live_json` + soft-fail optional Modbus chunks.
 
-### B1 Definition of Done (DoD)
-- [ ] **1 s** Marstek samples stored in `marstek_raw.db` (30-day rolling, 15–30 s batched commits, included in daily backup); survive reboot; configurable Marstek IP/unit in Settings
-- [ ] Settings Save probes Marstek (`L22` / A15); `marstek_active` chip + modal + homepage banner behaviour match P1/WebBox
-- [ ] Probe path + firmware note + Auto↔Modbus handoff/watchdog check documented after first hardware smoke
-- [ ] Index + analytics Battery series (charge positive); SOC visible; Balance + summary/topn per `L19`
-- [ ] `/marstek` status page (`L20`): live SOC, live W, link OK/fail, Settings link; same admin unlock (`L18`); no history charts; no control
-- [ ] Not configured → power UI identical to today (`L21`)
-- [ ] Works with config on `be90` (DS723) and `sofie` (no hard-coded plant IPs in code)
-- [ ] No policy/control writes in B1; operator leaves Marstek in **Auto** (not AI) for soak
-- [ ] Product docs (`architecture.md` / deploy) updated on ship; Last DoD audit
+### DoD (close-out)
+* [x] Ship list rows on `/marstek` (null/omit when input missing)
+* [x] Product docs match shipped (`architecture.md` / `deploy.md` / `roadmap.md`)
+* [x] Out of scope held: house cartoon, €, control writes, app net-vs-PV split
+* [x] Last DoD docs audit **2026-12-01**
 
-### Out of Scope (B1)
-* Modbus force-charge / force-discharge / schedule UI (→ **B2**)
-* Euro / ROI scoring as a product feature (→ **B3+**)
-* Replacing Marstek↔P1 zero-sum link (Marstek keeps talking to HomeWizard Local API)
+**Locks (delivery):** English UI; Hold ±50 W shown; remaining kWh = SOC×capacity (no remaining-kWh register); today = Modbus daily + warehouse/reconstruction (not app net-vs-PV).
+
+> Verbatim intake **2026-12-01:** richer `/marstek` like the Marstek app (pack / laden-ontladen-hold / flows) — assess then triage/kickoff.
+
+---
+
+## 6d. B1c2 — Index hero Battery + chart colors (Done)
+
+**Status:** **Done** **2026-12-01** (Last DoD close-out). Fold into **B1c** family.  
+**Product home:** [`docs/architecture.md`](../architecture.md) (index hero + `hp_chart_palette()`).
+
+### Shipped (archive)
+* Index hero **Solar + Grid − Battery = Home** (signed W; gutter ops); Home/Solar **100% share bars**; no `% Solar powered` pill on Home.
+* Fixed role palette (Home/Self Blue, Grid Red, Surplus Green, Battery Orange, Solar Purple, SOC Black; Phases Sum/L1/L2/L3 = Blue/Red/Green/Orange) on index + analytics.
+
+### DoD (close-out)
+* [x] Hero Battery when Marstek active; shared palette on explorer
+* [x] Product docs match shipped
+* [x] Last DoD docs audit **2026-12-01**
+
+> Verbatim intake **2026-12-01:** battery on top dashboard status + distinguishable chart colors — fold into B1c.
+
+---
+
+## 6e. B1d — Warehouse SOC into analytics (Done)
+
+**Status:** **Done** **2026-12-03** (Last DoD; operator close).  
+**Size:** S–M  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek observe / UI map (index + analytics Battery/SOC).  
+**Out of scope (still):** Pointing analytics at `marstek_raw` 1 s; new 1 s→5 min aggregator; B2 control; changing L6; historical backfill from 1 s raw.
+
+### Verbatim (operator) — intake
+> **2026-12-01** — close B1C and triage/kickoff B1d with this "getting 1 s SOC into analytics"
+
+### Delivery locks (summary)
+* SoT = warehouse only: `marstek_minute_snap` → `logger.py` → `readings` → explorer / rollup (**not** `marstek_raw`).
+* Logger **UPDATE**s null `battery_*` when the minute row already exists (`INSERT OR IGNORE` hole).
+* Analytics explorer **and** index 2 h pulse: Battery W + SOC% dual-axis when samples exist.
+* No 1 s→historical `readings` backfill (default).
+
+### Shipped summary
+* `logger.py` snap upsert; `index.php` `appendLiveBatterySoc`; `chart_yaxis.js` dual-axis + stroke-only Battery/SOC areas; Apex `@3.54.1`.
+* NAS warehouse path smoked 2026-12-01 (SOC/W on nearly all recent `readings`); paint/sync closed with operator **close B1d** 2026-12-03.
+
+### DoD (Last)
+* [x] Product docs match shipped path (architecture Marstek / UI map).  
+* [x] Pipeline **Done**; Sequence no longer lists **B1d**.  
+* [x] Phase section trimmed to delivery record + product pointer.
 
 ---
 
@@ -262,5 +378,3 @@
 
 * **Euro & ROI Reporting:** Actual € saved per stream (solar self-consumption, *capaciteitstarief* peak shaving) in `summary.php` / `/marstek`.
 * **Dry-Run / Shadow Simulator:** Replay candidate B2 policies against historical 1 s `marstek_raw.db` traces before enabling live writes.
-* **Dynamic 15-Min Tariff Arbitrage:** Optional module if a site switches to a quarter-hourly dynamic contract.
-* **Multi-Battery Orchestration:** Coordinated Modbus dispatch across 2+ Venus units per site.

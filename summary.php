@@ -5,17 +5,20 @@
  * Prev/next arrows wrap within available data periods (not used on All years).
  * Gas adds an interval-volume day area chart; other metrics start at week or year.
  * metric=grid: import, export, and net (yellow). metric=peak: Fluvius Capacity peak kW (A12).
- * Gas / water use m3 volume. Default metric is solar yield.
- * Solar week/month charts include a PVGIS daily-share line (A22).
+ * metric=battery: charge, discharge, and net (B1b G7). Gas / water use m3 volume.
+ * Default metric is solar yield. Solar week/month charts include a PVGIS daily-share line (A22).
  */
 date_default_timezone_set('Europe/Brussels');
 require_once __DIR__ . '/site_settings.php';
 require_once __DIR__ . '/capacity_peak.php';
 require_once __DIR__ . '/gas_water.php';
+require_once __DIR__ . '/explorer_chart.php';
 
 $hp = hp_boot();
 hp_require_ready($hp);
 $dbFile = $hp['db'];
+$hpSettings = $hp['settings'];
+$hpStored = $hp['stored'];
 
 /**
  * Daily PVGIS share for a calendar date: expected_monthly(month) / days-in-that-month.
@@ -162,7 +165,7 @@ function summary_iso_week_dates(string $weekLabel): array
 function summary_metric(): string
 {
     $metric = isset($_GET['metric']) ? (string)$_GET['metric'] : 'solar';
-    if (in_array($metric, ['grid', 'peak', 'gas', 'water'], true)) {
+    if (in_array($metric, ['grid', 'peak', 'gas', 'water', 'battery'], true)) {
         return $metric;
     }
     return 'solar';
@@ -234,6 +237,10 @@ if (isset($_GET['ajax'])) {
             $periods['peak_month_count'] = count($peakMonths);
             $periods['gas_available'] = gw_gas_available($pdo);
             $periods['water_available'] = gw_water_available($pdo);
+            $battAvail = hp_battery_warehouse_available($pdo);
+            $periods['battery_available'] = $battAvail;
+            $periods['battery_inactive'] = $battAvail
+                && !hp_integration_active($hpSettings, 'marstek', $hpStored);
             echo json_encode($periods);
             exit;
         }
@@ -273,22 +280,25 @@ if (isset($_GET['ajax'])) {
                 ]);
                 exit;
             }
-            if (summary_metric() === 'grid') {
+            if (summary_metric() === 'grid' || summary_metric() === 'battery') {
                 // Seven slots, including days with no row. A missing register is a gap.
+                $isBatt = summary_metric() === 'battery';
                 $categories = [];
                 $import = [];
                 $export = [];
                 $importSum = null;
                 $exportSum = null;
                 $stmt = $pdo->prepare(
-                    'SELECT grid_import_kwh, grid_export_kwh FROM daily_history WHERE date = ?'
+                    $isBatt
+                        ? 'SELECT battery_charge_kwh AS imp, battery_discharge_kwh AS exp FROM daily_history WHERE date = ?'
+                        : 'SELECT grid_import_kwh AS imp, grid_export_kwh AS exp FROM daily_history WHERE date = ?'
                 );
                 foreach ($days as $d) {
                     $stmt->execute([$d]);
                     $row = $stmt->fetch(PDO::FETCH_ASSOC);
                     $categories[] = $d;
-                    $imp = $row ? summary_kwh($row['grid_import_kwh'], 3) : null;
-                    $exp = $row ? summary_kwh($row['grid_export_kwh'], 3) : null;
+                    $imp = $row ? summary_kwh($row['imp'], 3) : null;
+                    $exp = $row ? summary_kwh($row['exp'], 3) : null;
                     $import[] = $imp;
                     $export[] = $exp;
                     $importSum = summary_add($importSum, $imp);
@@ -297,6 +307,7 @@ if (isset($_GET['ajax'])) {
                 echo json_encode([
                     'period' => $week,
                     'label' => $week . ' (Mon-Sun)',
+                    'metric' => $isBatt ? 'battery' : 'grid',
                     'categories' => $categories,
                     'import' => $import,
                     'export' => $export,
@@ -362,21 +373,25 @@ if (isset($_GET['ajax'])) {
                 ]);
                 exit;
             }
-            if (summary_metric() === 'grid') {
+            if (summary_metric() === 'grid' || summary_metric() === 'battery') {
+                $isBatt = summary_metric() === 'battery';
                 $categories = [];
                 $import = [];
                 $export = [];
                 $importSum = null;
                 $exportSum = null;
                 $gridStmt = $pdo->prepare(
-                    "SELECT date, grid_import_kwh, grid_export_kwh FROM daily_history
-                     WHERE date LIKE ? ORDER BY date ASC"
+                    $isBatt
+                        ? "SELECT date, battery_charge_kwh AS imp, battery_discharge_kwh AS exp FROM daily_history
+                           WHERE date LIKE ? ORDER BY date ASC"
+                        : "SELECT date, grid_import_kwh AS imp, grid_export_kwh AS exp FROM daily_history
+                           WHERE date LIKE ? ORDER BY date ASC"
                 );
                 $gridStmt->execute([$month . '%']);
                 while ($row = $gridStmt->fetch(PDO::FETCH_ASSOC)) {
                     $categories[] = $row['date'];
-                    $imp = summary_kwh($row['grid_import_kwh'], 3);
-                    $exp = summary_kwh($row['grid_export_kwh'], 3);
+                    $imp = summary_kwh($row['imp'], 3);
+                    $exp = summary_kwh($row['exp'], 3);
                     $import[] = $imp;
                     $export[] = $exp;
                     $importSum = summary_add($importSum, $imp);
@@ -385,6 +400,7 @@ if (isset($_GET['ajax'])) {
                 echo json_encode([
                     'period' => $month,
                     'label' => $month,
+                    'metric' => $isBatt ? 'battery' : 'grid',
                     'categories' => $categories,
                     'import' => $import,
                     'export' => $export,
@@ -491,7 +507,8 @@ if (isset($_GET['ajax'])) {
                 ]);
                 exit;
             }
-            if (summary_metric() === 'grid') {
+            if (summary_metric() === 'grid' || summary_metric() === 'battery') {
+                $isBatt = summary_metric() === 'battery';
                 $categories = [];
                 $import = [];
                 $export = [];
@@ -500,12 +517,19 @@ if (isset($_GET['ajax'])) {
                 $rows = [];
                 try {
                     $rows = $pdo->query(
-                        "SELECT substr(year_month, 1, 4) AS y,
-                                SUM(total_import_kwh) AS imp,
-                                SUM(total_export_kwh) AS exp
-                         FROM monthly_history
-                         GROUP BY y
-                         ORDER BY y ASC"
+                        $isBatt
+                            ? "SELECT substr(year_month, 1, 4) AS y,
+                                      SUM(battery_charge_kwh) AS imp,
+                                      SUM(battery_discharge_kwh) AS exp
+                               FROM monthly_history
+                               GROUP BY y
+                               ORDER BY y ASC"
+                            : "SELECT substr(year_month, 1, 4) AS y,
+                                      SUM(total_import_kwh) AS imp,
+                                      SUM(total_export_kwh) AS exp
+                               FROM monthly_history
+                               GROUP BY y
+                               ORDER BY y ASC"
                     )->fetchAll(PDO::FETCH_ASSOC);
                 } catch (Exception $e) {
                     $rows = [];
@@ -513,12 +537,19 @@ if (isset($_GET['ajax'])) {
                 if (count($rows) === 0) {
                     try {
                         $rows = $pdo->query(
-                            "SELECT substr(date, 1, 4) AS y,
-                                    SUM(grid_import_kwh) AS imp,
-                                    SUM(grid_export_kwh) AS exp
-                             FROM daily_history
-                             GROUP BY y
-                             ORDER BY y ASC"
+                            $isBatt
+                                ? "SELECT substr(date, 1, 4) AS y,
+                                          SUM(battery_charge_kwh) AS imp,
+                                          SUM(battery_discharge_kwh) AS exp
+                                   FROM daily_history
+                                   GROUP BY y
+                                   ORDER BY y ASC"
+                                : "SELECT substr(date, 1, 4) AS y,
+                                          SUM(grid_import_kwh) AS imp,
+                                          SUM(grid_export_kwh) AS exp
+                                   FROM daily_history
+                                   GROUP BY y
+                                   ORDER BY y ASC"
                         )->fetchAll(PDO::FETCH_ASSOC);
                     } catch (Exception $e) {
                         $rows = [];
@@ -542,6 +573,7 @@ if (isset($_GET['ajax'])) {
                 echo json_encode([
                     'period' => 'all',
                     'label' => 'All years',
+                    'metric' => $isBatt ? 'battery' : 'grid',
                     'categories' => $categories,
                     'import' => $import,
                     'export' => $export,
@@ -649,7 +681,8 @@ if (isset($_GET['ajax'])) {
                 ]);
                 exit;
             }
-            if (summary_metric() === 'grid') {
+            if (summary_metric() === 'grid' || summary_metric() === 'battery') {
+                $isBatt = summary_metric() === 'battery';
                 $categories = [];
                 $import = [];
                 $export = [];
@@ -658,10 +691,15 @@ if (isset($_GET['ajax'])) {
                 $fromMonthly = false;
                 try {
                     $stmt = $pdo->prepare(
-                        "SELECT year_month, total_import_kwh, total_export_kwh
-                         FROM monthly_history
-                         WHERE year_month LIKE ?
-                         ORDER BY year_month ASC"
+                        $isBatt
+                            ? "SELECT year_month, battery_charge_kwh AS imp, battery_discharge_kwh AS exp
+                               FROM monthly_history
+                               WHERE year_month LIKE ?
+                               ORDER BY year_month ASC"
+                            : "SELECT year_month, total_import_kwh AS imp, total_export_kwh AS exp
+                               FROM monthly_history
+                               WHERE year_month LIKE ?
+                               ORDER BY year_month ASC"
                     );
                     $stmt->execute([$year . '%']);
                     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -669,8 +707,8 @@ if (isset($_GET['ajax'])) {
                         $fromMonthly = true;
                         foreach ($rows as $row) {
                             $categories[] = $row['year_month'];
-                            $imp = summary_kwh($row['total_import_kwh'], 3);
-                            $exp = summary_kwh($row['total_export_kwh'], 3);
+                            $imp = summary_kwh($row['imp'], 3);
+                            $exp = summary_kwh($row['exp'], 3);
                             $import[] = $imp;
                             $export[] = $exp;
                             $importSum = summary_add($importSum, $imp);
@@ -681,13 +719,21 @@ if (isset($_GET['ajax'])) {
                 }
                 if (!$fromMonthly) {
                     $stmt = $pdo->prepare(
-                        "SELECT substr(date, 1, 7) AS ym,
-                                SUM(grid_import_kwh) AS imp,
-                                SUM(grid_export_kwh) AS exp
-                         FROM daily_history
-                         WHERE date LIKE ?
-                         GROUP BY ym
-                         ORDER BY ym ASC"
+                        $isBatt
+                            ? "SELECT substr(date, 1, 7) AS ym,
+                                      SUM(battery_charge_kwh) AS imp,
+                                      SUM(battery_discharge_kwh) AS exp
+                               FROM daily_history
+                               WHERE date LIKE ?
+                               GROUP BY ym
+                               ORDER BY ym ASC"
+                            : "SELECT substr(date, 1, 7) AS ym,
+                                      SUM(grid_import_kwh) AS imp,
+                                      SUM(grid_export_kwh) AS exp
+                               FROM daily_history
+                               WHERE date LIKE ?
+                               GROUP BY ym
+                               ORDER BY ym ASC"
                     );
                     $stmt->execute([$year . '%']);
                     while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
@@ -703,6 +749,7 @@ if (isset($_GET['ajax'])) {
                 echo json_encode([
                     'period' => $year,
                     'label' => $year,
+                    'metric' => $isBatt ? 'battery' : 'grid',
                     'categories' => $categories,
                     'import' => $import,
                     'export' => $export,
@@ -872,6 +919,7 @@ if (isset($_GET['ajax'])) {
         <div class="metric-switch" role="group" aria-label="Summary metric">
             <button type="button" id="metric-solar" class="metric-on" aria-pressed="true" onclick="setMetric('solar')">Solar yield</button>
             <button type="button" id="metric-grid" aria-pressed="false" onclick="setMetric('grid')">Grid import / export</button>
+            <button type="button" id="metric-battery" class="is-hidden" aria-pressed="false" onclick="setMetric('battery')">Battery</button>
             <button type="button" id="metric-peak" aria-pressed="false" onclick="setMetric('peak')">Capacity peak</button>
             <button type="button" id="metric-gas" class="is-hidden" aria-pressed="false" onclick="setMetric('gas')">Gas</button>
             <button type="button" id="metric-water" class="is-hidden" aria-pressed="false" onclick="setMetric('water')">Water</button>
@@ -881,6 +929,7 @@ if (isset($_GET['ajax'])) {
             <button type="button" id="bars-registers" aria-pressed="false" onclick="setBars('registers')">Import / export</button>
             <button type="button" id="bars-net" aria-pressed="false" onclick="setBars('net')">Net</button>
         </div>
+        <span id="summaryBatteryInactive" class="is-hidden inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Battery inactive</span>
     </div>
 
     <div id="summary-warning" class="hidden text-xs text-amber-600 bg-amber-50 border border-amber-200 p-3 rounded-xl">
@@ -1295,6 +1344,7 @@ if (isset($_GET['ajax'])) {
 
     function metricQuery() {
         if (metric === 'grid') return '&metric=grid';
+        if (metric === 'battery') return '&metric=battery';
         if (metric === 'peak') {
             const agg = peakAgg === 'avg' ? '&peak_agg=avg' : '';
             return '&metric=peak' + agg;
@@ -1306,18 +1356,29 @@ if (isset($_GET['ajax'])) {
     function paintMetricSwitch() {
         const solarBtn = document.getElementById('metric-solar');
         const gridBtn = document.getElementById('metric-grid');
+        const battBtn = document.getElementById('metric-battery');
         const peakBtn = document.getElementById('metric-peak');
         const gasBtn = document.getElementById('metric-gas');
         const waterBtn = document.getElementById('metric-water');
         gasBtn.classList.toggle('is-hidden', !periods.gas_available);
         waterBtn.classList.toggle('is-hidden', !periods.water_available);
+        battBtn.classList.toggle('is-hidden', !periods.battery_available);
+        const inactiveChip = document.getElementById('summaryBatteryInactive');
+        if (inactiveChip) {
+            inactiveChip.classList.toggle(
+                'is-hidden',
+                !(periods.battery_available && periods.battery_inactive)
+            );
+        }
         solarBtn.classList.toggle('metric-on', metric === 'solar');
         gridBtn.classList.toggle('metric-on', metric === 'grid');
+        battBtn.classList.toggle('metric-on', metric === 'battery');
         peakBtn.classList.toggle('metric-on', metric === 'peak');
         gasBtn.classList.toggle('metric-on', metric === 'gas');
         waterBtn.classList.toggle('metric-on', metric === 'water');
         solarBtn.setAttribute('aria-pressed', metric === 'solar' ? 'true' : 'false');
         gridBtn.setAttribute('aria-pressed', metric === 'grid' ? 'true' : 'false');
+        battBtn.setAttribute('aria-pressed', metric === 'battery' ? 'true' : 'false');
         peakBtn.setAttribute('aria-pressed', metric === 'peak' ? 'true' : 'false');
         gasBtn.setAttribute('aria-pressed', metric === 'gas' ? 'true' : 'false');
         waterBtn.setAttribute('aria-pressed', metric === 'water' ? 'true' : 'false');
@@ -1336,6 +1397,10 @@ if (isset($_GET['ajax'])) {
             blurb.textContent = 'Import, export, and net (yellow) bars for week, month, year, and all years';
             allBlurb.textContent = 'Import, export, and net (yellow) per calendar year';
             topn.href = 'topn.php?metric=grid' + (bars === 'all' ? '' : '&bars=' + encodeURIComponent(bars));
+        } else if (metric === 'battery') {
+            blurb.textContent = 'Charge, discharge, and net (yellow) bars for week, month, year, and all years';
+            allBlurb.textContent = 'Charge, discharge, and net (yellow) per calendar year';
+            topn.href = 'topn.php?metric=battery' + (bars === 'all' ? '' : '&bars=' + encodeURIComponent(bars));
         } else if (metric === 'peak') {
             blurb.textContent = 'Fluvius monthly Capacity peak (kW). Open month uses live P1. Year and all years only.';
             allBlurb.textContent = peakAgg === 'avg'
@@ -1353,7 +1418,11 @@ if (isset($_GET['ajax'])) {
 
     function paintBars() {
         const wrap = document.getElementById('bars-wrap');
-        wrap.classList.toggle('is-hidden', metric !== 'grid');
+        wrap.classList.toggle('is-hidden', metric !== 'grid' && metric !== 'battery');
+        const regBtn = document.getElementById('bars-registers');
+        if (regBtn) {
+            regBtn.textContent = metric === 'battery' ? 'Charge / discharge' : 'Import / export';
+        }
         ['all', 'registers', 'net'].forEach((id) => {
             const btn = document.getElementById('bars-' + id);
             const on = bars === id;
@@ -1455,10 +1524,13 @@ if (isset($_GET['ajax'])) {
      * @returns {{series: Array<{name: string, data: Array<number|null>}>, colors: string[]}}
      */
     function gridSeries(importData, exportData) {
+        const aName = metric === 'battery' ? 'Charge (kWh)' : 'Import (kWh)';
+        const bName = metric === 'battery' ? 'Discharge (kWh)' : 'Export (kWh)';
+        const nName = metric === 'battery' ? 'Net (kWh)' : 'Net (kWh)';
         const all = [
-            { name: 'Import (kWh)', data: importData, color: '#2563eb' },
-            { name: 'Export (kWh)', data: exportData, color: '#10b981' },
-            { name: 'Net (kWh)', data: netPoints(importData, exportData), color: '#eab308' }
+            { name: aName, data: importData, color: metric === 'battery' ? '#0ea5e9' : '#2563eb' },
+            { name: bName, data: exportData, color: metric === 'battery' ? '#f59e0b' : '#10b981' },
+            { name: nName, data: netPoints(importData, exportData), color: '#eab308' }
         ];
         const picked = bars === 'registers' ? all.slice(0, 2) : (bars === 'net' ? all.slice(2) : all);
         return {
@@ -1549,6 +1621,8 @@ if (isset($_GET['ajax'])) {
                 renderStats('all-stats', [{ label: metric === 'gas' ? 'Gas' : 'Water', value: 'No volume data' }]);
             } else if (metric === 'grid') {
                 renderStats('all-stats', [{ label: 'Grid', value: 'No import / export' }]);
+            } else if (metric === 'battery') {
+                renderStats('all-stats', [{ label: 'Battery', value: 'No charge / discharge' }]);
             } else if (metric === 'peak') {
                 renderStats('all-stats', [{ label: 'Capacity peak', value: 'No Fluvius months' }]);
             }
@@ -1575,11 +1649,14 @@ if (isset($_GET['ajax'])) {
             setPeakBars('all', '#chart-all', data.categories, data.peaks || [], data.y_max_kw);
             return;
         }
-        if (metric === 'grid') {
+        if (metric === 'grid' || metric === 'battery') {
+            const aLab = metric === 'battery' ? 'Charge' : 'Import';
+            const bLab = metric === 'battery' ? 'Discharge' : 'Export';
+            const nLab = metric === 'battery' ? 'Net' : 'Net import';
             renderStats('all-stats', [
-                { label: 'Import', value: fmtKwh(data.import_kwh) },
-                { label: 'Export', value: fmtKwh(data.export_kwh) },
-                { label: 'Net import', value: fmtKwh(data.net_kwh) },
+                { label: aLab, value: fmtKwh(data.import_kwh) },
+                { label: bLab, value: fmtKwh(data.export_kwh) },
+                { label: nLab, value: fmtKwh(data.net_kwh) },
                 { label: 'Years', value: String(data.years) }
             ]);
             setGridBars('all', '#chart-all', data.categories, data.import, data.export);
@@ -1651,12 +1728,15 @@ if (isset($_GET['ajax'])) {
             return;
         }
 
-        if (metric === 'grid') {
+        if (metric === 'grid' || metric === 'battery') {
             const countLabel = mode === 'year' ? 'Months' : 'Days';
+            const aLab = metric === 'battery' ? 'Charge' : 'Import';
+            const bLab = metric === 'battery' ? 'Discharge' : 'Export';
+            const nLab = metric === 'battery' ? 'Net' : 'Net import';
             renderStats(mode + '-stats', [
-                { label: 'Import', value: fmtKwh(data.import_kwh) },
-                { label: 'Export', value: fmtKwh(data.export_kwh) },
-                { label: 'Net import', value: fmtKwh(data.net_kwh) },
+                { label: aLab, value: fmtKwh(data.import_kwh) },
+                { label: bLab, value: fmtKwh(data.export_kwh) },
+                { label: nLab, value: fmtKwh(data.net_kwh) },
                 { label: countLabel, value: String((data.categories || []).length) }
             ]);
             setGridBars(mode, '#chart-' + mode, data.categories || [], data.import || [], data.export || []);
@@ -1721,7 +1801,7 @@ if (isset($_GET['ajax'])) {
     }
 
     function setMetric(next) {
-        const chosen = ['grid', 'peak', 'gas', 'water'].includes(next) ? next : 'solar';
+        const chosen = ['grid', 'peak', 'gas', 'water', 'battery'].includes(next) ? next : 'solar';
         if (chosen === metric) return;
         metric = chosen;
         if (metric === 'peak') {
@@ -1768,14 +1848,16 @@ if (isset($_GET['ajax'])) {
     document.addEventListener('DOMContentLoaded', async () => {
         const params0 = new URLSearchParams(window.location.search);
         const m0 = params0.get('metric');
-        metric = ['grid', 'peak', 'gas', 'water'].includes(m0) ? m0 : 'solar';
+        metric = ['grid', 'peak', 'gas', 'water', 'battery'].includes(m0) ? m0 : 'solar';
         const bars0 = params0.get('bars');
         bars = bars0 === 'registers' || bars0 === 'net' ? bars0 : 'all';
         peakAgg = params0.get('peak_agg') === 'avg' ? 'avg' : 'max';
         paintMetricSwitch();
         const res = await fetch('summary.php?ajax=meta');
         periods = await res.json();
-        if ((metric === 'gas' && !periods.gas_available) || (metric === 'water' && !periods.water_available)) {
+        if ((metric === 'gas' && !periods.gas_available)
+            || (metric === 'water' && !periods.water_available)
+            || (metric === 'battery' && !periods.battery_available)) {
             metric = 'solar';
             writeViewUrl();
         }

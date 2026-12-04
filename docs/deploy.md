@@ -2,7 +2,7 @@
 # Deploy notes
 
 **Status:** as-is for Synology-first host.  
-**Last updated:** 2026-11-12 (Ops5 closed DS723; Ops9 Sofie backup setup)
+**Last updated:** 2026-12-04 (H3: poller file heartbeat + Ops5 weekly raw)
 
 ## Runtime `.env`
 
@@ -22,7 +22,7 @@ Use [`.env.example`](../.env.example) as the key list.
 
 | File | Role | Git |
 |---|---|---|
-| `p1-sync.ps1` / `p1-sync.bat` | Robocopy MIR PC → NAS | yes (when present) |
+| `p1-sync.ps1` / `p1-sync.bat` | Robocopy `/E` PC → NAS (copy/update, **no purge** of dest-only files) | yes (when present) |
 | `p1-sync.config.json` | Source path + named SMB targets (UNC / probe IP) | **no** |
 | `README.md` | Local / operator notes | optional |
 
@@ -30,10 +30,10 @@ Per-target rules (local `p1-sync.config.json`):
 
 | Target type | Behaviour |
 |---|---|
-| Synology | Mirror **app** files; typically **`helpers/` not copied** (`exclude_dirs`) — Ops5 script lives under tracked `backup/` so MIR reaches `/volume1/web/backup/` |
-| OneDrive (optional) | Mirror **`helpers/` only** (`source_subdir`) — backup of sync tool, not the app |
+| Synology | Sync **app** files (`/E`, no dest purge); typically **`helpers/` not copied** (`exclude_dirs`) — Ops5 script lives under tracked `backup/` so it reaches `/volume1/web/backup/` |
+| OneDrive (optional) | Sync **`helpers/` only** (`source_subdir`) — backup of sync tool, not the app |
 
-Shared excludes: `.env*`, SQLite DBs, import working dirs, `.gitignore`, `LICENSE`, `*.md`, `docs/`.
+Shared excludes: `.env*`, `*.db*` (all SQLite + sidecars), import working dirs, `.gitignore`, `LICENSE`, `*.md`, `docs/`.
 
 Example config shape (placeholders only — put real values only in the local JSON):
 
@@ -61,11 +61,13 @@ Example config shape (placeholders only — put real values only in the local JS
 - Web Station: PHP with `curl`, `pdo_sqlite`, and `sqlite3`. `exec()` must be allowed. The dashboard poll button already uses it. The PHP `zip` extension is not used for the Settings backup.
 - Settings backup and restore run `db_backup.py` via `hp_python_bin()` (same picker as the poll button, powertests, and import dashboard): Package Center 3.14 first, then versioned `/usr/local/bin/python3.14` .. `python3.9`, then bare `python3`. DS723 resolves to 3.14; Sofie to 3.9 when that binary exists. That script uses the Python standard library plus OpenSSL `libcrypto`, which DSM already has. No extra pip package. The key is read from `.env` inside Python. It is not a command argument.
 - Download and restore call `set_time_limit(0)`. On Linux the wait for Python is outside PHP `max_execution_time`. The web server or PHP-FPM can still close the request. In Web Station, Core `default_socket_timeout` and `hard_timeout` are not that limit. `hard_timeout` is only the extra seconds after `max_execution_time`. The values that can still cut the request are Core `max_execution_time` (if `set_time_limit` is disabled), FPM `request_terminate_timeout`, and the web server read timeout.
-- Task Scheduler: every 1 minute `logger.py -poll`; daily at 00:05 `rollup.py -daily`; daily at **04:00** Ops5 DB zip (separate job — not folded into rollup); weekly Sunday `PRAGMA optimize`. Run Python jobs through `run_python.sh` (same candidate order as `hp_python_bin()`), so DS723 and Sofie share one task command without hardcoding 3.14 vs 3.9:
+- Task Scheduler (live ingest = **two** every-1-minute tasks only; **no** boot task for `marstek/poller.py` — **H2**): every 1 minute `logger.py -poll`; every 1 minute `marstek/watchdog.sh ensure` (cold-starts and keeps the observe daemon); daily at 00:05 `rollup.py -daily`; daily at **04:00** Ops5 DB zip (separate job — not folded into rollup); weekly Sunday `PRAGMA optimize`. Run Python jobs through `run_python.sh` (same candidate order as `hp_python_bin()`), so DS723 and Sofie share one task command without hardcoding 3.14 vs 3.9:
   - `/volume1/web/run_python.sh /volume1/web/logger.py -poll`
+  - `/volume1/web/marstek/watchdog.sh ensure` (every **1 minute**; bare `watchdog.sh` prints help and exits; empty `marstek_ip` = no-op; if no healthy poller — missing lock, orphan `/proc` `poller.py` PIDs, or **`poller.heartbeat` age > 30 s** (**H3**) — sweeps and backgrounds one clean `marstek/poller.py`, then exits). After reboot, first ensure tick starts the daemon (up to ~1 min). Operator CLI: `status` (`orphan_pids` / `all_pids` / `heartbeat_file`) / `start` / `stop` (kills lock + all `/proc` poller PIDs, clears lock + `poller.heartbeat`; use `sudo` if poller runs as `root`) / `restart`; `-v` / `--verbose` on any command for per-step ms timings (e.g. `watchdog.sh ensure -v`). **`ensure` exit codes:** `0` healthy or empty-IP no-op; `3` recovered (started/restarted poller OK, including post-reboot cold start — use DSM “Send run details only when the script terminates abnormally” for mail); `1` hard failure; `2` bad args. Poller soft-fails SQLite locked/busy during Ops5 `.backup` (does not exit).
   - `/volume1/web/run_python.sh /volume1/web/rollup.py -daily`
   - `/volume1/web/backup/power_db_backup.sh` (Ops5; user-defined script; needs `sqlite3` + `zip` on PATH)
-  After sync, `chmod +x /volume1/web/run_python.sh /volume1/web/backup/power_db_backup.sh`. Bare `python3` on Sofie is often 3.8 and cannot import `zoneinfo`. `rollup.py -buildall` is a rare full rebuild, not a weekly job. `fluvius_import.py` is manual: drop CSVs in `import_queue/fluvius/` and run it when a file arrives. `sunnyportal_pull.py -pullall` / `-lastdays` is on-demand (Settings credentials → `sunnyportal_pv_5min`); nightly `-daily` empty-fills solar and stitches Fluvius quarters.
+  After sync, `chmod +x /volume1/web/run_python.sh /volume1/web/backup/power_db_backup.sh /volume1/web/marstek/watchdog.sh`. Create the logger + Marstek **watchdog** minute tasks on **each** host (be90 and sofie) — same commands; site IP lives in that host’s Settings. Run both Tasks as the **same non-root user** that should own the poller (e.g. `wannes`); avoid `root` so CLI `stop`/`restart` without sudo stays possible. Remove any leftover **boot** `poller.py` Task if present. Bare `python3` on Sofie is often 3.8 and cannot import `zoneinfo`. `rollup.py -buildall` is a rare full rebuild, not a weekly job. `fluvius_import.py` is manual: drop CSVs in `import_queue/fluvius/` and run it when a file arrives. `sunnyportal_pull.py -pullall` / `-lastdays` is on-demand (Settings credentials → `sunnyportal_pv_5min`); nightly `-daily` empty-fills solar and stitches Fluvius quarters.
+  Smoke keep-alive: with Marstek IP set, kill the poller PID → within ~1 minute watchdog brings it back; `/marstek` shows last restart reason. Smoke cold start: after reboot (or `watchdog.sh stop`), wait one ensure tick → poller running.
 - DB file lives beside the app on Synology (`meter_history.db`).
 
 ### Ops5 — scheduled DB zip (plain; C2 via existing Hyper Backup)
@@ -76,7 +78,7 @@ Example config shape (placeholders only — put real values only in the local JS
 |---|---|
 | Drop dir | `/volume1/data/wlw_db_backup` (same folder Hyper Backup already mirrors to C2; shared with WLW `wlw-db-*`) |
 | Names | `power-db-D-YYYYMMDD-HHMMSS.zip` · `power-db-W-…` · `power-db-M-…` (Europe/Brussels) |
-| Contents | SQLite online `.backup` of `meter_history.db` only (plain zip; no encrypt; no `.env`) |
+| Contents | SQLite online `.backup`: **D**/**M** = `meter_history.db` only; **W** (Sunday) also `marstek_raw.db` when present (**H3**; `HP_BACKUP_MARSTEK_RAW=0` excludes raw). Plain zip; no encrypt; no `.env` |
 | Cadence | Always **D**; also **W** on Sunday; also **M** on day 1 — one 04:00 fire |
 | Prune | In-script after write: `power-db-D-*` >14d / `W` >90d / `M` >365d; never deletes `wlw-db-*` |
 | Schedule | **Separate** DSM task daily **04:00** (leave `-daily` at 00:05) |

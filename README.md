@@ -36,9 +36,9 @@ Never put real LAN IPs or site nicknames in committed files.
 | File | Role |
 |---|---|
 | `logger.py` | 1-minute poll / hot DB writer |
-| `index.php` | Live dashboard. 2-hour pulse; Exchange / Balance / Classic / Phases; optional gas/water rate charts |
-| `settings.php` | Admin password; Unlock + countdown; Save probes + `*_active` (AJAX; fail keeps unlock); Clear secrets; DB backup/restore; 1-min CSV (no password) |
-| `analytics.php` | Explorer (Today default + rolling presets, day pan, mixed 1/5-min ≤24h / 5-min only >24h, Exchange default), deferred two-day compare |
+| `index.php` | Live dashboard. 2-hour pulse; Exchange / Balance / Classic / Phases; W-axis fit via `chart_yaxis.js`; optional gas/water rate charts |
+| `settings.php` | Admin password; Unlock + countdown; selective parallel Save probes + `*_active` (AJAX; fail keeps unlock); Clear secrets; DB backup/restore; 1-min CSV (no password) |
+| `analytics.php` | Explorer (Today default + rolling presets, day pan, mixed 1/5-min ≤24h / 5-min only >24h, Exchange default), deferred two-day compare; W-axis rescale on view switch (A30) |
 | `summary.php` | Week / month / year / All years (last). Solar / grid / Capacity peak / gas / water; solar week/month PVGIS daily-share line |
 | `weather.php` | Weather explorer; Week / Month / Year / All years averages; Records (wind speed, module hi/lo, radiation) |
 | `topn.php` | Best/worst solar, grid net, Capacity peak months, gas highest, water high/low; Virtual 'best-day' on solar; weather records on weather.php |
@@ -46,9 +46,10 @@ Never put real LAN IPs or site nicknames in committed files.
 | `fluvius_import.py` | Fluvius CSV in `import_queue/fluvius/` → `fluvius_interval` (Settings EANs only) |
 | `sunnyportal_pull.py` | ennexOS PV → `sunnyportal_pv_5min` (`-pullall` / `-lastdays` / `-probe`) |
 | `rollup.py` | Warehouse: `-consolidate`, nightly `-daily`, rare `-buildall` (Sunny Portal solar empty-fill + Fluvius electricity) |
-| `backup/power_db_backup.sh` | Ops5: daily 04:00 plain zip of `meter_history.db` → `/volume1/data/wlw_db_backup` (`power-db-D\|W\|M-…`; prune in-script) |
-| `integration_probes.py` | Structured P1/SMA/WebBox/Portal probes (Settings Save + powertests) |
+| `backup/power_db_backup.sh` | Ops5: daily 04:00 plain zip → `/volume1/data/wlw_db_backup` (`power-db-D\|W\|M-…`; **D**/**M** warehouse; **W** + `marstek_raw`; prune in-script) |
+| `integration_probes.py` | Concurrent P1/SMA/WebBox/Portal/WanOS/Marstek probes (Settings Save + powertests) |
 | `powertests.py` / `powertests.php` | Live hardware probes (ignores active flags) |
+| `find_p1.py` | CLI IPv4 subnet scanner to locate HomeWizard P1 meters (`/api` + `/api/v1/data`) |
 
 ## Docs
 

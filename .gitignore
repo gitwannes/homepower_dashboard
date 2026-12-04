@@ -72,6 +72,12 @@ import_queue/
 *.xml
 *.log.old
 
+# Marstek runtime (NAS pull via p1-sync; *.log already ignored)
+poller.lock
+marstek/poller.lock
+poller.heartbeat
+marstek/poller.heartbeat
+
 # Sync / deploy editor junk
 *.bat~
 *.ps1~

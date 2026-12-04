@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # --- file: backup/power_db_backup.sh ---
-# Ops5: daily/weekly/monthly plain zip of meter_history.db into the Synology
-# drop dir that Hyper Backup already mirrors to C2 (same folder as WLW Ops8).
+# Ops5: daily/weekly/monthly plain zip into the Synology drop dir that Hyper
+# Backup already mirrors to C2 (same folder as WLW Ops8).
 # Local write + in-script prune of power-db-* only (do not touch wlw-db-*).
+# H3: D/M = meter_history.db only; W (Sunday) also marstek_raw.db when present.
 #
 # DSM Task Scheduler (separate from rollup -daily at 00:05):
 #   /volume1/web/backup/power_db_backup.sh
@@ -46,6 +47,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WEB_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 DB_FILE="${HP_DB_FILE:-${WEB_ROOT}/meter_history.db}"
+# H3: marstek_raw.db only on weekly W (Sunday). HP_BACKUP_MARSTEK_RAW=0 excludes raw always.
+RAW_DB_FILE="${HP_MARSTEK_RAW_DB:-${WEB_ROOT}/marstek_raw.db}"
+BACKUP_RAW="${HP_BACKUP_MARSTEK_RAW:-1}"
 DROP_DIR="${HP_DB_BACKUP_DIR:-/volume1/data/wlw_db_backup}"
 
 [[ -f "${DB_FILE}" ]] || die "missing DB: ${DB_FILE}"
@@ -78,22 +82,57 @@ sqlite3 "${DB_FILE}" <<EOF
 EOF
 
 [[ -f "${SNAP_FILE}" ]] || die "sqlite .backup produced no file"
-SNAP_SIZE="$(wc -c < "${SNAP_FILE}" | tr -d ' ')"
-log "snapshot ok ($(human_bytes "${SNAP_SIZE}"))"
+WAREHOUSE_SNAP_SIZE="$(wc -c < "${SNAP_FILE}" | tr -d ' ')"
+log "snapshot ok ($(human_bytes "${WAREHOUSE_SNAP_SIZE}"))"
+
+RAW_SNAP="${SNAP_DIR}/marstek_raw.db"
+RAW_SNAP_SIZE=0
+INCLUDE_RAW=0
+# H3 Q2=D: raw only when building the Sunday W lane (and not HP_BACKUP_MARSTEK_RAW=0).
+if [[ "${DOW}" == "7" && "${BACKUP_RAW}" != "0" ]]; then
+    if [[ -f "${RAW_DB_FILE}" ]]; then
+        RAW_SIZE="$(wc -c < "${RAW_DB_FILE}" | tr -d ' ')"
+        log "snapshot ${RAW_DB_FILE} ($(human_bytes "${RAW_SIZE}")) -> ${RAW_SNAP} (weekly W)"
+        sqlite3 "${RAW_DB_FILE}" <<EOF
+.timeout 60000
+.backup '${RAW_SNAP}'
+EOF
+        [[ -f "${RAW_SNAP}" ]] || die "sqlite .backup produced no marstek_raw.db"
+        RAW_SNAP_SIZE="$(wc -c < "${RAW_SNAP}" | tr -d ' ')"
+        log "marstek_raw snapshot ok ($(human_bytes "${RAW_SNAP_SIZE}"))"
+        INCLUDE_RAW=1
+    else
+        log "marstek_raw.db absent; weekly W will be warehouse-only"
+    fi
+elif [[ "${BACKUP_RAW}" == "0" ]]; then
+    log "marstek_raw excluded (HP_BACKUP_MARSTEK_RAW=0)"
+else
+    log "marstek_raw skipped today (weekly W only; DOW=${DOW})"
+fi
 
 make_and_write() {
     local lane="$1"   # D | W | M
+    local with_raw="${2:-0}"
     local zipname="power-db-${lane}-${STAMP}.zip"
     local zippath="${STAGE}/${zipname}"
-    local zip_size pct
-    log "zip ${zipname}"
-    (
-        cd "${SNAP_DIR}"
-        zip -q -r "${zippath}" .
-    )
+    local zip_size pct base_size
+    log "zip ${zipname} (raw=${with_raw})"
+    if [[ "${with_raw}" == "1" && -f "${RAW_SNAP}" ]]; then
+        base_size=$((WAREHOUSE_SNAP_SIZE + RAW_SNAP_SIZE))
+        (
+            cd "${SNAP_DIR}"
+            zip -q -r "${zippath}" meter_history.db marstek_raw.db
+        )
+    else
+        base_size="${WAREHOUSE_SNAP_SIZE}"
+        (
+            cd "${SNAP_DIR}"
+            zip -q -r "${zippath}" meter_history.db
+        )
+    fi
     zip_size="$(wc -c < "${zippath}" | tr -d ' ')"
-    # Reduction vs snapshot size (e.g. 72.3% smaller). Guard SNAP_SIZE=0.
-    pct="$(awk -v z="${zip_size}" -v s="${SNAP_SIZE}" 'BEGIN {
+    # Reduction vs snapshot size (e.g. 72.3% smaller). Guard base_size=0.
+    pct="$(awk -v z="${zip_size}" -v s="${base_size}" 'BEGIN {
         if (s <= 0) { print "n/a"; exit }
         printf "%.1f", (1 - z / s) * 100
     }')"
@@ -102,13 +141,13 @@ make_and_write() {
     cp -f "${zippath}" "${DROP_DIR}/${zipname}"
 }
 
-# Always daily; weekly on Sunday; monthly on day-of-month 1 (match WLW Ops8)
-make_and_write D
+# Always daily warehouse; weekly W may include raw; monthly warehouse-only (H3).
+make_and_write D 0
 if [[ "${DOW}" == "7" ]]; then
-    make_and_write W
+    make_and_write W "${INCLUDE_RAW}"
 fi
 if [[ "${DOM}" == "01" ]]; then
-    make_and_write M
+    make_and_write M 0
 fi
 
 # Prune older power-db-* only (mtime retention; match WLW Ops8). Leave wlw-db-* alone.

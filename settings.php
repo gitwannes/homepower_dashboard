@@ -16,10 +16,40 @@ require_once __DIR__ . '/wanos_bridge.php';
 /** How long Settings stays unlocked after a correct admin password (seconds). */
 const HP_SETTINGS_UNLOCK_SECONDS = 300;
 
-$boot = hp_boot();
-$pdo = $boot['pdo'];
-hp_vm_ensure_schema($pdo);
-hp_wanos_ensure_schema($pdo);
+// H1 (L3): buffer AJAX Save output and convert boot-time Throwables into JSON.
+$hpIsAjaxPost = (
+    isset($_SERVER['REQUEST_METHOD'])
+    && $_SERVER['REQUEST_METHOD'] === 'POST'
+    && isset($_POST['ajax'])
+    && (string)$_POST['ajax'] === '1'
+);
+$hpAjaxObFloor = 0;
+if ($hpIsAjaxPost) {
+    $hpAjaxObFloor = ob_get_level();
+    ob_start();
+}
+
+try {
+    $boot = hp_boot();
+    $pdo = $boot['pdo'];
+    hp_vm_ensure_schema($pdo);
+    hp_wanos_ensure_schema($pdo);
+} catch (Throwable $bootErr) {
+    if ($hpIsAjaxPost) {
+        while (ob_get_level() > $hpAjaxObFloor) {
+            @ob_end_clean();
+        }
+        if (!headers_sent()) {
+            header('Content-Type: application/json; charset=UTF-8');
+        }
+        echo json_encode([
+            'ok' => false,
+            'error' => 'Database initialization error: ' . $bootErr->getMessage(),
+        ]);
+        exit;
+    }
+    throw $bootErr;
+}
 $error = '';
 $notice = '';
 $posted = null;
@@ -262,13 +292,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
     } elseif ($action === 'save') {
-        // A15 follow-up: ajax=1 returns JSON so a failed Save keeps the unlock window in the browser.
+        // A15 follow-up + H1 (L1/L3): ajax=1 returns clean JSON and never leaks PHP warnings/HTML.
         $saveAjax = isset($_POST['ajax']) && (string)$_POST['ajax'] === '1';
-        $saveRespond = function (bool $ok, string $message, string $redirect = '') use ($saveAjax): void {
+        $saveRespond = function (bool $ok, string $message, string $redirect = '') use ($saveAjax, $hpAjaxObFloor): void {
             if (!$saveAjax) {
                 return;
             }
-            header('Content-Type: application/json; charset=UTF-8');
+            while (ob_get_level() > $hpAjaxObFloor) {
+                @ob_end_clean();
+            }
+            if (!headers_sent()) {
+                header('Content-Type: application/json; charset=UTF-8');
+            }
             $payload = ['ok' => $ok, 'error' => $message];
             if ($ok && $redirect !== '') {
                 $payload['redirect'] = $redirect;
@@ -276,74 +311,84 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             echo json_encode($payload);
             exit;
         };
-        if ($boot['mode'] === 'need_admin') {
-            $error = 'Set an admin password first.';
-            $saveRespond(false, $error);
-        } else {
-            $adminPassword = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
-            $parsed = hp_settings_from_post($boot['stored']);
-            if (!hp_admin_ok($pdo, $adminPassword)) {
-                $error = 'Admin password is wrong. Nothing was saved.';
-                $posted = $parsed['form'];
-                $saveRespond(false, $error);
-            } elseif (count($parsed['errors']) > 0) {
-                $error = implode(' ', $parsed['errors']);
-                $posted = $parsed['form'];
+        try {
+            if ($boot['mode'] === 'need_admin') {
+                $error = 'Set an admin password first.';
                 $saveRespond(false, $error);
             } else {
-                $plan = hp_integration_save_plan($parsed['settings']);
-                if (count($plan['errors']) > 0) {
-                    // Atomic: no DB write on partial fill (or any plan error).
-                    $error = implode(' ', $plan['errors']);
+                $adminPassword = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
+                $parsed = hp_settings_from_post($boot['stored']);
+                if (!hp_admin_ok($pdo, $adminPassword)) {
+                    $error = 'Admin password is wrong. Nothing was saved.';
+                    $posted = $parsed['form'];
+                    $saveRespond(false, $error);
+                } elseif (count($parsed['errors']) > 0) {
+                    $error = implode(' ', $parsed['errors']);
                     $posted = $parsed['form'];
                     $saveRespond(false, $error);
                 } else {
-                    @set_time_limit(120);
-                    $probeRun = hp_run_integration_probes($parsed['settings'], $plan['probe']);
-                    if (!$probeRun['ok']) {
-                        $error = 'Save blocked: could not run integration probes. ' . $probeRun['error'];
+                    // H1 (L1): pass $boot['stored'] so unchanged active integrations skip re-probing.
+                    $plan = hp_integration_save_plan($parsed['settings'], $boot['stored']);
+                    if (count($plan['errors']) > 0) {
+                        // Atomic: no DB write on partial fill (or any plan error).
+                        $error = implode(' ', $plan['errors']);
                         $posted = $parsed['form'];
                         $saveRespond(false, $error);
                     } else {
-                        $flagged = hp_apply_integration_probe_flags(
-                            $parsed['settings'],
-                            $plan['inactive'],
-                            $probeRun['results']
-                        );
-                        $toWrite = $flagged['settings'];
-                        $pdo->beginTransaction();
-                        try {
-                            hp_write_settings($pdo, $toWrite);
-                            hp_save_monthly($pdo, $parsed['monthly']);
-                            if (count($flagged['warnings']) > 0) {
-                                hp_write_settings($pdo, [
-                                    'settings_probe_flash' => (string)json_encode($flagged['warnings']),
-                                ]);
-                            } else {
-                                // Clear any previous flash.
-                                hp_write_settings($pdo, ['settings_probe_flash' => '']);
-                            }
-                            $pdo->commit();
-                        } catch (Exception $e) {
-                            if ($pdo->inTransaction()) {
-                                $pdo->rollBack();
-                            }
-                            $error = 'Save failed.';
+                        @set_time_limit(120);
+                        $probeRun = hp_run_integration_probes($parsed['settings'], $plan['probe']);
+                        if (!$probeRun['ok']) {
+                            $error = 'Save blocked: could not run integration probes. ' . $probeRun['error'];
                             $posted = $parsed['form'];
                             $saveRespond(false, $error);
-                        }
-                        if ($error === '') {
-                            $q = count($flagged['warnings']) > 0 ? 'saved=1&probe_warn=1' : 'saved=1';
-                            $redir = 'settings.php?' . $q;
-                            if ($saveAjax) {
-                                $saveRespond(true, '', $redir);
+                        } else {
+                            $flagged = hp_apply_integration_probe_flags(
+                                $parsed['settings'],
+                                $plan['inactive'],
+                                $probeRun['results'],
+                                $plan['keep_active']
+                            );
+                            $toWrite = $flagged['settings'];
+                            try {
+                                $pdo->beginTransaction();
+                                hp_write_settings($pdo, $toWrite);
+                                hp_save_monthly($pdo, $parsed['monthly']);
+                                if (count($flagged['warnings']) > 0) {
+                                    hp_write_settings($pdo, [
+                                        'settings_probe_flash' => (string)json_encode($flagged['warnings']),
+                                    ]);
+                                } else {
+                                    // Clear any previous flash.
+                                    hp_write_settings($pdo, ['settings_probe_flash' => '']);
+                                }
+                                $pdo->commit();
+                            } catch (Throwable $dbErr) {
+                                if ($pdo->inTransaction()) {
+                                    $pdo->rollBack();
+                                }
+                                $error = 'Save failed: ' . $dbErr->getMessage();
+                                $posted = $parsed['form'];
+                                $saveRespond(false, $error);
                             }
-                            header('Location: ' . $redir);
-                            exit;
+                            if ($error === '') {
+                                $q = count($flagged['warnings']) > 0 ? 'saved=1&probe_warn=1' : 'saved=1';
+                                $redir = 'settings.php?' . $q;
+                                if ($saveAjax) {
+                                    $saveRespond(true, '', $redir);
+                                }
+                                header('Location: ' . $redir);
+                                exit;
+                            }
                         }
                     }
                 }
             }
+        } catch (Throwable $saveErr) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            $error = 'Save failed: ' . $saveErr->getMessage();
+            $saveRespond(false, $error);
         }
     } elseif ($action === 'readings_csv') {
         try {
@@ -689,8 +734,22 @@ function hp_settings_from_post(array $stored): array
         'pac_rad_floor' => $radRaw,
         'fluvius_ean_electricity' => (string)preg_replace('/\D/', '', $text('fluvius_ean_electricity')),
         'fluvius_ean_gas' => (string)preg_replace('/\D/', '', $text('fluvius_ean_gas')),
+        'marstek_ip' => $text('marstek_ip'),
+        'marstek_unit_id' => $text('marstek_unit_id') !== '' ? $text('marstek_unit_id') : '1',
+        'site_lat' => $text('site_lat'),
+        'site_lon' => $text('site_lon'),
         'config_saved' => '1',
     ];
+    $marstekUnit = $settings['marstek_unit_id'];
+    if ($settings['marstek_ip'] !== '' && !preg_match('/^\d+$/', $marstekUnit)) {
+        $errors[] = 'Marstek Modbus unit ID must be an integer (default 1).';
+    }
+    if ($settings['site_lat'] !== '' && !is_numeric($settings['site_lat'])) {
+        $errors[] = 'Site latitude must be a number or empty.';
+    }
+    if ($settings['site_lon'] !== '' && !is_numeric($settings['site_lon'])) {
+        $errors[] = 'Site longitude must be a number or empty.';
+    }
     // Optional Raw Meter Registers rows: unchecked checkbox => '0'.
     foreach (array_keys(hp_raw_optional_meter_labels()) as $rawKey) {
         $settings[$rawKey] = (isset($_POST[$rawKey]) && (string)$_POST[$rawKey] === '1') ? '1' : '0';
@@ -737,6 +796,7 @@ $chipSma = hp_integration_chip_state($settings, $stored, 'sma');
 $chipWb = hp_integration_chip_state($settings, $stored, 'sunnywebbox');
 $chipPortal = hp_integration_chip_state($settings, $stored, 'sunnyportal');
 $chipWanos = hp_integration_chip_state($settings, $stored, 'wanos');
+$chipMarstek = hp_integration_chip_state($settings, $stored, 'marstek');
 $integrationLabels = hp_integration_labels();
 $wanosBridgeLive = hp_wanos_active($settings, $stored);
 $wanosMappings = hp_wanos_list_mappings($pdo);
@@ -1059,6 +1119,27 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
         </section>
 
         <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">Marstek (battery)
+                <?= hp_integration_chip_html($chipMarstek) ?>
+            </h2>
+            <p class="text-xs text-slate-500">Optional Venus E observe (B1/B1c). Wired Ethernet Modbus TCP port 502. Register map lives in <code>marstek/registers.py</code>. Status page: <a class="text-indigo-600 hover:underline" href="marstek/">/marstek</a> (pack energy, Charge/Discharge/Hold ±50 W, flows, today). Site lat/lon are stored now; solar forecast uses them in B2 only.</p>
+            <label class="block text-sm font-semibold">Marstek IP
+                <input name="marstek_ip" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_ip')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+            </label>
+            <label class="block text-sm font-semibold">Modbus unit ID
+                <input name="marstek_unit_id" inputmode="numeric" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_unit_id') !== '' ? hp_field($settings, 'marstek_unit_id') : '1') ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+            </label>
+            <div class="grid grid-cols-2 gap-3">
+                <label class="block text-sm font-semibold">Site latitude
+                    <input name="site_lat" inputmode="decimal" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'site_lat')) ?>" placeholder="e.g. 51.05" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                </label>
+                <label class="block text-sm font-semibold">Site longitude
+                    <input name="site_lon" inputmode="decimal" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'site_lon')) ?>" placeholder="e.g. 3.72" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                </label>
+            </div>
+        </section>
+
+        <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
             <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Plant</h2>
             <p class="text-xs text-slate-500">Spike rejection uses max inverter AC × 1.05. Current cap: <span id="pacCap"><?= hp_h((string)round($capW)) ?></span> W.</p>
             <label class="block text-sm font-semibold">Max inverter AC (W)
@@ -1308,6 +1389,27 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
         var saveInlineError = document.getElementById('saveInlineError');
         var unlockCountdown = document.getElementById('unlockCountdown');
         var saving = false;
+        // H1 (L5): track integration chip states so Unlock enables Save when any filled integration is Inactive.
+        var chipStates = <?= json_encode([
+            'p1' => $chipP1,
+            'sma' => $chipSma,
+            'sunnywebbox' => $chipWb,
+            'sunnyportal' => $chipPortal,
+            'wanos' => $chipWanos,
+            'marstek' => $chipMarstek,
+        ]) ?>;
+
+        /** @return {boolean} True when at least one filled integration is currently Inactive. */
+        function hasInactiveIntegration() {
+            return Object.keys(chipStates).some(function (k) {
+                return chipStates[k] === 'inactive';
+            });
+        }
+
+        /** @return {boolean} True when unlocked and either dirty or re-probing an inactive integration (H1 L5). */
+        function canSaveSettings() {
+            return unlocked && (isDirty() || hasInactiveIntegration());
+        }
 
         function showSaveError(message) {
             if (!saveInlineError) {
@@ -1466,7 +1568,7 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                 primaryBtn.disabled = false;
                 return;
             }
-            if (isDirty()) {
+            if (canSaveSettings()) {
                 primaryBtn.style.display = '';
                 primaryBtn.textContent = 'Save settings';
                 primaryBtn.disabled = false;
@@ -1580,10 +1682,27 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                 body: body,
                 credentials: 'same-origin'
             }).then(function (response) {
-                return response.json().then(function (data) {
-                    return { httpOk: response.ok, data: data };
-                }).catch(function () {
-                    throw new Error('Save returned a non-JSON response.');
+                // H1 (L4): read text first so HTTP status + snippet survive non-JSON gateway/PHP errors.
+                return response.text().then(function (rawText) {
+                    var parsed = null;
+                    try {
+                        parsed = JSON.parse(rawText);
+                    } catch (_parseErr) {
+                        var statusLabel = 'HTTP ' + response.status + (response.statusText ? ' ' + response.statusText : '');
+                        var plain = String(rawText || '')
+                            .replace(/<!--[\s\S]*?-->/g, ' ')
+                            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+                            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+                            .replace(/<[^>]+>/g, ' ')
+                            .replace(/\s+/g, ' ')
+                            .trim();
+                        if (plain.length > 140) {
+                            plain = plain.slice(0, 140) + '...';
+                        }
+                        var detail = plain !== '' ? ' (' + plain + ')' : '';
+                        throw new Error('Save failed (' + statusLabel + '): server returned a non-JSON response' + detail + '.');
+                    }
+                    return { httpOk: response.ok, data: parsed };
                 });
             }).then(function (pack) {
                 var data = pack.data || {};
@@ -1630,7 +1749,7 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                 });
                 return;
             }
-            if (!isDirty()) {
+            if (!canSaveSettings()) {
                 return;
             }
             if (unlockPassword !== '') {
@@ -2247,9 +2366,11 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             }
 
             function applyBridgeUi(data) {
+                chipStates.wanos = data.chip || 'empty';
                 if (chipHost) {
                     chipHost.innerHTML = chipHtml(data.chip || 'empty');
                 }
+                refreshPrimaryButton();
                 if (saveProbeMsg) {
                     saveProbeMsg.textContent = data.message || '';
                     saveProbeMsg.className = data.live

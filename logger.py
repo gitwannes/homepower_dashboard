@@ -14,6 +14,7 @@ from datetime import datetime
 
 import site_config
 from phase_power import compute_phase_powers
+from marstek.schema import ensure_warehouse_battery_schema
 
 # Allow both cron (www-data) and personal user to access created database
 os.umask(0)
@@ -63,6 +64,8 @@ def init_db():
         for col in ("power_l1_w", "power_l2_w", "power_l3_w"):
             if col not in reading_cols:
                 conn.execute(f"ALTER TABLE readings ADD COLUMN {col} INTEGER")
+        # B1: battery columns + minute snap + intent tables.
+        ensure_warehouse_battery_schema(conn)
 
         # 5-Minute Weather & SensorBox History (Permanent 17-year archive)
         conn.execute("""
@@ -681,7 +684,50 @@ def run_poll():
                 water = float(ext['value'])
 
         active_power = int(p1_data.get('active_power_w', 0))
-        home_consumption_w = max(0, total_solar_w + active_power) if has_solar else max(0, active_power)
+
+        # B1 / B1c2: Marstek L6 W for house load and readings dual-write.
+        # House = solar + grid - battery (charge +, discharge -).
+        batt_power = batt_soc = batt_chg = batt_dis = None
+        live_batt_w = None
+        if site_config.integration_active(active_check, 'marstek'):
+            ensure_warehouse_battery_schema(conn)
+            # Prefer 1 s live JSON for calculated home; minute snap for readings row.
+            live_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'marstek_live_json' LIMIT 1"
+            ).fetchone()
+            if live_row and live_row[0]:
+                try:
+                    live_obj = json.loads(str(live_row[0]))
+                    if isinstance(live_obj, dict) and live_obj.get('ac_power_w') is not None:
+                        live_batt_w = int(live_obj['ac_power_w'])
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    live_batt_w = None
+            minute_ts = int(now.replace(second=0, microsecond=0).timestamp())
+            snap = conn.execute(
+                """
+                SELECT battery_power_w, battery_soc_pct, battery_chg_kwh, battery_dis_kwh
+                FROM marstek_minute_snap
+                WHERE ts IN (?, ?)
+                ORDER BY ts DESC
+                LIMIT 1
+                """,
+                (minute_ts - 60, minute_ts),
+            ).fetchone()
+            if snap is not None:
+                batt_power, batt_soc, batt_chg, batt_dis = snap
+            if live_batt_w is None and batt_power is not None:
+                live_batt_w = int(batt_power)
+
+        if has_solar:
+            if live_batt_w is not None:
+                home_consumption_w = max(0, int(total_solar_w) + active_power - live_batt_w)
+            else:
+                home_consumption_w = max(0, int(total_solar_w) + active_power)
+        else:
+            if live_batt_w is not None:
+                home_consumption_w = max(0, active_power - live_batt_w)
+            else:
+                home_consumption_w = max(0, active_power)
 
         # A16: per-phase W (3-phase plants only); scale so sum matches active_power.
         power_l1_w, power_l2_w, power_l3_w, phase_warn = compute_phase_powers(
@@ -728,8 +774,9 @@ def run_poll():
                     (timestamp, active_power, solar_power, import_t1, import_t2, export_t1, export_t2,
                      total_import, total_export, capacity_peak_w, solar_total_kwh,
                      solar_radiation, temp_module, wind_speed, gas, water,
-                     power_l1_w, power_l2_w, power_l3_w)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     power_l1_w, power_l2_w, power_l3_w,
+                     battery_power_w, battery_soc_pct, battery_chg_kwh, battery_dis_kwh)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     timestamp,
                     active_power,
@@ -750,7 +797,51 @@ def run_poll():
                     power_l1_w,
                     power_l2_w,
                     power_l3_w,
+                    batt_power,
+                    batt_soc,
+                    batt_chg,
+                    batt_dis,
                 ))
+                # B1d: INSERT OR IGNORE leaves a prior row forever null if the snap
+                # was late. Apply minute snaps onto readings in that local minute.
+                if site_config.integration_active(active_check, 'marstek'):
+                    for snap_ts in (minute_ts - 60, minute_ts):
+                        snap_row = conn.execute(
+                            """
+                            SELECT battery_power_w, battery_soc_pct,
+                                   battery_chg_kwh, battery_dis_kwh
+                            FROM marstek_minute_snap WHERE ts = ? LIMIT 1
+                            """,
+                            (snap_ts,),
+                        ).fetchone()
+                        if snap_row is None:
+                            continue
+                        sp, ss, sc, sd = snap_row
+                        if sp is None and ss is None and sc is None and sd is None:
+                            continue
+                        minute_start = datetime.fromtimestamp(snap_ts).strftime(
+                            '%Y-%m-%d %H:%M:00'
+                        )
+                        minute_end = datetime.fromtimestamp(snap_ts).strftime(
+                            '%Y-%m-%d %H:%M:59'
+                        )
+                        conn.execute(
+                            """
+                            UPDATE readings
+                            SET battery_power_w = COALESCE(?, battery_power_w),
+                                battery_soc_pct = COALESCE(?, battery_soc_pct),
+                                battery_chg_kwh = COALESCE(?, battery_chg_kwh),
+                                battery_dis_kwh = COALESCE(?, battery_dis_kwh)
+                            WHERE timestamp >= ? AND timestamp <= ?
+                              AND (
+                                battery_power_w IS NULL
+                                OR battery_soc_pct IS NULL
+                                OR battery_chg_kwh IS NULL
+                                OR battery_dis_kwh IS NULL
+                              )
+                            """,
+                            (sp, ss, sc, sd, minute_start, minute_end),
+                        )
                 conn.execute("""
                     INSERT INTO latest_state (id, updated_at, data_json)
                     VALUES (1, ?, ?)

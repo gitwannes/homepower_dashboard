@@ -24,6 +24,7 @@ import hashlib
 import http.cookiejar
 import json
 import secrets
+import socket
 import sqlite3
 import sys
 import time
@@ -125,21 +126,36 @@ def _opener() -> urllib.request.OpenerDirector:
     )
 
 
-def _open(opener: urllib.request.OpenerDirector, request: urllib.request.Request):
+def _open(
+    opener: urllib.request.OpenerDirector,
+    request: urllib.request.Request,
+    timeout: float = 60.0,
+):
     request.add_header("User-Agent", USER_AGENT)
     try:
-        return opener.open(request, timeout=60)
+        return opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         if exc.code in (301, 302, 303, 307, 308):
             return exc
         raise
 
 
-def _follow(opener: urllib.request.OpenerDirector, request: urllib.request.Request):
+def _follow(
+    opener: urllib.request.OpenerDirector,
+    request: urllib.request.Request,
+    timeout: float = 60.0,
+    deadline: Optional[float] = None,
+):
     """Follow redirects. Stop when the Location URL carries an OAuth code."""
     current = request
     for _ in range(12):
-        response = _open(opener, current)
+        step_timeout = timeout
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("Sunny Portal login timed out.")
+            step_timeout = min(timeout, remaining)
+        response = _open(opener, current, timeout=step_timeout)
         status = getattr(response, "status", None) or response.getcode()
         if status in (301, 302, 303, 307, 308):
             location = response.headers.get("Location")
@@ -158,8 +174,24 @@ def _follow(opener: urllib.request.OpenerDirector, request: urllib.request.Reque
     raise SystemExit("Login exceeded 12 redirects.")
 
 
-def login_and_token(plant_id: str, user: str, password: str) -> str:
-    """SMA ID authorization-code + PKCE, same public client the website uses."""
+def login_and_token(
+    plant_id: str,
+    user: str,
+    password: str,
+    timeout: float = 60.0,
+    max_total_seconds: Optional[float] = None,
+) -> str:
+    """SMA ID authorization-code + PKCE, same public client the website uses.
+
+    Bulk CLI runs keep timeout=60.0s per HTTP step. Interactive Settings probes
+    pass a tighter per-step timeout and wall-clock max_total_seconds budget so a
+    stalled cloud endpoint cannot hit upstream 60s HTTP gateway limits (H1).
+    """
+    deadline: Optional[float] = (
+        time.monotonic() + max_total_seconds
+        if max_total_seconds is not None
+        else None
+    )
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(
         hashlib.sha256(verifier.encode("ascii")).digest()
@@ -178,7 +210,12 @@ def login_and_token(plant_id: str, user: str, password: str) -> str:
         }
     )
     opener = _opener()
-    landed = _follow(opener, urllib.request.Request(AUTH_URL + "?" + auth_query))
+    landed = _follow(
+        opener,
+        urllib.request.Request(AUTH_URL + "?" + auth_query),
+        timeout=timeout,
+        deadline=deadline,
+    )
     if isinstance(landed, str):
         raise SystemExit("Auth redirected to a code before the password was sent.")
     status, page_url, html_bytes = landed
@@ -200,6 +237,8 @@ def login_and_token(plant_id: str, user: str, password: str) -> str:
             method="POST",
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         ),
+        timeout=timeout,
+        deadline=deadline,
     )
     if not isinstance(posted, str):
         text = " ".join(posted[2].decode("utf-8", "replace").split())
@@ -226,8 +265,14 @@ def login_and_token(plant_id: str, user: str, password: str) -> str:
             "User-Agent": USER_AGENT,
         },
     )
+    token_timeout = timeout
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout("Sunny Portal token exchange timed out.")
+        token_timeout = min(timeout, remaining)
     try:
-        with opener.open(token_request, timeout=60) as response:
+        with opener.open(token_request, timeout=token_timeout) as response:
             raw = response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:400]

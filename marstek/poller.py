@@ -1,0 +1,771 @@
+#!/usr/bin/env python3
+# --- file: marstek/poller.py ---
+"""B1 / B1c Marstek observe daemon: 1 s Modbus + 2 s P1 -> marstek_raw; minute snap for logger.
+
+DSM (H2 / H3):
+  Every 1m: /volume1/web/run_python.sh /volume1/web/logger.py -poll
+  Every 1m: /volume1/web/marstek/watchdog.sh ensure
+            (cold-start + restart if missing/stale HB file > 30s / orphans;
+             empty marstek_ip = no start; no boot poller Task)
+  CLI:      ./watchdog.sh status|start|stop|restart|ensure [-v]
+  H3: health SoT = marstek/poller.heartbeat (not meter_history);
+      sqlite locked/busy soft-fails (Ops5 .backup must not kill the daemon).
+
+Observe only - no charge/discharge setpoints.
+B1c: rich marstek_live_json for /marstek (pack energy, state, flows, daily counters).
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import traceback
+import urllib.error
+import urllib.request
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+# Allow `python marstek/poller.py` from repo root or Synology web root.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+import site_config  # noqa: E402
+from marstek import registers  # noqa: E402
+from marstek.modbus_tcp import ModbusTcpClient, ModbusTcpError  # noqa: E402
+from marstek.schema import (  # noqa: E402
+    ensure_raw_schema,
+    ensure_warehouse_battery_schema,
+    resolve_raw_db_path,
+)
+
+# Keep console ASCII-safe (Synology / Windows consoles).
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+LOCK_PATH = os.path.join(_SCRIPT_DIR, "poller.lock")
+LOG_PATH = os.path.join(_SCRIPT_DIR, "poller.log")
+# H3: watchdog health SoT (not meter_history.app_settings).
+HEARTBEAT_PATH = os.path.join(_SCRIPT_DIR, "poller.heartbeat")
+RAW_RETENTION_SEC = 30 * 24 * 3600
+RAW_SOFT_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
+BATCH_FLUSH_SEC = 20
+HEARTBEAT_SEC = 5
+PROBE_POLL_SEC = 1
+# Throttle repeated "database is locked" lines during Ops5 .backup windows.
+_LOCK_LOG_INTERVAL_SEC = 60.0
+_last_lock_log_ts = 0.0
+
+
+def _log(msg: str) -> None:
+    line = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {msg}\n"
+    try:
+        with open(LOG_PATH, "a", encoding="ascii", errors="replace") as fh:
+            fh.write(line)
+            # Soft rotate ~2 MB
+            if fh.tell() > 2_000_000:
+                pass
+    except OSError:
+        pass
+    print(msg, flush=True)
+
+
+def _is_db_locked(exc: BaseException) -> bool:
+    """True for SQLite locked/busy that must not kill the observe loop (H3)."""
+    import sqlite3
+
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def _log_db_locked(where: str, exc: BaseException) -> None:
+    """Rate-limited locked/busy log (Ops5 can hold the warehouse for minutes)."""
+    global _last_lock_log_ts
+    now = time.time()
+    if (now - _last_lock_log_ts) < _LOCK_LOG_INTERVAL_SEC:
+        return
+    _last_lock_log_ts = now
+    _log(f"sqlite locked/busy at {where}: {exc} (soft-fail; loop continues)")
+
+
+def _write_heartbeat_file() -> None:
+    """Touch health SoT for watchdog (independent of meter_history locks)."""
+    try:
+        with open(HEARTBEAT_PATH, "w", encoding="ascii", errors="replace") as fh:
+            fh.write(f"{int(time.time())}\n")
+    except OSError as exc:
+        _log(f"heartbeat file write failed: {exc}")
+
+
+def _acquire_lock() -> Any:
+    """Exclusive lockfile on the volume (PID only). Returns open fd or exits."""
+    fd = open(LOCK_PATH, "w")
+    try:
+        if os.name == "nt":
+            # Windows: best-effort single instance via exclusive create of sibling.
+            fd.write(str(os.getpid()))
+            fd.flush()
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fd.write(str(os.getpid()))
+            fd.flush()
+    except (OSError, BlockingIOError):
+        fd.close()
+        print("marstek poller already running; exit.", flush=True)
+        sys.exit(0)
+    return fd
+
+
+def _record_start(meter_db: str, reason: str) -> None:
+    """Boot/start marker for /marstek (watchdog also writes on restart)."""
+    now = str(int(time.time()))
+    _set_setting(meter_db, "marstek_poller_last_restart_ts", now)
+    _set_setting(meter_db, "marstek_poller_last_restart_reason", reason)
+
+
+def _settings_bundle() -> Tuple[Dict[str, str], Dict[str, str], str]:
+    """Load Settings from meter_history. Raises OperationalError if locked."""
+    import sqlite3
+
+    meter_db = site_config.resolve_db_path()
+    conn = sqlite3.connect(meter_db, timeout=30)
+    try:
+        site_config.ensure_schema(conn)
+        ensure_warehouse_battery_schema(conn)
+        settings = site_config.load_settings(conn)
+        stored = site_config.load_stored(conn)
+    finally:
+        conn.close()
+    return settings, stored, meter_db
+
+
+def _marstek_active(settings: Dict[str, str], stored: Dict[str, str]) -> bool:
+    check = dict(settings)
+    for key in site_config.INTEGRATION_ACTIVE_KEYS.values():
+        if key not in stored:
+            check.pop(key, None)
+    return site_config.integration_active(check, "marstek")
+
+
+def _fetch_p1_w(p1_ip: str) -> Optional[int]:
+    host = (p1_ip or "").strip()
+    if not host:
+        return None
+    try:
+        req = urllib.request.Request(f"http://{host}/api/v1/data")
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict) and "active_power_w" in data:
+            return int(data["active_power_w"])
+    except Exception:
+        return None
+    return None
+
+
+def _latest_solar_w(meter_db: str) -> Optional[int]:
+    """Last logger solar_power (W) from readings; None when absent."""
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(meter_db, timeout=10)
+        try:
+            row = conn.execute(
+                "SELECT solar_power FROM readings ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    if row is None or row[0] is None:
+        return None
+    try:
+        return int(row[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def _u32_energy(bucket: Dict[int, int], addr: int) -> Optional[float]:
+    """Decode uint32 energy at addr/addr+1 when both regs present."""
+    if addr not in bucket or (addr + 1) not in bucket:
+        return None
+    raw = registers.decode_u32(bucket[addr], bucket[addr + 1])
+    return raw * registers.SCALE_ENERGY_KWH
+
+
+def _set_setting(meter_db: str, key: str, value: str) -> bool:
+    """Write app_settings. Soft-fails on locked/busy (H3). Returns False on skip."""
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(meter_db, timeout=30)
+        try:
+            site_config.ensure_schema(conn)
+            with conn:
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, value),
+                )
+        finally:
+            conn.close()
+        return True
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked(f"set_setting:{key}", exc)
+            return False
+        raise
+
+
+def _get_setting(meter_db: str, key: str) -> str:
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(meter_db, timeout=30)
+        try:
+            site_config.ensure_schema(conn)
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = ? LIMIT 1", (key,)
+            ).fetchone()
+            return "" if row is None or row[0] is None else str(row[0])
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked(f"get_setting:{key}", exc)
+            return ""
+        raise
+
+
+def _read_sample(client: ModbusTcpClient) -> Dict[str, Any]:
+    """One observe sample from Modbus; keys match marstek_samples_1s / diag / live JSON."""
+    bucket: Dict[int, int] = {}
+    for start, count, required in registers.READ_CHUNKS:
+        try:
+            regs = client.read_holding_registers(start, count)
+        except ModbusTcpError:
+            if required:
+                raise
+            continue
+        for i, val in enumerate(regs):
+            bucket[start + i] = val
+
+    if registers.REG_AC_POWER_W not in bucket or registers.REG_SOC_PCT not in bucket:
+        raise ModbusTcpError("Required AC power / SOC registers missing.")
+
+    ac_raw = registers.decode_i16(bucket.get(registers.REG_AC_POWER_W, 0))
+    dc_raw = registers.decode_i16(bucket.get(registers.REG_BATTERY_POWER_W, 0))
+    ac_l6 = registers.ac_power_to_l6(ac_raw)
+    dc_l6 = registers.ac_power_to_l6(dc_raw)
+
+    soc_raw = registers.decode_u16(bucket.get(registers.REG_SOC_PCT, 0))
+    soc = soc_raw * registers.SCALE_SOC
+
+    batt_v = None
+    if registers.REG_BATT_V in bucket:
+        batt_v = registers.decode_u16(bucket[registers.REG_BATT_V]) * registers.SCALE_BATT_V
+    batt_a = None
+    if registers.REG_BATT_I in bucket:
+        batt_a = registers.decode_i16(bucket[registers.REG_BATT_I]) * registers.SCALE_BATT_I
+
+    capacity_raw = None
+    if registers.REG_CAPACITY_KWH in bucket:
+        capacity_raw = (
+            registers.decode_u16(bucket[registers.REG_CAPACITY_KWH])
+            * registers.SCALE_CAPACITY_KWH
+        )
+    capacity_kwh, capacity_source = registers.normalize_capacity_kwh(capacity_raw)
+    energy = registers.pack_energy_from_soc(soc, capacity_kwh)
+
+    chg = _u32_energy(bucket, registers.REG_TOTAL_CHG_KWH)
+    dis = _u32_energy(bucket, registers.REG_TOTAL_DIS_KWH)
+    daily_chg = _u32_energy(bucket, registers.REG_DAILY_CHG_KWH)
+    daily_dis = _u32_energy(bucket, registers.REG_DAILY_DIS_KWH)
+    monthly_chg = _u32_energy(bucket, registers.REG_MONTHLY_CHG_KWH)
+    monthly_dis = _u32_energy(bucket, registers.REG_MONTHLY_DIS_KWH)
+
+    rte_pct: Optional[float] = None
+    if chg is not None and dis is not None and chg > 0:
+        rte_pct = round(100.0 * dis / chg, 1)
+
+    cells: List[float] = []
+    for i in range(registers.REG_CELL_COUNT):
+        raw = bucket.get(registers.REG_CELL_MIN_V + i)
+        if raw is None:
+            continue
+        cells.append(registers.decode_i16(raw) * registers.SCALE_CELL_V)
+    cell_min = min(cells) if cells else None
+    cell_max = max(cells) if cells else None
+    cell_delta_v = None
+    if cell_min is not None and cell_max is not None:
+        cell_delta_v = round(cell_max - cell_min, 4)
+
+    cycles = None
+    if registers.REG_CYCLES in bucket:
+        cycles = registers.decode_u16(bucket[registers.REG_CYCLES])
+
+    fault: Optional[int] = None
+    if registers.REG_FAULT_CODE is not None and registers.REG_FAULT_CODE in bucket:
+        fault = registers.decode_u16(bucket[registers.REG_FAULT_CODE])
+
+    inv_state = bucket.get(registers.REG_INV_STATE)
+    work_mode = bucket.get(registers.REG_WORK_MODE)
+    rs485_control = bucket.get(registers.REG_RS485_CONTROL)
+    power_state = registers.power_state_l6(ac_l6, registers.HOLD_DEADBAND_W)
+
+    return {
+        "ac_power_w": ac_l6,
+        "dc_power_w": dc_l6,
+        "soc_pct": soc,
+        "batt_v": batt_v,
+        "batt_a": batt_a,
+        "inv_state": inv_state,
+        "work_mode": work_mode,
+        "work_mode_label": registers.decode_work_mode(work_mode),
+        "rs485_control": rs485_control,
+        "fault_code": fault,
+        "total_chg_kwh": chg,
+        "total_dis_kwh": dis,
+        "daily_chg_kwh": daily_chg,
+        "daily_dis_kwh": daily_dis,
+        "monthly_chg_kwh": monthly_chg,
+        "monthly_dis_kwh": monthly_dis,
+        "rte_pct": rte_pct,
+        "capacity_kwh": capacity_kwh,
+        "capacity_source": capacity_source,
+        "remaining_kwh": energy["remaining_kwh"],
+        "usable_kwh": energy["usable_kwh"],
+        "usable_pct": energy["usable_pct"],
+        "headroom_kwh": energy["headroom_kwh"],
+        "soc_floor_pct": registers.SOC_FLOOR_PCT,
+        "power_state": power_state,
+        "hold_deadband_w": registers.HOLD_DEADBAND_W,
+        "cell_min_v": cell_min,
+        "cell_max_v": cell_max,
+        "cell_delta_v": cell_delta_v,
+        "cycles": cycles,
+        "temp_c": None,  # no stable temp register in provisional map
+    }
+
+
+def _build_live_payload(
+    sample: Dict[str, Any],
+    ts: int,
+    p1_grid_w: Optional[int],
+    solar_w: Optional[int],
+) -> Dict[str, Any]:
+    """Status-page JSON: Modbus sample + P1/solar flows (B1c)."""
+    batt_w = sample.get("ac_power_w")
+    house_w: Optional[int] = None
+    imbalance_w: Optional[int] = None
+    if p1_grid_w is not None and batt_w is not None:
+        # House load (L6): solar + grid - battery. Solar null => treat as 0 for house,
+        # but mark solar_missing so UI can show partial.
+        sol = 0 if solar_w is None else int(solar_w)
+        house_w = int(sol) + int(p1_grid_w) - int(batt_w)
+        if solar_w is not None:
+            imbalance_w = house_w  # derived house; no independent load meter
+    payload = dict(sample)
+    payload.update(
+        {
+            "ts": ts,
+            "fault_label": registers.decode_fault(sample.get("fault_code")),
+            "p1_grid_w": p1_grid_w,
+            "solar_w": solar_w,
+            "house_w": house_w,
+            "imbalance_w": imbalance_w,
+            "solar_missing": solar_w is None,
+        }
+    )
+    return payload
+
+
+def _flush_samples(raw_conn: Any, rows: List[Tuple[Any, ...]]) -> bool:
+    """Flush 1 s rows. Soft-fails on locked/busy; returns False if rows not written."""
+    import sqlite3
+
+    if not rows:
+        return True
+    try:
+        with raw_conn:
+            raw_conn.executemany(
+                """
+                INSERT OR REPLACE INTO marstek_samples_1s (
+                    ts, ac_power_w, dc_power_w, soc_pct, batt_v,
+                    inv_state, work_mode, fault_code, p1_grid_w
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+        return True
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("flush_samples", exc)
+            return False
+        raise
+
+
+def _write_diag(raw_conn: Any, ts: int, sample: Dict[str, Any]) -> None:
+    import sqlite3
+
+    try:
+        with raw_conn:
+            raw_conn.execute(
+                """
+                INSERT OR REPLACE INTO marstek_diag_60s (
+                    ts, temp_c, total_chg_kwh, total_dis_kwh,
+                    cell_min_v, cell_max_v, cycles
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    sample.get("temp_c"),
+                    sample.get("total_chg_kwh"),
+                    sample.get("total_dis_kwh"),
+                    sample.get("cell_min_v"),
+                    sample.get("cell_max_v"),
+                    sample.get("cycles"),
+                ),
+            )
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("write_diag", exc)
+            return
+        raise
+
+
+def _write_minute_snap(
+    meter_db: str,
+    minute_ts: int,
+    power_samples: List[int],
+    last_soc: Optional[float],
+    chg: Optional[float],
+    dis: Optional[float],
+) -> None:
+    import sqlite3
+
+    if not power_samples:
+        return
+    mean_w = sum(power_samples) / float(len(power_samples))
+    try:
+        conn = sqlite3.connect(meter_db, timeout=30)
+        try:
+            ensure_warehouse_battery_schema(conn)
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO marstek_minute_snap (
+                        ts, battery_power_w, battery_soc_pct, battery_chg_kwh, battery_dis_kwh
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(ts) DO UPDATE SET
+                        battery_power_w = excluded.battery_power_w,
+                        battery_soc_pct = excluded.battery_soc_pct,
+                        battery_chg_kwh = excluded.battery_chg_kwh,
+                        battery_dis_kwh = excluded.battery_dis_kwh
+                    """,
+                    (minute_ts, mean_w, last_soc, chg, dis),
+                )
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("write_minute_snap", exc)
+            return
+        raise
+
+
+def _retention(raw_conn: Any, raw_path: str) -> None:
+    import sqlite3
+
+    cutoff = int(time.time()) - RAW_RETENTION_SEC
+    # Soft cap: if file huge, tighten to 14 days.
+    try:
+        size = os.path.getsize(raw_path)
+    except OSError:
+        size = 0
+    if size > RAW_SOFT_CAP_BYTES:
+        cutoff = int(time.time()) - (14 * 24 * 3600)
+        _set_setting(
+            site_config.resolve_db_path(),
+            "marstek_raw_size_warn",
+            "1",
+        )
+        _log(f"raw DB over soft cap ({size} bytes); retention tightened to 14 days")
+    else:
+        _set_setting(site_config.resolve_db_path(), "marstek_raw_size_warn", "0")
+    try:
+        with raw_conn:
+            raw_conn.execute("DELETE FROM marstek_samples_1s WHERE ts < ?", (cutoff,))
+            raw_conn.execute("DELETE FROM marstek_diag_60s WHERE ts < ?", (cutoff,))
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("retention", exc)
+            return
+        raise
+
+
+def _handle_probe_request(meter_db: str, client: Optional[ModbusTcpClient]) -> None:
+    req = _get_setting(meter_db, "marstek_probe_request_ts").strip()
+    if not req:
+        return
+    try:
+        req_ts = int(float(req))
+    except ValueError:
+        return
+    done = _get_setting(meter_db, "marstek_probe_done_ts").strip()
+    try:
+        done_ts = int(float(done)) if done else 0
+    except ValueError:
+        done_ts = 0
+    if done_ts >= req_ts:
+        return
+    status = "fail"
+    message = "Probe failed."
+    try:
+        if client is None:
+            message = "Poller has no Modbus session."
+        else:
+            sample = _read_sample(client)
+            status = "ok"
+            message = (
+                f"Marstek probe OK (SOC {sample.get('soc_pct')}%, "
+                f"P={sample.get('ac_power_w')} W L6)."
+            )
+    except Exception as exc:
+        status = "fail"
+        message = f"Marstek probe error: {exc}"
+    payload = json.dumps({"status": status, "message": message})
+    _set_setting(meter_db, "marstek_probe_result_json", payload)
+    _set_setting(meter_db, "marstek_probe_done_ts", str(int(time.time())))
+
+
+def run_forever() -> None:
+    import sqlite3
+
+    # Q1.9: empty IP = no start (same gate as watchdog.sh). Check before lock.
+    settings, stored, meter_db = _settings_bundle()
+    if not (settings.get("marstek_ip") or "").strip():
+        print("marstek_ip empty; poller not starting.", flush=True)
+        sys.exit(0)
+
+    lock_fd = _acquire_lock()
+    _log("marstek poller starting")
+    start_reason = (os.environ.get("MARSTEK_START_REASON") or "boot_or_direct_start").strip()
+    _record_start(meter_db, start_reason)
+    raw_path = resolve_raw_db_path(meter_db)
+    raw_conn = sqlite3.connect(raw_path, timeout=30)
+    ensure_raw_schema(raw_conn)
+
+    client: Optional[ModbusTcpClient] = None
+    pending: List[Tuple[Any, ...]] = []
+    last_flush = time.time()
+    last_heartbeat = 0.0
+    last_diag_minute = -1
+    last_retention_day = ""
+    minute_powers: List[int] = []
+    minute_soc: Optional[float] = None
+    minute_chg: Optional[float] = None
+    minute_dis: Optional[float] = None
+    current_minute = -1
+    p1_cache: Optional[int] = None
+    p1_last_fetch = 0.0
+    solar_cache: Optional[int] = None
+    solar_last_fetch = 0.0
+    link_ok = False
+    stop = False
+
+    try:
+        while not stop:
+            try:
+                while True:
+                    loop_start = time.time()
+                    # H3: warehouse lock must not stop Modbus or file heartbeat.
+                    try:
+                        settings, stored, meter_db = _settings_bundle()
+                    except sqlite3.OperationalError as exc:
+                        if _is_db_locked(exc):
+                            _log_db_locked("settings_bundle", exc)
+                        else:
+                            raise
+
+                    ip = (settings.get("marstek_ip") or "").strip()
+                    if not ip:
+                        # IP cleared in Settings: stop so watchdog will not keep a zombie loop.
+                        _log("marstek_ip cleared; poller exiting")
+                        stop = True
+                        break
+
+                    now = time.time()
+                    if (now - last_heartbeat) >= HEARTBEAT_SEC:
+                        _write_heartbeat_file()
+                        last_heartbeat = now
+
+                    if not _marstek_active(settings, stored):
+                        # Configured but inactive: keep file heartbeat, no Modbus spam.
+                        if client is not None:
+                            client.close()
+                            client = None
+                        time.sleep(5)
+                        continue
+
+                    host = (settings.get("marstek_ip") or "").strip()
+                    try:
+                        unit_id = int(
+                            float((settings.get("marstek_unit_id") or "1").strip() or "1")
+                        )
+                    except ValueError:
+                        unit_id = 1
+                    p1_ip = (settings.get("p1_ip") or "").strip()
+
+                    if client is None or client.host != host or client.unit_id != unit_id:
+                        if client is not None:
+                            client.close()
+                        client = ModbusTcpClient(host, unit_id=unit_id, timeout_s=2.5)
+                        try:
+                            client.connect()
+                            link_ok = True
+                            _log(f"Modbus connected {host}:502 unit={unit_id}")
+                        except OSError as exc:
+                            link_ok = False
+                            _log(f"Modbus connect failed: {exc}")
+                            client.close()
+                            client = None
+                            _set_setting(meter_db, "marstek_link_ok", "0")
+                            time.sleep(5)
+                            continue
+
+                    now = time.time()
+                    ts = int(now)
+                    minute_floor = ts - (ts % 60)
+
+                    # P1 every 2 s
+                    if p1_ip and (now - p1_last_fetch) >= 2.0:
+                        p1_cache = _fetch_p1_w(p1_ip)
+                        p1_last_fetch = now
+
+                    # Latest logger solar every 5 s (SMA/WebBox via readings).
+                    if (now - solar_last_fetch) >= 5.0:
+                        solar_cache = _latest_solar_w(meter_db)
+                        solar_last_fetch = now
+
+                    try:
+                        assert client is not None
+                        sample = _read_sample(client)
+                        link_ok = True
+                        live = _build_live_payload(sample, ts, p1_cache, solar_cache)
+                        _set_setting(meter_db, "marstek_link_ok", "1")
+                        _set_setting(meter_db, "marstek_live_json", json.dumps(live))
+                    except (ModbusTcpError, OSError) as exc:
+                        link_ok = False
+                        _set_setting(meter_db, "marstek_link_ok", "0")
+                        _log(f"Modbus read failed: {exc}")
+                        try:
+                            if client is not None:
+                                client.close()
+                        except Exception:
+                            pass
+                        client = None
+                        time.sleep(2)
+                        continue
+
+                    p1_val = p1_cache if (ts % 2 == 0) else None
+                    pending.append(
+                        (
+                            ts,
+                            sample.get("ac_power_w"),
+                            sample.get("dc_power_w"),
+                            sample.get("soc_pct"),
+                            sample.get("batt_v"),
+                            sample.get("inv_state"),
+                            sample.get("work_mode"),
+                            sample.get("fault_code"),
+                            p1_val,
+                        )
+                    )
+
+                    if current_minute < 0:
+                        current_minute = minute_floor
+                    if minute_floor != current_minute:
+                        _write_minute_snap(
+                            meter_db,
+                            current_minute,
+                            minute_powers,
+                            minute_soc,
+                            minute_chg,
+                            minute_dis,
+                        )
+                        minute_powers = []
+                        minute_soc = None
+                        minute_chg = None
+                        minute_dis = None
+                        current_minute = minute_floor
+
+                    if sample.get("ac_power_w") is not None:
+                        minute_powers.append(int(sample["ac_power_w"]))
+                    if sample.get("soc_pct") is not None:
+                        minute_soc = float(sample["soc_pct"])
+                    if sample.get("total_chg_kwh") is not None:
+                        minute_chg = float(sample["total_chg_kwh"])
+                    if sample.get("total_dis_kwh") is not None:
+                        minute_dis = float(sample["total_dis_kwh"])
+
+                    if ts // 60 != last_diag_minute:
+                        _write_diag(raw_conn, ts, sample)
+                        last_diag_minute = ts // 60
+
+                    if (now - last_flush) >= BATCH_FLUSH_SEC or len(pending) >= 40:
+                        if _flush_samples(raw_conn, pending):
+                            pending = []
+                            last_flush = now
+                        # else keep pending and retry next flush window
+
+                    _handle_probe_request(meter_db, client)
+
+                    day_key = datetime.now().strftime("%Y-%m-%d")
+                    if day_key != last_retention_day:
+                        if _flush_samples(raw_conn, pending):
+                            pending = []
+                        _retention(raw_conn, raw_path)
+                        last_retention_day = day_key
+
+                    # Aim for ~1 s tick
+                    elapsed = time.time() - loop_start
+                    sleep_for = max(0.05, 1.0 - elapsed)
+                    time.sleep(sleep_for)
+            except KeyboardInterrupt:
+                _log("marstek poller stopped (KeyboardInterrupt)")
+                stop = True
+            except Exception as exc:
+                # H3 belt: any escaped locked/busy restarts the inner loop.
+                if _is_db_locked(exc):
+                    _log(
+                        "marstek poller sqlite locked (escaped); soft-restart loop:\n"
+                        + traceback.format_exc()
+                    )
+                    _write_heartbeat_file()
+                    time.sleep(2)
+                    continue
+                _log("marstek poller fatal:\n" + traceback.format_exc())
+                raise
+    finally:
+        if pending:
+            try:
+                _flush_samples(raw_conn, pending)
+            except Exception:
+                pass
+        if client is not None:
+            client.close()
+        try:
+            raw_conn.close()
+        except Exception:
+            pass
+        try:
+            lock_fd.close()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    run_forever()

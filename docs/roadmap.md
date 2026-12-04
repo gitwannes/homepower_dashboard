@@ -73,11 +73,14 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
 
 ## PHASE 2: MODERN UI & ANALYTICS SUITE (PRESENTATION)
 - [x] Multi-page dashboard:
-      - Live (`index.php`): 2-hour pulse of 1-minute readings; Exchange / Balance / Classic (Exchange default). Exploration (`analytics.php`), period summaries (`summary.php`).
+      - Live (`index.php`): 2-hour pulse of 1-minute readings; Exchange / Balance / Classic / Phases (Exchange default). Exploration (`analytics.php`), period summaries (`summary.php`).
       - Weather (`weather.php`): explorer + Week / Month / Year / **All years** from daily/monthly **averages** (A27); Records = wind speed max, module hi/lo, radiation max.
+      - **B1** / **B1b** / **B1c** / **B1c2** / **B1d** Done: Marstek observe (`marstek_raw` + poller/watchdog), analytics/summary/top-n Battery, rich `/marstek` + collapsed 1 s graph, index hero equation + share bars + fixed palette, warehouse SOC/W snap upsert + index/analytics paint. Policy control → **B2**.
+      - **H2** Done: live ingest = two DSM minute Tasks only (`logger.py -poll` + `marstek/watchdog.sh ensure`); no boot `poller.py` Task; ensure exit `3` on recovery for DSM abnormal mail; `-v` timings. See [`deploy.md`](deploy.md).
+      - **H3** Done: poller soft-fails SQLite locked/busy; health SoT `marstek/poller.heartbeat`; Ops5 **D**/**M** warehouse-only, **W** includes `marstek_raw`. See [`architecture.md`](architecture.md) · [`deploy.md`](deploy.md).
       - Cross-navigation between hubs.
-- [x] Day Explorer on `analytics.php` (**A5b** + **A19** + **A29**):
-      - Exchange / Balance / Classic / Phases explorer: rolling presets plus calendar-day **Today** (default; chip after 24 h); day pan with arrow caps; mixed 1-min / 5-min (rule V) for ≤24 h; **>24 h / 7d = 5-min only**. View-slimmed `ajax=explorer`; cheap `ajax=range` (does not block explorer). Serial Apex mounts; compare deferred after explorer.
+- [x] Day Explorer on `analytics.php` (**A5b** + **A19** + **A29** + **A30**):
+      - Exchange / Balance / Classic / Phases explorer: rolling presets plus calendar-day **Today** (default; chip after 24 h); day pan with arrow caps; mixed 1-min / 5-min (rule V) for ≤24 h; **>24 h / 7d = 5-min only**. View-slimmed `ajax=explorer`; cheap `ajax=range` (does not block explorer). Serial Apex mounts; compare deferred after explorer. Left **W** axis re-domained on each view paint (`chart_yaxis.js`; SOC dual-axis via per-series yaxis index match + mixed line/area + `fillTo: origin`).
 - [x] Two-Day Overlay on `analytics.php` (loads after explorer; A29).
 - [x] Summary period views (`summary.php`):
       - Week, month, year, then **All years** last (lifetime bars vs live `expected_monthly` PVGIS; week/month use daily-share line; omit PVGIS when expected is 0).
@@ -92,7 +95,7 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
       - **A24 Done:** envelope rebuild requires rad above floor; WebBox archive kept.
       - **A26 Done:** `rollup.py -purge_webbox_plus4h` removes +4h `:00` Pac/rad clones from WebBox staging; then `-buildall`. Virtual 'best-day' shows composite-day kWh and integer PAC axis.
       - **A27 Done:** weather period cards use daily/monthly averages; Records = wind speed max, module hi/lo, radiation max.
-- [x] Settings (`settings.php`): admin password on first open; locked-by-default Unlock window (countdown); devices, titles, monthly expected kWh, spike cap, and night gates in `meter_history.db`. Save probes P1/SMA/WebBox/Portal and writes `*_active` (`integration_probes.py`); partial fill is atomic. Virtual kWh meters (A14) + optional Raw Meter Registers rows (A21). Encrypted full-database download and restore (`db_backup.py`); 1-min CSV export without password. See [`architecture.md`](architecture.md).
+- [x] Settings (`settings.php`): admin password on first open; locked-by-default Unlock window (countdown; Save also enabled on Unlock when any filled integration is Inactive — **H1**); devices, titles, monthly expected kWh, spike cap, and night gates in `meter_history.db`. Save probes changed/inactive live integrations concurrently with bounded timeouts (`integration_probes.py`, 25 s parent cap) and writes `*_active`; untouched active integrations keep `1`; partial fill is atomic. Virtual kWh meters (A14) + optional Raw Meter Registers rows (A21). Encrypted full-database download and restore (`db_backup.py`); 1-min CSV export without password. See [`architecture.md`](architecture.md).
 - [x] Verify analytics / summary with populated rollups (A2/A3 + operator smoke).
 
 ---
@@ -124,7 +127,7 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
 | Filenames | `power-db-D-YYYYMMDD-HHMMSS.zip` · `power-db-W-…` · `power-db-M-…` (Brussels stamp) |
 | Retention / prune | **Inside the same shell script** after writing new zips (match WLW Ops8): `find` drop dir `-maxdepth 1`, delete older **`power-db-D-*.zip`** (`-mtime +14`), **`power-db-W-*.zip`** (`+90`), **`power-db-M-*.zip`** (`+365`). Do **not** touch `wlw-db-*` or other files |
 | Format | **Plain zip** (no encrypt). Snapshot via SQLite online `.backup` (be90 shape), not SQL dump, not A9 `.backup` encrypt |
-| Zip contents | **`meter_history.db` only** (see config inventory below). **No** `.env` |
+| Zip contents | **D**/**M**: `meter_history.db` only. **W** (Sunday): also `marstek_raw.db` when present (**H3**). **No** `.env` |
 | Transport | Local write on the NAS into the drop dir (no scp) |
 | Restore | **Out of scope** for product UI — manual unzip / replace only; document briefly in deploy |
 | A9 | Settings encrypted download/restore stays separate (on-demand) |

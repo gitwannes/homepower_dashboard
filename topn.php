@@ -4,6 +4,7 @@
  * Top-N rankings + all-time records (A7).
  * Solar (default): best/worst yield from top_periods. Click -> analytics day or summary month/year.
  * Grid (metric=grid): highest net import and highest net export from daily_history / monthly_history.
+ * Battery (metric=battery): highest charge and highest discharge days (20); months when present (B1b G8).
  * Capacity peak (metric=peak): highest 10 Fluvius monthly peaks (A12); open month may use live P1.
  * Gas (metric=gas): highest volume periods. Water adds non-zero lowest periods (A11).
  * Net import is import minus export. Net export is export minus import.
@@ -19,11 +20,14 @@ require_once __DIR__ . '/site_settings.php';
 require_once __DIR__ . '/pac_quality.php';
 require_once __DIR__ . '/capacity_peak.php';
 require_once __DIR__ . '/gas_water.php';
+require_once __DIR__ . '/explorer_chart.php';
 
 $hp = hp_boot();
 hp_require_ready($hp);
 hp_publish_pac($hp['settings']);
 $dbFile = $hp['db'];
+$hpSettings = $hp['settings'];
+$hpStored = $hp['stored'];
 
 /**
  * Supported ranking metric. Any other value stays on solar yield.
@@ -31,7 +35,7 @@ $dbFile = $hp['db'];
 function topn_metric(): string
 {
     $metric = isset($_GET['metric']) ? (string)$_GET['metric'] : 'solar';
-    if (in_array($metric, ['grid', 'peak', 'gas', 'water'], true)) {
+    if (in_array($metric, ['grid', 'peak', 'gas', 'water', 'battery'], true)) {
         return $metric;
     }
     return 'solar';
@@ -314,6 +318,88 @@ function topn_grid_lists(PDO $pdo): array
 }
 
 /**
+ * Highest charge and highest discharge magnitudes (B1b G8).
+ * Days mandatory (top 20); months only when monthly_history has battery kWh.
+ * Years omitted in B1b. Today excluded from day ranks.
+ *
+ * @return array{day: array, month: array, year: array, has_months: bool}
+ */
+function topn_battery_lists(PDO $pdo): array
+{
+    $today = date('Y-m-d');
+    $dayWhere = 'date <> ? AND (battery_charge_kwh IS NOT NULL OR battery_discharge_kwh IS NOT NULL)';
+    $dayCharge = topn_net_rows(
+        $pdo,
+        "SELECT date AS period_key,
+                ROUND(COALESCE(battery_charge_kwh, 0), 3) AS import_kwh,
+                ROUND(COALESCE(battery_discharge_kwh, 0), 3) AS export_kwh,
+                ROUND(COALESCE(battery_charge_kwh, 0) - COALESCE(battery_discharge_kwh, 0), 3) AS net_kwh
+         FROM daily_history
+         WHERE $dayWhere AND battery_charge_kwh IS NOT NULL
+         ORDER BY battery_charge_kwh DESC, date ASC
+         LIMIT 20",
+        [$today]
+    );
+    $dayDischarge = topn_net_rows(
+        $pdo,
+        "SELECT date AS period_key,
+                ROUND(COALESCE(battery_charge_kwh, 0), 3) AS import_kwh,
+                ROUND(COALESCE(battery_discharge_kwh, 0), 3) AS export_kwh,
+                ROUND(COALESCE(battery_charge_kwh, 0) - COALESCE(battery_discharge_kwh, 0), 3) AS net_kwh
+         FROM daily_history
+         WHERE $dayWhere AND battery_discharge_kwh IS NOT NULL
+         ORDER BY battery_discharge_kwh DESC, date ASC
+         LIMIT 20",
+        [$today]
+    );
+    $monthCharge = [];
+    $monthDischarge = [];
+    $hasMonths = false;
+    try {
+        $probe = $pdo->query(
+            'SELECT 1 AS ok FROM monthly_history
+             WHERE battery_charge_kwh IS NOT NULL OR battery_discharge_kwh IS NOT NULL
+             LIMIT 1'
+        )->fetch(PDO::FETCH_ASSOC);
+        $hasMonths = (bool)$probe;
+    } catch (Exception $e) {
+        $hasMonths = false;
+    }
+    if ($hasMonths) {
+        $monthCharge = topn_net_rows(
+            $pdo,
+            "SELECT year_month AS period_key,
+                    ROUND(COALESCE(battery_charge_kwh, 0), 3) AS import_kwh,
+                    ROUND(COALESCE(battery_discharge_kwh, 0), 3) AS export_kwh,
+                    ROUND(COALESCE(battery_charge_kwh, 0) - COALESCE(battery_discharge_kwh, 0), 3) AS net_kwh
+             FROM monthly_history
+             WHERE battery_charge_kwh IS NOT NULL
+             ORDER BY battery_charge_kwh DESC, year_month ASC
+             LIMIT 10",
+            []
+        );
+        $monthDischarge = topn_net_rows(
+            $pdo,
+            "SELECT year_month AS period_key,
+                    ROUND(COALESCE(battery_charge_kwh, 0), 3) AS import_kwh,
+                    ROUND(COALESCE(battery_discharge_kwh, 0), 3) AS export_kwh,
+                    ROUND(COALESCE(battery_charge_kwh, 0) - COALESCE(battery_discharge_kwh, 0), 3) AS net_kwh
+             FROM monthly_history
+             WHERE battery_discharge_kwh IS NOT NULL
+             ORDER BY battery_discharge_kwh DESC, year_month ASC
+             LIMIT 10",
+            []
+        );
+    }
+    return [
+        'day' => ['import' => $dayCharge, 'export' => $dayDischarge],
+        'month' => ['import' => $monthCharge, 'export' => $monthDischarge],
+        'year' => ['import' => [], 'export' => []],
+        'has_months' => $hasMonths,
+    ];
+}
+
+/**
  * Ranked calendar years summed from daily gas or water volume.
  *
  * @return list<array{rank: int, period_key: string, m3: float}>
@@ -518,11 +604,39 @@ if (isset($_GET['ajax'])) {
             }
             $filled = 0;
             foreach ($lists as $dirs) {
+                if (!is_array($dirs)) {
+                    continue;
+                }
                 foreach ($dirs as $list) {
-                    $filled += count($list);
+                    if (is_array($list)) {
+                        $filled += count($list);
+                    }
                 }
             }
             echo json_encode(['ok' => true, 'metric' => 'grid', 'filled' => $filled, 'lists' => $lists]);
+            exit;
+        }
+
+        if ($action === 'lists' && topn_metric() === 'battery') {
+            try {
+                $lists = topn_battery_lists($pdo);
+            } catch (Exception $e) {
+                echo json_encode([
+                    'error' => 'Battery columns missing - run rollup after Marstek soak data exists',
+                    'detail' => $e->getMessage(),
+                ]);
+                exit;
+            }
+            $filled = count($lists['day']['import']) + count($lists['day']['export'])
+                + count($lists['month']['import']) + count($lists['month']['export']);
+            echo json_encode([
+                'ok' => true,
+                'metric' => 'battery',
+                'filled' => $filled,
+                'has_months' => !empty($lists['has_months']),
+                'battery_inactive' => !hp_integration_active($hpSettings, 'marstek', $hpStored),
+                'lists' => $lists,
+            ]);
             exit;
         }
 
@@ -611,12 +725,17 @@ if (isset($_GET['ajax'])) {
 
 $gasAvailable = false;
 $waterAvailable = false;
+$batteryAvailable = false;
+$batteryInactive = false;
 if (file_exists($dbFile)) {
     try {
         $availabilityPdo = new PDO('sqlite:' . $dbFile);
         $availabilityPdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $gasAvailable = gw_gas_available($availabilityPdo);
         $waterAvailable = gw_water_available($availabilityPdo);
+        $batteryAvailable = hp_battery_warehouse_available($availabilityPdo);
+        $batteryInactive = $batteryAvailable
+            && !hp_integration_active($hpSettings, 'marstek', $hpStored);
     } catch (Exception $e) {
         // Metric chips remain hidden when availability cannot be established.
     }
@@ -700,6 +819,9 @@ if (file_exists($dbFile)) {
         <div class="metric-switch" role="group" aria-label="Ranking metric">
             <button type="button" id="metric-solar" class="metric-on" aria-pressed="true" onclick="setMetric('solar')">Solar yield</button>
             <button type="button" id="metric-grid" aria-pressed="false" onclick="setMetric('grid')">Grid import / export</button>
+            <?php if ($batteryAvailable): ?>
+                <button type="button" id="metric-battery" aria-pressed="false" onclick="setMetric('battery')">Battery</button>
+            <?php endif; ?>
             <button type="button" id="metric-peak" aria-pressed="false" onclick="setMetric('peak')">Capacity peak</button>
             <?php if ($gasAvailable): ?>
                 <button type="button" id="metric-gas" aria-pressed="false" onclick="setMetric('gas')">Gas</button>
@@ -713,6 +835,11 @@ if (file_exists($dbFile)) {
             <button type="button" id="bars-registers" aria-pressed="false" onclick="setBars('registers')">Import / export</button>
             <button type="button" id="bars-net" aria-pressed="false" onclick="setBars('net')">Net</button>
         </div>
+        <?php if ($batteryAvailable && $batteryInactive): ?>
+            <span id="topnBatteryInactive" class="inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Battery inactive</span>
+        <?php else: ?>
+            <span id="topnBatteryInactive" class="is-hidden inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Battery inactive</span>
+        <?php endif; ?>
     </div>
 
     <div id="topn-warning" class="hidden text-xs text-amber-600 bg-amber-50 border border-amber-200 p-3 rounded-xl">
@@ -1062,7 +1189,7 @@ if (file_exists($dbFile)) {
         const warn = document.getElementById('records-warning');
         const blurb = document.getElementById('records-blurb');
         body.innerHTML = '';
-        if (metric === 'grid' || metric === 'gas' || metric === 'water') {
+        if (metric === 'grid' || metric === 'battery' || metric === 'gas' || metric === 'water') {
             card.classList.add('is-hidden');
             return;
         }
@@ -1138,19 +1265,20 @@ if (file_exists($dbFile)) {
             }
             return;
         }
-        if (metric === 'grid') {
+        if (metric === 'grid' || metric === 'battery') {
             const barsPart = bars === 'all' ? '' : '&bars=' + encodeURIComponent(bars);
+            const mPart = 'metric=' + metric;
             if (grain === 'day') {
                 const month = String(periodKey).slice(0, 7);
-                window.location.href = 'summary.php?metric=grid&month=' + encodeURIComponent(month) + barsPart;
+                window.location.href = 'summary.php?' + mPart + '&month=' + encodeURIComponent(month) + barsPart;
                 return;
             }
             if (grain === 'month') {
-                window.location.href = 'summary.php?metric=grid&month=' + encodeURIComponent(periodKey) + barsPart;
+                window.location.href = 'summary.php?' + mPart + '&month=' + encodeURIComponent(periodKey) + barsPart;
                 return;
             }
             if (grain === 'year') {
-                window.location.href = 'summary.php?metric=grid&year=' + encodeURIComponent(periodKey) + barsPart;
+                window.location.href = 'summary.php?' + mPart + '&year=' + encodeURIComponent(periodKey) + barsPart;
             }
             return;
         }
@@ -1269,9 +1397,11 @@ if (file_exists($dbFile)) {
      * @returns {{series: Array<{name: string, data: number[]}>, colors: string[]}}
      */
     function gridRankSeries(rows) {
+        const aName = metric === 'battery' ? 'Charge (kWh)' : 'Import (kWh)';
+        const bName = metric === 'battery' ? 'Discharge (kWh)' : 'Export (kWh)';
         const all = [
-            { name: 'Import (kWh)', data: rows.map((r) => r.import_kwh), color: '#2563eb' },
-            { name: 'Export (kWh)', data: rows.map((r) => r.export_kwh), color: '#10b981' },
+            { name: aName, data: rows.map((r) => r.import_kwh), color: metric === 'battery' ? '#0ea5e9' : '#2563eb' },
+            { name: bName, data: rows.map((r) => r.export_kwh), color: metric === 'battery' ? '#f59e0b' : '#10b981' },
             { name: 'Net (kWh)', data: rows.map((r) => r.net_kwh), color: '#eab308' }
         ];
         const picked = bars === 'registers' ? all.slice(0, 2) : (bars === 'net' ? all.slice(2) : all);
@@ -1343,27 +1473,32 @@ if (file_exists($dbFile)) {
     function paintPeakCards() {
         const peakOnly = metric === 'peak';
         const gasOnly = metric === 'gas';
+        const battOnly = metric === 'battery';
+        const hideYears = peakOnly || battOnly;
         document.getElementById('card-day-best').classList.toggle('is-hidden', peakOnly);
         document.getElementById('card-day-worst').classList.toggle('is-hidden', peakOnly || gasOnly);
         document.getElementById('card-month-worst').classList.toggle('is-hidden', peakOnly || gasOnly);
-        document.getElementById('card-year-best').classList.toggle('is-hidden', peakOnly);
-        document.getElementById('card-year-worst').classList.toggle('is-hidden', peakOnly || gasOnly);
+        document.getElementById('card-year-best').classList.toggle('is-hidden', hideYears);
+        document.getElementById('card-year-worst').classList.toggle('is-hidden', hideYears || gasOnly);
         document.getElementById('card-month-best').classList.toggle('lg:col-span-2', peakOnly);
     }
 
     function paintCopy() {
         const solarBtn = document.getElementById('metric-solar');
         const gridBtn = document.getElementById('metric-grid');
+        const battBtn = document.getElementById('metric-battery');
         const peakBtn = document.getElementById('metric-peak');
         const gasBtn = document.getElementById('metric-gas');
         const waterBtn = document.getElementById('metric-water');
         solarBtn.classList.toggle('metric-on', metric === 'solar');
         gridBtn.classList.toggle('metric-on', metric === 'grid');
+        if (battBtn) battBtn.classList.toggle('metric-on', metric === 'battery');
         peakBtn.classList.toggle('metric-on', metric === 'peak');
         if (gasBtn) gasBtn.classList.toggle('metric-on', metric === 'gas');
         if (waterBtn) waterBtn.classList.toggle('metric-on', metric === 'water');
         solarBtn.setAttribute('aria-pressed', metric === 'solar' ? 'true' : 'false');
         gridBtn.setAttribute('aria-pressed', metric === 'grid' ? 'true' : 'false');
+        if (battBtn) battBtn.setAttribute('aria-pressed', metric === 'battery' ? 'true' : 'false');
         peakBtn.setAttribute('aria-pressed', metric === 'peak' ? 'true' : 'false');
         if (gasBtn) gasBtn.setAttribute('aria-pressed', metric === 'gas' ? 'true' : 'false');
         if (waterBtn) waterBtn.setAttribute('aria-pressed', metric === 'water' ? 'true' : 'false');
@@ -1397,6 +1532,20 @@ if (file_exists($dbFile)) {
             summary.href = 'summary.php?metric=peak';
             document.getElementById('title-month-best').textContent = 'Highest Capacity peak months';
             document.getElementById('sub-month-best').textContent = 'Top 10 by monthly peak (kW). Open month may show live P1.';
+            return;
+        }
+        if (metric === 'battery') {
+            document.getElementById('topn-title').textContent = 'Battery charge / discharge rankings';
+            document.getElementById('topn-blurb').textContent = 'Highest charge and highest discharge days (20); months when rollups exist. Today excluded. Click a bar to open Summary.';
+            summary.href = 'summary.php?metric=battery' + barsPart;
+            document.getElementById('title-day-best').textContent = 'Highest charge days';
+            document.getElementById('sub-day-best').textContent = 'Top 20 by charge kWh. Bars: charge, discharge, net (yellow). Today excluded.';
+            document.getElementById('title-day-worst').textContent = 'Highest discharge days';
+            document.getElementById('sub-day-worst').textContent = 'Top 20 by discharge kWh. Bars: charge, discharge, net (yellow). Today excluded.';
+            document.getElementById('title-month-best').textContent = 'Highest charge months';
+            document.getElementById('sub-month-best').textContent = 'Top 10 by charge kWh when monthly battery rollups exist.';
+            document.getElementById('title-month-worst').textContent = 'Highest discharge months';
+            document.getElementById('sub-month-worst').textContent = 'Top 10 by discharge kWh when monthly battery rollups exist.';
             return;
         }
         if (metric === 'grid') {
@@ -1441,6 +1590,7 @@ if (file_exists($dbFile)) {
         let data;
         let q = 'topn.php?ajax=lists';
         if (metric === 'grid') q = 'topn.php?ajax=lists&metric=grid';
+        if (metric === 'battery') q = 'topn.php?ajax=lists&metric=battery';
         if (metric === 'peak') q = 'topn.php?ajax=lists&metric=peak';
         if (metric === 'gas' || metric === 'water') q = 'topn.php?ajax=lists&metric=' + metric;
         try {
@@ -1455,14 +1605,23 @@ if (file_exists($dbFile)) {
             warn.textContent = data.error
                 || (metric === 'grid'
                     ? 'No grid import / export on the rollups yet.'
-                    : (metric === 'peak'
-                        ? 'No Fluvius Capacity peak months yet. Import a piekvermogen CSV (electricity EAN on Settings).'
-                        : ((metric === 'gas' || metric === 'water')
-                            ? 'No ' + metric + ' volume history yet.'
-                            : 'No ranking data yet. Run python3 rollup.py -buildall (or -daily).')));
+                    : (metric === 'battery'
+                        ? 'No battery charge / discharge on the rollups yet.'
+                        : (metric === 'peak'
+                            ? 'No Fluvius Capacity peak months yet. Import a piekvermogen CSV (electricity EAN on Settings).'
+                            : ((metric === 'gas' || metric === 'water')
+                                ? 'No ' + metric + ' volume history yet.'
+                                : 'No ranking data yet. Run python3 rollup.py -buildall (or -daily).'))));
             warn.classList.remove('hidden');
             if (metric === 'peak') {
                 renderRankChart('chart-month-best', 'month', 'best', [], '#d97706', 'Capacity peak (kW)');
+                return;
+            }
+            if (metric === 'battery') {
+                renderGridRankChart('chart-day-best', 'day', []);
+                renderGridRankChart('chart-day-worst', 'day', []);
+                renderGridRankChart('chart-month-best', 'month', []);
+                renderGridRankChart('chart-month-worst', 'month', []);
                 return;
             }
             if (metric === 'gas' || metric === 'water') {
@@ -1489,6 +1648,22 @@ if (file_exists($dbFile)) {
         const L = data.lists;
         if (metric === 'peak') {
             renderRankChart('chart-month-best', 'month', 'best', L.month.best, '#d97706', 'Capacity peak (kW)');
+            return;
+        }
+        if (metric === 'battery') {
+            const inactiveChip = document.getElementById('topnBatteryInactive');
+            if (inactiveChip) {
+                inactiveChip.classList.toggle('is-hidden', !data.battery_inactive);
+            }
+            const hasMonths = !!data.has_months;
+            document.getElementById('card-month-best').classList.toggle('is-hidden', !hasMonths);
+            document.getElementById('card-month-worst').classList.toggle('is-hidden', !hasMonths);
+            renderGridRankChart('chart-day-best', 'day', L.day.import);
+            renderGridRankChart('chart-day-worst', 'day', L.day.export);
+            if (hasMonths) {
+                renderGridRankChart('chart-month-best', 'month', L.month.import);
+                renderGridRankChart('chart-month-worst', 'month', L.month.export);
+            }
             return;
         }
         if (metric === 'grid') {
@@ -1523,7 +1698,11 @@ if (file_exists($dbFile)) {
 
     function paintBars() {
         const wrap = document.getElementById('bars-wrap');
-        wrap.classList.toggle('is-hidden', metric !== 'grid');
+        wrap.classList.toggle('is-hidden', metric !== 'grid' && metric !== 'battery');
+        const regBtn = document.getElementById('bars-registers');
+        if (regBtn) {
+            regBtn.textContent = metric === 'battery' ? 'Charge / discharge' : 'Import / export';
+        }
         ['all', 'registers', 'net'].forEach((id) => {
             const btn = document.getElementById('bars-' + id);
             const on = bars === id;
@@ -1542,7 +1721,7 @@ if (file_exists($dbFile)) {
     }
 
     function setMetric(next) {
-        const chosen = ['grid', 'peak', 'gas', 'water'].includes(next) ? next : 'solar';
+        const chosen = ['grid', 'peak', 'gas', 'water', 'battery'].includes(next) ? next : 'solar';
         if (chosen === metric) return;
         metric = chosen;
         writeViewUrl();
@@ -1562,7 +1741,7 @@ if (file_exists($dbFile)) {
     document.addEventListener('DOMContentLoaded', () => {
         const params0 = new URLSearchParams(window.location.search);
         const m0 = params0.get('metric');
-        metric = ['grid', 'peak', 'gas', 'water'].includes(m0) ? m0 : 'solar';
+        metric = ['grid', 'peak', 'gas', 'water', 'battery'].includes(m0) ? m0 : 'solar';
         const bars0 = params0.get('bars');
         bars = bars0 === 'registers' || bars0 === 'net' ? bars0 : 'all';
         loadRecords();

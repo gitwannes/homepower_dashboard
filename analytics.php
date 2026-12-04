@@ -17,6 +17,11 @@ hp_publish_pac($hp['settings']);
 $dbFile = $hp['db'];
 $chartView = hp_chart_view();
 $explorerWindow = hp_explorer_window();
+$hpSettings = $hp['settings'];
+$hpStored = $hp['stored'] ?? null;
+$marstekConfigured = hp_integration_filled($hpSettings, 'marstek');
+$marstekActive = hp_integration_active($hpSettings, 'marstek', is_array($hpStored) ? $hpStored : null);
+$hpPalette = hp_chart_palette();
 
 if (isset($_GET['ajax'])) {
     header('Content-Type: application/json');
@@ -114,6 +119,16 @@ if (isset($_GET['ajax'])) {
             ];
             $phases = $payload['phases'] ?? ['l1' => [], 'l2' => [], 'l3' => []];
             $hasPhases = hp_phases_series_has_data($phases);
+            $hasBattery = !empty($payload['has_battery']);
+            $batterySeries = $hasBattery ? ($payload['battery'] ?? []) : [];
+            $socSeries = $hasBattery ? ($payload['soc'] ?? []) : [];
+            $marstekActiveNow = hp_integration_active(
+                $hp['settings'],
+                'marstek',
+                is_array($hp['stored'] ?? null) ? $hp['stored'] : null
+            );
+            // B1b Q8a/b: show history when range has battery data; chip when inactive.
+            $batteryInactive = $hasBattery && !$marstekActiveNow;
             $emptyBal = [
                 'self_sufficient' => [],
                 'grid' => [],
@@ -133,11 +148,15 @@ if (isset($_GET['ajax'])) {
                 'view' => $view,
                 'five_min_only' => $fiveMinOnly,
                 'has_phases' => $hasPhases,
+                'has_battery' => $hasBattery,
+                'battery_inactive' => $batteryInactive,
                 'utility' => $utility,
                 'balance' => $emptyBal,
                 'tip_bands' => $emptyBal,
                 'classic' => $emptyClassic,
                 'phases' => $emptyPhases,
+                'battery' => $batterySeries,
+                'soc' => $socSeries,
                 'sources' => [],
             ];
             if ($view === 'balance') {
@@ -200,12 +219,26 @@ if (isset($_GET['ajax'])) {
                 "SELECT strftime('%H:%M', timestamp) as time_slot,
                         CAST(strftime('%H', timestamp) AS INTEGER) as hh,
                         solar_power_w, solar_radiation, grid_power_w,
-                        grid_import_kwh, grid_export_kwh
+                        grid_import_kwh, grid_export_kwh,
+                        battery_power_w
                  FROM history_5min
                  WHERE timestamp LIKE ?
                  ORDER BY timestamp ASC"
             );
-            $stmt->execute([$date . '%']);
+            try {
+                $stmt->execute([$date . '%']);
+            } catch (Throwable $e) {
+                $stmt = $pdo->prepare(
+                    "SELECT strftime('%H:%M', timestamp) as time_slot,
+                            CAST(strftime('%H', timestamp) AS INTEGER) as hh,
+                            solar_power_w, solar_radiation, grid_power_w,
+                            grid_import_kwh, grid_export_kwh
+                     FROM history_5min
+                     WHERE timestamp LIKE ?
+                     ORDER BY timestamp ASC"
+                );
+                $stmt->execute([$date . '%']);
+            }
             while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
                 $slot = $row['time_slot'];
                 if (!array_key_exists($slot, $production)) {
@@ -225,7 +258,9 @@ if (isset($_GET['ajax'])) {
                     $row['grid_import_kwh'],
                     $row['grid_export_kwh']
                 );
-                $parts = hp_balance_parts($solarW, $gridNet);
+                $battRaw = $row['battery_power_w'] ?? null;
+                $battW = ($battRaw === null || $battRaw === '') ? null : (float)$battRaw;
+                $parts = hp_balance_parts($solarW, $gridNet, $battW);
                 if ($parts === null || $parts['consumption'] === null) {
                     continue;
                 }
@@ -323,7 +358,8 @@ $defaultCompare2 = $twoDaysAgo;
     <title>Historical Analytics | Energy Dashboard</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
-    <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+    <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
+    <script src="chart_yaxis.js?v=a30j"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -456,6 +492,7 @@ $defaultCompare2 = $twoDaysAgo;
                         <button type="button" id="day-view-classic" class="<?= $chartView === 'classic' ? 'metric-on' : '' ?>" aria-pressed="<?= $chartView === 'classic' ? 'true' : 'false' ?>" onclick="setDayChartView('classic')">Classic</button>
                         <button type="button" id="day-view-phases" class="is-hidden <?= $chartView === 'phases' ? 'metric-on' : '' ?>" aria-pressed="<?= $chartView === 'phases' ? 'true' : 'false' ?>" onclick="setDayChartView('phases')">Phases</button>
                     </div>
+                    <span id="explorerBatteryInactive" class="is-hidden inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Battery inactive</span>
                 </div>
             </div>
             <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chart range">
@@ -476,25 +513,37 @@ $defaultCompare2 = $twoDaysAgo;
                 <span id="explorerWindowLabel" class="text-[11px] text-slate-500 font-mono ml-1"></span>
             </div>
             <div id="explorerBalanceLegend" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'balance' ? '' : 'is-hidden' ?>">
-                <span class="inline-flex items-center gap-1.5 text-blue-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span> Self-sufficient</span>
-                <span class="inline-flex items-center gap-1.5 text-violet-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-violet-600"></span> Grid</span>
-                <span class="inline-flex items-center gap-1.5 text-emerald-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Surplus</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['self'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['self'], ENT_QUOTES, 'UTF-8') ?>"></span> Self-sufficient</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"></span> Grid</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"></span> Surplus</span>
                 <span class="inline-flex items-center gap-1.5 text-slate-600 font-medium" title="Self-sufficient + Grid (tooltip)">
-                    <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#3b82f6 50%,#7c3aed 50%)"></span> Consumption
+                    <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,<?= htmlspecialchars($hpPalette['self'], ENT_QUOTES, 'UTF-8') ?> 50%,<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?> 50%)"></span> Consumption
                 </span>
                 <span class="inline-flex items-center gap-1.5 text-slate-600 font-medium" title="Self-sufficient + Surplus (tooltip)">
-                    <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,#3b82f6 50%,#10b981 50%)"></span> Production
+                    <span class="w-2.5 h-2.5 rounded-full inline-block" style="background:linear-gradient(90deg,<?= htmlspecialchars($hpPalette['self'], ENT_QUOTES, 'UTF-8') ?> 50%,<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?> 50%)"></span> Production
                 </span>
+                <span class="js-batt-legend is-hidden inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery</span>
+                <span class="js-soc-legend is-hidden inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
             </div>
             <div id="explorerExchangeLegend" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'exchange' ? '' : 'is-hidden' ?>">
-                <span class="inline-flex items-center gap-1.5 text-violet-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-violet-600"></span> Grid</span>
-                <span class="inline-flex items-center gap-1.5 text-emerald-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Surplus</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"></span> Grid</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"></span> Surplus</span>
+                <span class="js-batt-legend is-hidden inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery (+ charge / - discharge)</span>
+                <span class="js-soc-legend is-hidden inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
             </div>
             <div id="explorerPhasesLegend" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'phases' ? '' : 'is-hidden' ?>">
-                <span class="inline-flex items-center gap-1.5 text-slate-500 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-slate-400/50"></span> Sum</span>
-                <span class="inline-flex items-center gap-1.5 text-indigo-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-indigo-500"></span> L1</span>
-                <span class="inline-flex items-center gap-1.5 text-amber-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-amber-500"></span> L2</span>
-                <span class="inline-flex items-center gap-1.5 text-rose-600 font-medium"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span> L3</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"></span> Sum</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"></span> L1</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"></span> L2</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"></span> L3</span>
+                <span class="js-batt-legend is-hidden inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery</span>
+                <span class="js-soc-legend is-hidden inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
+            </div>
+            <div id="explorerClassicLegend" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'classic' ? '' : 'is-hidden' ?>">
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"></span> Home</span>
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"></span> Solar</span>
+                <span class="js-batt-legend is-hidden inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery</span>
+                <span class="js-soc-legend is-hidden inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
             </div>
         </div>
         <div id="chart-intraday" class="w-full h-[400px]"></div>
@@ -566,6 +615,7 @@ $defaultCompare2 = $twoDaysAgo;
     lucide.createIcons();
 
     const TODAY_ISO = <?= json_encode($today) ?>;
+    const HP = <?= json_encode($hpPalette, JSON_UNESCAPED_SLASHES) ?>;
 
     let chartIntraday = null;
     let chartCompare = null;
@@ -862,9 +912,303 @@ $defaultCompare2 = $twoDaysAgo;
         const balLeg = document.getElementById('explorerBalanceLegend');
         const exLeg = document.getElementById('explorerExchangeLegend');
         const phLeg = document.getElementById('explorerPhasesLegend');
+        const clsLeg = document.getElementById('explorerClassicLegend');
         if (balLeg) balLeg.classList.toggle('is-hidden', dayChartView !== 'balance');
         if (exLeg) exLeg.classList.toggle('is-hidden', dayChartView !== 'exchange');
         if (phLeg) phLeg.classList.toggle('is-hidden', dayChartView !== 'phases');
+        if (clsLeg) clsLeg.classList.toggle('is-hidden', dayChartView !== 'classic');
+        paintExplorerBatteryChrome(explorerPayload);
+    }
+
+    /**
+     * B1b: show Battery/SOC legend bits and the inactive chip from explorer payload.
+     *
+     * @param {object|null} payload
+     */
+    function paintExplorerBatteryChrome(payload) {
+        const hasBatt = !!(payload && payload.has_battery);
+        const inactive = !!(payload && payload.battery_inactive);
+        const chip = document.getElementById('explorerBatteryInactive');
+        if (chip) {
+            chip.classList.toggle('is-hidden', !(hasBatt && inactive));
+        }
+        document.querySelectorAll('.js-batt-legend, .js-soc-legend').forEach(function (el) {
+            el.classList.toggle('is-hidden', !hasBatt);
+        });
+    }
+
+    /**
+     * Omit null / non-finite y (Apex blanks bipolar lines peppered with nulls).
+     *
+     * @param {Array<{x:number,y:number|null}>|null|undefined} points
+     * @returns {Array<{x:number,y:number}>}
+     */
+    function finiteXyBattery(points) {
+        const out = [];
+        if (!Array.isArray(points)) {
+            return out;
+        }
+        for (let i = 0; i < points.length; i++) {
+            const p = points[i];
+            if (!p || p.x === null || p.x === undefined) {
+                continue;
+            }
+            if (p.y === null || p.y === undefined || !Number.isFinite(Number(p.y))) {
+                continue;
+            }
+            out.push({ x: p.x, y: Number(p.y) });
+        }
+        return out;
+    }
+
+    /**
+     * Append Battery (W, L6) + SOC (% secondary axis) to explorer Apex options.
+     *
+     * @param {object} options
+     * @param {object} data explorer payload
+     * @returns {object}
+     */
+    function appendBatterySocSeries(options, data) {
+        if (!options || !data || !data.has_battery) {
+            return options;
+        }
+        const battPts = finiteXyBattery(data.battery);
+        const socPts = finiteXyBattery(data.soc);
+        if (!battPts.length && !socPts.length) {
+            return options;
+        }
+        if (!Array.isArray(options.series)) {
+            options.series = [];
+        }
+        if (!Array.isArray(options.colors)) {
+            options.colors = [];
+        }
+        const n0 = options.series.length;
+        const strokeW = [];
+        const fillOp = [];
+        // Apex mixed: chart.type must be line + per-series type. Battery/SOC use
+        // stroke-only area (line type often marker-only here). Axis: chart_yaxis.js.
+        const wasArea = !!(options.chart && options.chart.type === 'area');
+        const wasStacked = !!(options.chart && options.chart.stacked);
+        if (!options.chart) {
+            options.chart = {};
+        }
+        options.chart.type = 'line';
+        // Preserve existing stroke widths / fill opacities when present.
+        const prevStroke = (options.stroke && options.stroke.width);
+        const prevFill = (options.fill && options.fill.opacity);
+        for (let i = 0; i < n0; i++) {
+            const s = options.series[i];
+            if (s) {
+                delete s.yaxisIndex;
+                if (!s.type) {
+                    // Bands stay area; classic/phase lines stay line.
+                    if (wasArea || s.name === 'Sum' || s.name === 'Self-sufficient'
+                        || s.name === 'Grid' || s.name === 'Surplus') {
+                        s.type = 'area';
+                    } else {
+                        s.type = 'line';
+                    }
+                } else if (wasArea && s.type !== 'line') {
+                    s.type = 'area';
+                }
+            }
+            const band = !!(s && s.type === 'area');
+            if (Array.isArray(prevStroke)) {
+                strokeW.push(prevStroke[i] !== undefined ? prevStroke[i] : (band ? 0 : 2));
+            } else if (typeof prevStroke === 'number') {
+                strokeW.push(band ? prevStroke : (prevStroke > 0 ? prevStroke : 2));
+            } else {
+                strokeW.push(band ? 0 : 2);
+            }
+            if (Array.isArray(prevFill)) {
+                fillOp.push(prevFill[i] !== undefined ? prevFill[i] : (band ? (wasStacked ? 0.75 : 0.55) : 1));
+            } else if (typeof prevFill === 'number') {
+                fillOp.push(band ? prevFill : 0);
+            } else {
+                fillOp.push(band ? (wasStacked ? 0.75 : 0.55) : 1);
+            }
+        }
+        // Apex mixed: type:line often paints markers only (no path) beside area bands.
+        // Stroke-only area (fill opacity 0) draws a continuous line. Own stack group so
+        // Balance stacked bands are not polluted by Battery W.
+        if (wasStacked) {
+            for (let i = 0; i < n0; i++) {
+                const s = options.series[i];
+                if (s && !s.group) {
+                    s.group = 'hp_balance';
+                }
+            }
+        }
+        if (battPts.length) {
+            options.series.push({
+                name: 'Battery',
+                type: 'area',
+                group: 'hp_overlay',
+                data: battPts
+            });
+            options.colors.push(HP.battery);
+            strokeW.push(2);
+            // Tiny fill: opacity 0 can make Apex drop the whole area path (no stroke).
+            fillOp.push(0.06);
+        }
+        if (socPts.length) {
+            options.series.push({
+                name: 'SOC',
+                type: 'area',
+                group: 'hp_overlay',
+                data: socPts
+            });
+            options.colors.push(HP.soc);
+            strokeW.push(2);
+            fillOp.push(0.06);
+        }
+        options.stroke = Object.assign({}, options.stroke || {}, {
+            show: true,
+            curve: (options.stroke && options.stroke.curve) ? options.stroke.curve : 'smooth',
+            width: strokeW
+        });
+        options.fill = Object.assign({}, options.fill || {}, {
+            type: 'solid',
+            opacity: fillOp
+        });
+        options.markers = { size: 0, hover: { sizeOffset: 2 } };
+        if (!options.plotOptions) {
+            options.plotOptions = {};
+        }
+        options.plotOptions.area = Object.assign({}, options.plotOptions.area || {}, {
+            fillTo: 'origin'
+        });
+        const yLeft = Array.isArray(options.yaxis) ? options.yaxis[0] : options.yaxis;
+        const ySoc = {
+            opposite: true,
+            min: 0,
+            max: 100,
+            tickAmount: 5,
+            labels: {
+                formatter: function (val) {
+                    if (val === null || val === undefined || !Number.isFinite(Number(val))) return '';
+                    return Number(val).toFixed(0) + '%';
+                },
+                style: { fontSize: '10px', colors: HP.soc }
+            },
+            title: {
+                text: 'SOC %',
+                style: { color: HP.soc, fontSize: '11px' }
+            }
+        };
+        if (socPts.length) {
+            // Placeholder; hpApplyExplorerPowerYAxis expands to one yaxis per series.
+            options.yaxis = [yLeft || {}, ySoc];
+            decorateSocTooltip(options);
+        } else if (yLeft) {
+            options.yaxis = yLeft;
+        }
+        return options;
+    }
+
+    /**
+     * Apex shared tooltip: SOC uses %, power series keep W.
+     *
+     * @param {object} options
+     * @returns {void}
+     */
+    function decorateSocTooltip(options) {
+        if (!options.tooltip) {
+            options.tooltip = {};
+        }
+        // Custom HTML tooltips (Balance / Phases) already build their own body.
+        if (typeof options.tooltip.custom === 'function') {
+            return;
+        }
+        const prevY = options.tooltip.y;
+        const prevFmt = (prevY && typeof prevY.formatter === 'function') ? prevY.formatter : null;
+        options.tooltip.y = Object.assign({}, (prevY && typeof prevY === 'object') ? prevY : {}, {
+            formatter: function (val, opts) {
+                const name = opts && opts.w && opts.w.globals && opts.seriesIndex != null
+                    ? opts.w.globals.seriesNames[opts.seriesIndex]
+                    : '';
+                if (name === 'SOC') {
+                    if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+                        return '';
+                    }
+                    return Number(val).toFixed(1) + '%';
+                }
+                if (prevFmt) {
+                    return prevFmt(val, opts);
+                }
+                if (val === null || val === undefined) {
+                    return '';
+                }
+                return Math.round(Number(val)) + ' W';
+            }
+        });
+        options.tooltip.y.title = {
+            formatter: function (seriesName) {
+                if (seriesName === 'SOC') {
+                    return 'State of Charge (%)';
+                }
+                return seriesName;
+            }
+        };
+    }
+
+    /**
+     * HTML title= on Apex SOC axis title after paint.
+     *
+     * @param {Element|null} host
+     * @returns {void}
+     */
+    function tagSocAxisTitle(host) {
+        if (!host) {
+            return;
+        }
+        const nodes = host.querySelectorAll('.apexcharts-yaxis-title-text');
+        for (let i = 0; i < nodes.length; i++) {
+            const el = nodes[i];
+            const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (t === 'SOC %' || t.indexOf('SOC') === 0) {
+                el.setAttribute('title', 'State of Charge (%)');
+            }
+        }
+    }
+
+    /**
+     * Append Battery / SOC rows to a custom Apex tooltip body (by series name).
+     *
+     * @param {object} w Apex w
+     * @param {number} dataPointIndex
+     * @returns {string} HTML fragment
+     */
+    function batterySocTooltipRows(w, dataPointIndex) {
+        if (!w || !w.globals || !Array.isArray(w.globals.seriesNames)) {
+            return '';
+        }
+        const names = w.globals.seriesNames;
+        let html = '';
+        for (let i = 0; i < names.length; i++) {
+            const name = names[i];
+            if (name !== 'Battery' && name !== 'SOC') {
+                continue;
+            }
+            const arr = w.globals.series[i];
+            const raw = arr ? arr[dataPointIndex] : null;
+            let label = name;
+            let text = '-';
+            let color = name === 'SOC' ? HP.soc : HP.battery;
+            if (name === 'SOC') {
+                label = 'State of Charge (%)';
+                if (raw !== null && raw !== undefined && Number.isFinite(Number(raw))) {
+                    text = Number(raw).toFixed(1) + '%';
+                }
+            } else if (raw !== null && raw !== undefined && Number.isFinite(Number(raw))) {
+                text = Math.round(Number(raw)) + ' W';
+            }
+            html += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0">'
+                + '<span style="width:8px;height:8px;border-radius:50%;background:' + color + '"></span>'
+                + '<span>' + label + ': <strong>' + text + '</strong></span></div>';
+        }
+        return html;
     }
 
     function setDayChartView(view) {
@@ -1100,7 +1444,7 @@ $defaultCompare2 = $twoDaysAgo;
                     redrawOnParentResize: true,
                     redrawOnWindowResize: true
                 },
-                colors: ['#7c3aed', '#10b981'],
+                colors: [HP.grid, HP.surplus],
                 dataLabels: { enabled: false },
                 stroke: { curve: 'smooth', width: 0 },
                 fill: { type: 'solid', opacity: 0.55 },
@@ -1153,7 +1497,7 @@ $defaultCompare2 = $twoDaysAgo;
                     redrawOnParentResize: true,
                     redrawOnWindowResize: true
                 },
-                colors: ['#3b82f6', '#7c3aed', '#10b981'],
+                colors: [HP.self, HP.grid, HP.surplus],
                 dataLabels: { enabled: false },
                 // HW-like silk edges on stacked bands (Classic stays straight).
                 stroke: { curve: 'smooth', width: 0 },
@@ -1176,11 +1520,11 @@ $defaultCompare2 = $twoDaysAgo;
                             : '';
                         const source = (src[i] && src[i].source) ? src[i].source : '';
                         const rows = [
-                            ['Self-sufficient', yPoint(tipSelf, i), '#3b82f6'],
-                            ['Grid', yPoint(tipGrid, i), '#7c3aed'],
-                            ['Surplus', yPoint(tipSurp, i), '#10b981'],
-                            ['Consumption', yPoint(tipCons, i), 'linear-gradient(90deg,#3b82f6 50%,#7c3aed 50%)'],
-                            ['Production', yPoint(tipProd, i), 'linear-gradient(90deg,#3b82f6 50%,#10b981 50%)']
+                            ['Self-sufficient', yPoint(tipSelf, i), HP.self],
+                            ['Grid', yPoint(tipGrid, i), HP.grid],
+                            ['Surplus', yPoint(tipSurp, i), HP.surplus],
+                            ['Consumption', yPoint(tipCons, i), 'linear-gradient(90deg,' + HP.self + ' 50%,' + HP.grid + ' 50%)'],
+                            ['Production', yPoint(tipProd, i), 'linear-gradient(90deg,' + HP.self + ' 50%,' + HP.surplus + ' 50%)']
                         ];
                         let body = '';
                         for (let r = 0; r < rows.length; r++) {
@@ -1188,6 +1532,7 @@ $defaultCompare2 = $twoDaysAgo;
                                 + '<span style="width:8px;height:8px;border-radius:50%;background:' + rows[r][2] + '"></span>'
                                 + '<span>' + rows[r][0] + ': <strong>' + fmt(rows[r][1]) + '</strong></span></div>';
                         }
+                        body += batterySocTooltipRows(w, i);
                         return '<div style="padding:8px 10px;font-size:12px">'
                             + '<div style="margin-bottom:4px;font-weight:600">' + when
                             + (source ? ' <span style="color:#64748b">(' + source + ')</span>' : '')
@@ -1273,7 +1618,7 @@ $defaultCompare2 = $twoDaysAgo;
                     redrawOnParentResize: true,
                     redrawOnWindowResize: true
                 },
-                colors: ['#94a3b8', '#6366f1', '#f59e0b', '#f43f5e'],
+                colors: [HP.phase_sum, HP.phase_l1, HP.phase_l2, HP.phase_l3],
                 dataLabels: { enabled: false },
                 stroke: { curve: 'straight', width: [1, 2, 2, 2] },
                 fill: { type: 'solid', opacity: [0.18, 1, 1, 1] },
@@ -1301,10 +1646,10 @@ $defaultCompare2 = $twoDaysAgo;
                         const y2 = w.globals.series[2] ? w.globals.series[2][i] : null;
                         const y3 = w.globals.series[3] ? w.globals.series[3][i] : null;
                         const rows = [
-                            ['Sum', ySum, '#94a3b8'],
-                            ['L1', y1, '#6366f1'],
-                            ['L2', y2, '#f59e0b'],
-                            ['L3', y3, '#f43f5e']
+                            ['Sum', ySum, HP.phase_sum],
+                            ['L1', y1, HP.phase_l1],
+                            ['L2', y2, HP.phase_l2],
+                            ['L3', y3, HP.phase_l3]
                         ];
                         let body = '';
                         for (let r = 0; r < rows.length; r++) {
@@ -1312,6 +1657,7 @@ $defaultCompare2 = $twoDaysAgo;
                                 + '<span style="width:8px;height:8px;border-radius:50%;background:' + rows[r][2] + '"></span>'
                                 + '<span>' + rows[r][0] + ': <strong>' + fmt(rows[r][1]) + '</strong></span></div>';
                         }
+                        body += batterySocTooltipRows(w, i);
                         return '<div style="padding:8px 10px;font-size:12px">'
                             + '<div style="margin-bottom:4px;font-weight:600">' + when + '</div>'
                             + body + '</div>';
@@ -1335,7 +1681,7 @@ $defaultCompare2 = $twoDaysAgo;
                     redrawOnParentResize: true,
                     redrawOnWindowResize: true
                 },
-                colors: ['#4f46e5', '#f59e0b'],
+                colors: [HP.home, HP.solar],
                 dataLabels: { enabled: false },
                 stroke: { curve: 'straight', width: 2 },
                 xaxis: xaxisCommon,
@@ -1349,6 +1695,26 @@ $defaultCompare2 = $twoDaysAgo;
                     y: { formatter: (val) => (val === null || val === undefined) ? '' : `${val} W` }
                 }
             };
+        }
+        appendBatterySocSeries(options, data);
+        // A30/B1d: left W domain; dual-axis via one yaxis per series + fixed min/max.
+        if (typeof hpApplyExplorerPowerYAxis === 'function') {
+            let hasBattOverlay = false;
+            if (Array.isArray(options.series)) {
+                for (let si = 0; si < options.series.length; si++) {
+                    if (options.series[si] && options.series[si].name === 'Battery') {
+                        hasBattOverlay = true;
+                        break;
+                    }
+                }
+            }
+            // Balance/Classic bands stay >=0 as data; open left axis below 0 when Battery L6 is present.
+            const nonNeg = (dayChartView === 'balance' || dayChartView === 'classic') && !hasBattOverlay;
+            hpApplyExplorerPowerYAxis(options, {
+                stacked: dayChartView === 'balance',
+                nonNegative: nonNeg,
+                forceZero: !nonNeg
+            });
         }
         if (chartIntraday) {
             chartIntraday.destroy();
@@ -1364,6 +1730,7 @@ $defaultCompare2 = $twoDaysAgo;
                 if (chartIntraday && typeof chartIntraday.windowResize === 'function') {
                     chartIntraday.windowResize();
                 }
+                tagSocAxisTitle(host);
                 syncExplorerUrl();
             });
         } catch (err) {
@@ -1587,7 +1954,7 @@ $defaultCompare2 = $twoDaysAgo;
                     redrawOnParentResize: true,
                     redrawOnWindowResize: true
                 },
-                colors: ['#4f46e5', '#f59e0b'],
+                colors: [HP.home, HP.solar],
                 xaxis: { type: 'category', categories: data.categories, labels: timeAxisLabels },
                 tooltip: {
                     custom: function (opts) {

@@ -82,18 +82,20 @@ function hp_grid_net_w($gridPowerW, $importKwh, $exportKwh): ?float
 }
 
 /**
- * Balance band watts from solar and signed grid net.
- * Returns null when neither channel has a sample.
+ * Balance band watts from solar, signed grid net, and optional battery (L6).
+ * House load = solar + grid_net - battery_w (charge +, discharge -).
+ * Returns null when neither solar nor grid has a sample.
  *
  * @return array{
  *   production: float|null,
  *   consumption: float|null,
  *   self_sufficient: float|null,
  *   grid: float|null,
- *   surplus: float|null
+ *   surplus: float|null,
+ *   house_load: float|null
  * }|null
  */
-function hp_balance_parts(?float $solarW, ?float $gridNetW): ?array
+function hp_balance_parts(?float $solarW, ?float $gridNetW, ?float $batteryW = null): ?array
 {
     if ($solarW === null && $gridNetW === null) {
         return null;
@@ -106,10 +108,14 @@ function hp_balance_parts(?float $solarW, ?float $gridNetW): ?array
             'self_sufficient' => null,
             'grid' => null,
             'surplus' => null,
+            'house_load' => null,
         ];
     }
     $gridNet = (float)$gridNetW;
-    $consumption = max(0.0, $production + $gridNet);
+    $batt = ($batteryW === null) ? 0.0 : (float)$batteryW;
+    // O16: house_load = solar + grid_net - battery_w (L6).
+    $houseLoad = $production + $gridNet - $batt;
+    $consumption = max(0.0, $houseLoad);
     $self = min($production, $consumption);
     $grid = max(0.0, $consumption - $production);
     $surplus = max(0.0, $production - $consumption);
@@ -119,6 +125,7 @@ function hp_balance_parts(?float $solarW, ?float $gridNetW): ?array
         'self_sufficient' => $self,
         'grid' => $grid,
         'surplus' => $surplus,
+        'house_load' => $houseLoad,
     ];
 }
 
