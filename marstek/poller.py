@@ -10,6 +10,8 @@ DSM (H2 / H3):
   CLI:      ./watchdog.sh status|start|stop|restart|ensure [-v]
   H3: health SoT = marstek/poller.heartbeat (not meter_history);
       sqlite locked/busy soft-fails (Ops5 .backup must not kill the daemon).
+  H4: marstek_live_json / marstek_link_ok at most every 20 s or on meaningful change
+      (SOC / battery W / power_state / link) so Ops5 .backup is not thrashed.
 
 Observe only - no charge/discharge setpoints.
 B1c: rich marstek_live_json for /marstek (pack energy, state, flows, daily counters).
@@ -51,6 +53,8 @@ RAW_SOFT_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 BATCH_FLUSH_SEC = 20
 HEARTBEAT_SEC = 5
 PROBE_POLL_SEC = 1
+# H4: warehouse live UI keys - not every Modbus tick (Ops5 .backup thrash).
+LIVE_WAREHOUSE_SEC = 20.0
 # Throttle repeated "database is locked" lines during Ops5 .backup windows.
 _LOCK_LOG_INTERVAL_SEC = 60.0
 _last_lock_log_ts = 0.0
@@ -96,6 +100,42 @@ def _write_heartbeat_file() -> None:
             fh.write(f"{int(time.time())}\n")
     except OSError as exc:
         _log(f"heartbeat file write failed: {exc}")
+
+
+def _live_warehouse_sig(
+    sample: Optional[Dict[str, Any]], link_ok: bool
+) -> Tuple[Any, ...]:
+    """Signature for H4 on-change writes (SOC / battery W / power_state / link)."""
+    if sample is None:
+        return (link_ok, None, None, None)
+    soc = sample.get("soc_pct")
+    soc_r: Optional[float]
+    try:
+        soc_r = None if soc is None else round(float(soc), 1)
+    except (TypeError, ValueError):
+        soc_r = None
+    batt_w = sample.get("ac_power_w")
+    try:
+        batt_i = None if batt_w is None else int(batt_w)
+    except (TypeError, ValueError):
+        batt_i = None
+    return (link_ok, sample.get("power_state"), batt_i, soc_r)
+
+
+def _should_write_live_warehouse(
+    last_ts: float,
+    last_sig: Optional[Tuple[Any, ...]],
+    sample: Optional[Dict[str, Any]],
+    link_ok: bool,
+    now: float,
+) -> Tuple[bool, Tuple[Any, ...]]:
+    """True when 20 s elapsed or meaningful live fields changed (H4)."""
+    sig = _live_warehouse_sig(sample, link_ok)
+    if last_sig is None or sig != last_sig:
+        return True, sig
+    if (now - last_ts) >= LIVE_WAREHOUSE_SEC:
+        return True, sig
+    return False, sig
 
 
 def _acquire_lock() -> Any:
@@ -562,6 +602,8 @@ def run_forever() -> None:
     pending: List[Tuple[Any, ...]] = []
     last_flush = time.time()
     last_heartbeat = 0.0
+    last_live_warehouse_ts = 0.0
+    last_live_warehouse_sig: Optional[Tuple[Any, ...]] = None
     last_diag_minute = -1
     last_retention_day = ""
     minute_powers: List[int] = []
@@ -632,7 +674,18 @@ def run_forever() -> None:
                             _log(f"Modbus connect failed: {exc}")
                             client.close()
                             client = None
-                            _set_setting(meter_db, "marstek_link_ok", "0")
+                            now_fail = time.time()
+                            do_w, sig_w = _should_write_live_warehouse(
+                                last_live_warehouse_ts,
+                                last_live_warehouse_sig,
+                                None,
+                                False,
+                                now_fail,
+                            )
+                            if do_w:
+                                _set_setting(meter_db, "marstek_link_ok", "0")
+                                last_live_warehouse_ts = now_fail
+                                last_live_warehouse_sig = sig_w
                             time.sleep(5)
                             continue
 
@@ -655,12 +708,35 @@ def run_forever() -> None:
                         sample = _read_sample(client)
                         link_ok = True
                         live = _build_live_payload(sample, ts, p1_cache, solar_cache)
-                        _set_setting(meter_db, "marstek_link_ok", "1")
-                        _set_setting(meter_db, "marstek_live_json", json.dumps(live))
+                        do_live, live_sig = _should_write_live_warehouse(
+                            last_live_warehouse_ts,
+                            last_live_warehouse_sig,
+                            sample,
+                            True,
+                            now,
+                        )
+                        if do_live:
+                            _set_setting(meter_db, "marstek_link_ok", "1")
+                            _set_setting(
+                                meter_db, "marstek_live_json", json.dumps(live)
+                            )
+                            last_live_warehouse_ts = now
+                            last_live_warehouse_sig = live_sig
                     except (ModbusTcpError, OSError) as exc:
                         link_ok = False
-                        _set_setting(meter_db, "marstek_link_ok", "0")
                         _log(f"Modbus read failed: {exc}")
+                        now_fail = time.time()
+                        do_w, sig_w = _should_write_live_warehouse(
+                            last_live_warehouse_ts,
+                            last_live_warehouse_sig,
+                            None,
+                            False,
+                            now_fail,
+                        )
+                        if do_w:
+                            _set_setting(meter_db, "marstek_link_ok", "0")
+                            last_live_warehouse_ts = now_fail
+                            last_live_warehouse_sig = sig_w
                         try:
                             if client is not None:
                                 client.close()

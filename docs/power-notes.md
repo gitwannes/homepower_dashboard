@@ -24,12 +24,15 @@ Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Deliv
 
 ```
 /volume1/web/backup/power_db_backup.sh
+/volume1/web/backup/power_db_backup.sh -v
 	DSM Task Scheduler daily 04:00 (separate from rollup -daily at 00:05)
 	sqlite .backup -> plain zip
 	D/M: meter_history.db only; W (Sunday): also marstek_raw.db when present (H3)
 	writes /volume1/data/wlw_db_backup/power-db-D|W|M-YYYYMMDD-HHMMSS.zip
 	prunes power-db-* only (D14 / W90 / M365); leaves wlw-db-* alone
-	logs: human sizes + zip % reduction vs snapshot
+	logs: begin/end/elapsed always; human sizes + zip % reduction; -v step timings (H4)
+	file log: /volume1/web/backup/power_db_backup.log (tee; soft-rotate ~2 MiB)
+	warehouse .backup max 30 min then fail (HP_BACKUP_WAREHOUSE_MAX_SEC)
 	C2 via existing Hyper Backup of that folder (DS723)
 	restore: manual only (not A9 Settings encrypted download)
 	DS723: Ops5 Done · Sofie: Ops9 (setup same job)

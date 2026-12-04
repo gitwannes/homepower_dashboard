@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-04 (**H3** Done / close-out; Sequence **A30** → **W1** → **B2+**)
+**Last updated:** 2026-12-04 (**H4** Done / close-out; Sequence **A30** → **W1** → **B2+**)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -77,6 +77,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **B1d** | bugfix: warehouse SOC/W into analytics + index pulse (`snap` upsert + paint) — **2026-12-03** — [`phaseB-battery.md`](phaseB-battery.md) §6e · [`architecture.md`](../architecture.md) |
 | **H2** | Two DSM minute Tasks: logger `-poll` + `watchdog.sh ensure` (no boot poller; no process integrate; ensure exit 3 on recover; `-v` timings) — **2026-12-03** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
 | **H3** | bugfix: Marstek poller survive SQLite lock (soft-fail + `poller.heartbeat`) + Ops5 weekly `marstek_raw` — **2026-12-04** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
+| **H4** | bugfix: throttle live_json 20s + Ops5 30min ceiling + begin/end/`-v` + `power_db_backup.log` — **2026-12-04** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
 
 **A30** shipped 2026-12-01 (view-switch 1-2-5 refit) and was **reopened** 2026-12-03. It is in **Sequence**, not Done. The first-ship record stays in [`phaseA-analytics.md`](phaseA-analytics.md).
 
@@ -116,4 +117,4 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 | **B** | Marstek battery: B1–B1d Done (closed); B2+ queued | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| **H** | Operational & Settings hardening (**H1**–**H3** Done — move file offline when convenient) | [`phaseH-hardening.md`](phaseH-hardening.md) |
+| **H** | Operational & Settings hardening (**H1**–**H4** Done — move file offline when convenient) | [`phaseH-hardening.md`](phaseH-hardening.md) |

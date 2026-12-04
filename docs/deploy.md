@@ -2,7 +2,7 @@
 # Deploy notes
 
 **Status:** as-is for Synology-first host.  
-**Last updated:** 2026-12-04 (H3: poller file heartbeat + Ops5 weekly raw)
+**Last updated:** 2026-12-04 (H4: live_json 20s + Ops5 30min ceiling + -v timings)
 
 ## Runtime `.env`
 
@@ -65,7 +65,7 @@ Example config shape (placeholders only — put real values only in the local JS
   - `/volume1/web/run_python.sh /volume1/web/logger.py -poll`
   - `/volume1/web/marstek/watchdog.sh ensure` (every **1 minute**; bare `watchdog.sh` prints help and exits; empty `marstek_ip` = no-op; if no healthy poller — missing lock, orphan `/proc` `poller.py` PIDs, or **`poller.heartbeat` age > 30 s** (**H3**) — sweeps and backgrounds one clean `marstek/poller.py`, then exits). After reboot, first ensure tick starts the daemon (up to ~1 min). Operator CLI: `status` (`orphan_pids` / `all_pids` / `heartbeat_file`) / `start` / `stop` (kills lock + all `/proc` poller PIDs, clears lock + `poller.heartbeat`; use `sudo` if poller runs as `root`) / `restart`; `-v` / `--verbose` on any command for per-step ms timings (e.g. `watchdog.sh ensure -v`). **`ensure` exit codes:** `0` healthy or empty-IP no-op; `3` recovered (started/restarted poller OK, including post-reboot cold start — use DSM “Send run details only when the script terminates abnormally” for mail); `1` hard failure; `2` bad args. Poller soft-fails SQLite locked/busy during Ops5 `.backup` (does not exit).
   - `/volume1/web/run_python.sh /volume1/web/rollup.py -daily`
-  - `/volume1/web/backup/power_db_backup.sh` (Ops5; user-defined script; needs `sqlite3` + `zip` on PATH)
+  - `/volume1/web/backup/power_db_backup.sh` (Ops5; optional `-v` step timings; needs `sqlite3` + `zip` on PATH; warehouse `.backup` max 30 min)
   After sync, `chmod +x /volume1/web/run_python.sh /volume1/web/backup/power_db_backup.sh /volume1/web/marstek/watchdog.sh`. Create the logger + Marstek **watchdog** minute tasks on **each** host (be90 and sofie) — same commands; site IP lives in that host’s Settings. Run both Tasks as the **same non-root user** that should own the poller (e.g. `wannes`); avoid `root` so CLI `stop`/`restart` without sudo stays possible. Remove any leftover **boot** `poller.py` Task if present. Bare `python3` on Sofie is often 3.8 and cannot import `zoneinfo`. `rollup.py -buildall` is a rare full rebuild, not a weekly job. `fluvius_import.py` is manual: drop CSVs in `import_queue/fluvius/` and run it when a file arrives. `sunnyportal_pull.py -pullall` / `-lastdays` is on-demand (Settings credentials → `sunnyportal_pv_5min`); nightly `-daily` empty-fills solar and stitches Fluvius quarters.
   Smoke keep-alive: with Marstek IP set, kill the poller PID → within ~1 minute watchdog brings it back; `/marstek` shows last restart reason. Smoke cold start: after reboot (or `watchdog.sh stop`), wait one ensure tick → poller running.
 - DB file lives beside the app on Synology (`meter_history.db`).
@@ -79,6 +79,8 @@ Example config shape (placeholders only — put real values only in the local JS
 | Drop dir | `/volume1/data/wlw_db_backup` (same folder Hyper Backup already mirrors to C2; shared with WLW `wlw-db-*`) |
 | Names | `power-db-D-YYYYMMDD-HHMMSS.zip` · `power-db-W-…` · `power-db-M-…` (Europe/Brussels) |
 | Contents | SQLite online `.backup`: **D**/**M** = `meter_history.db` only; **W** (Sunday) also `marstek_raw.db` when present (**H3**; `HP_BACKUP_MARSTEK_RAW=0` excludes raw). Plain zip; no encrypt; no `.env` |
+| Timing / limits (**H4**) | Always logs **begin / end / elapsed**. Warehouse `.backup` max **30 min** (`HP_BACKUP_WAREHOUSE_MAX_SEC`, default 1800) then fail. Optional `-v` / `--verbose`: step timings (warehouse/raw snap, zip lanes, prune) |
+| Log file (**H4**) | Append tee to `/volume1/web/backup/power_db_backup.log` (`HP_BACKUP_LOG` override); soft-rotate to `.old` above ~2 MiB |
 | Cadence | Always **D**; also **W** on Sunday; also **M** on day 1 — one 04:00 fire |
 | Prune | In-script after write: `power-db-D-*` >14d / `W` >90d / `M` >365d; never deletes `wlw-db-*` |
 | Schedule | **Separate** DSM task daily **04:00** (leave `-daily` at 00:05) |
