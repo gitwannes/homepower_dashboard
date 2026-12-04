@@ -17,7 +17,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **Sequence** | Open work, in order. Status: **open** \| **coding** \| **hold** |
 | **Ops** | Operator / site / non-lettered leftovers |
 
-**Code gate:** No product code until the operator says `implement` / `ship` / `patch` after kickoff locks are in the phase file.
+**Code gate:** No product code until Johan says `implement` after kickoff locks are in the phase file. Docs: `generate docs`. Close-out: `close phase`. See [`../cursor-authorize-commands.md`](../cursor-authorize-commands.md).
 
 ---
 

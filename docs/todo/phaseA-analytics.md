@@ -2,7 +2,7 @@
 # Phase A (continued) â Analytics UI + plant config
 
 **Status:** **A4**-**A29** Done. **A30** reopened 2026-12-03. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-03 (**A30** kickoff locked L1–L10; no code until `implement` / `patch`)  
+**Last updated:** 2026-12-03 (**A30** kickoff locked L1–L10; no code until `implement`. Docs: `generate docs`. Close-out: `close phase`. See [`../cursor-authorize-commands.md`](../cursor-authorize-commands.md))  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) - `chart_yaxis.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
@@ -1672,7 +1672,7 @@ Operator selections this turn. Not implemented. **B1d** may proceed in parallel 
 ### DoD (reopen)
 
 - [x] Kickoff locks L1–L8 plus percent (floor/ceil, line inside) and peak 0.1 kW
-- [ ] `implement` / `patch`
+- [ ] `implement`
 - [ ] Product docs updated for the shipped behavior
 - [ ] Operator smoke + Last DoD
 
