@@ -67,11 +67,11 @@ $DefaultExcludeDirs = @(
 )
 # *.db* covers meter_history.db*, marstek_raw.db*, and SQLite -wal/-shm sidecars.
 # /E (not /MIR) means dest-only runtime files are never purged; XF is defense in depth.
-# poller.log / poller.lock: never push PC->NAS; poller.log pulled NAS->PC on run (Synology targets).
+# poller.log / poller.lock / poller.heartbeat: never push PC->NAS; poller.log pulled NAS->PC on run (Synology targets).
 $DefaultExcludeFiles = @(
     "*.db*", "*.sqlite", ".env", ".env.*", "*.me",
     ".gitignore*", "LICENSE", "LICENSE.*", "*.md",
-    "poller.log", "poller.lock"
+    "poller.log", "poller.lock", "poller.heartbeat"
 )
 
 # Relative to Synology web root / local repo root. Pull on run only (not onedrive helpers).
@@ -262,7 +262,7 @@ foreach ($t in $selected) {
     }
 
     # XF does not stop *EXTRA listing for dest-only matches; hide known runtime pulls.
-    $extraNoise = @("poller.log", "poller.lock")
+    $extraNoise = @("poller.log", "poller.lock", "poller.heartbeat")
 
     & robocopy.exe @robocopyArgs | ForEach-Object {
         $line = $_

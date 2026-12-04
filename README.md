@@ -46,7 +46,7 @@ Never put real LAN IPs or site nicknames in committed files.
 | `fluvius_import.py` | Fluvius CSV in `import_queue/fluvius/` → `fluvius_interval` (Settings EANs only) |
 | `sunnyportal_pull.py` | ennexOS PV → `sunnyportal_pv_5min` (`-pullall` / `-lastdays` / `-probe`) |
 | `rollup.py` | Warehouse: `-consolidate`, nightly `-daily`, rare `-buildall` (Sunny Portal solar empty-fill + Fluvius electricity) |
-| `backup/power_db_backup.sh` | Ops5: daily 04:00 plain zip of `meter_history.db` → `/volume1/data/wlw_db_backup` (`power-db-D\|W\|M-…`; prune in-script) |
+| `backup/power_db_backup.sh` | Ops5: daily 04:00 plain zip → `/volume1/data/wlw_db_backup` (`power-db-D\|W\|M-…`; **D**/**M** warehouse; **W** + `marstek_raw`; prune in-script) |
 | `integration_probes.py` | Concurrent P1/SMA/WebBox/Portal/WanOS/Marstek probes (Settings Save + powertests) |
 | `powertests.py` / `powertests.php` | Live hardware probes (ignores active flags) |
 | `find_p1.py` | CLI IPv4 subnet scanner to locate HomeWizard P1 meters (`/api` + `/api/v1/data`) |

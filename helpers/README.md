@@ -27,7 +27,7 @@ Sync tooling stays on the PC under `helpers/` (gitignored). It is **not** deploy
 | Synology (`be90` / `sofie`) | App runtime files; **`helpers/` excluded** |
 | `onedrive` | **`helpers/` only** (`source_subdir`) — sync-tool backup, not the PHP/Python app |
 
-Shared excludes: `.env*`, `*.db*` (all SQLite + sidecars), `poller.log` / `poller.lock` (never push), `.gitignore`, `LICENSE`, `*.md`, `docs/`, etc.
+Shared excludes: `.env*`, `*.db*` (all SQLite + sidecars), `poller.log` / `poller.lock` / `poller.heartbeat` (never push), `.gitignore`, `LICENSE`, `*.md`, `docs/`, etc.
 
 ## Safety
 
@@ -39,6 +39,6 @@ Before the PC → NAS push, `run` copies NAS → PC (gitignored locally):
 
 - `marstek/poller.log`
 
-(`poller.lock` stays NAS-only — excluded from push and `*EXTRA` noise, never pulled.)
+(`poller.lock` / `poller.heartbeat` stay NAS-only — excluded from push and `*EXTRA` noise, never pulled.)
 
 Skipped for `onedrive` (`source_subdir`). `test` only prints `would pull`.

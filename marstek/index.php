@@ -79,8 +79,24 @@ if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'chart') {
 $configured = hp_integration_filled($settings, 'marstek');
 $active = hp_integration_active($settings, 'marstek', $stored);
 
-$hbRaw = trim((string)($settings['marstek_poller_heartbeat_ts'] ?? ''));
-$hbTs = is_numeric($hbRaw) ? (int)$hbRaw : 0;
+// H3: health SoT is poller.heartbeat beside this page; legacy app_settings is fallback.
+$hbTs = 0;
+$hbFile = __DIR__ . DIRECTORY_SEPARATOR . 'poller.heartbeat';
+if (is_readable($hbFile)) {
+    $hbRawFile = trim((string)@file_get_contents($hbFile));
+    if (is_numeric($hbRawFile)) {
+        $hbTs = (int)$hbRawFile;
+    } else {
+        $hbMtime = @filemtime($hbFile);
+        if ($hbMtime !== false) {
+            $hbTs = (int)$hbMtime;
+        }
+    }
+}
+if ($hbTs <= 0) {
+    $hbRaw = trim((string)($settings['marstek_poller_heartbeat_ts'] ?? ''));
+    $hbTs = is_numeric($hbRaw) ? (int)$hbRaw : 0;
+}
 $hbAge = $hbTs > 0 ? (time() - $hbTs) : null;
 $hbStale = ($hbAge === null || $hbAge > 10);
 

@@ -25,7 +25,8 @@ Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Deliv
 ```
 /volume1/web/backup/power_db_backup.sh
 	DSM Task Scheduler daily 04:00 (separate from rollup -daily at 00:05)
-	sqlite .backup meter_history.db -> plain zip
+	sqlite .backup -> plain zip
+	D/M: meter_history.db only; W (Sunday): also marstek_raw.db when present (H3)
 	writes /volume1/data/wlw_db_backup/power-db-D|W|M-YYYYMMDD-HHMMSS.zip
 	prunes power-db-* only (D14 / W90 / M365); leaves wlw-db-* alone
 	logs: human sizes + zip % reduction vs snapshot

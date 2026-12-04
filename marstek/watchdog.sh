@@ -18,10 +18,11 @@
 #
 # ensure rules:
 #   - Empty marstek_ip -> exit 0 (no start)
-#   - Single live poller + heartbeat age <= 30s -> exit 0 (healthy)
-#   - Missing poller, duplicate/orphan PIDs, or stale heartbeat (>30s) -> sweep, then start one
+#   - Single live poller + poller.heartbeat age <= 30s -> exit 0 (healthy)
+#   - Missing poller, duplicate/orphan PIDs, or stale heartbeat file (>30s) -> sweep, then start one
 #   - Inactive-but-configured: may start (poller idles)
 #   - Always backgrounds a new poller and exits (do not hold the DSM task forever)
+# H3: heartbeat SoT is marstek/poller.heartbeat (file), not app_settings.
 #
 # ensure exit codes (DSM "abnormal" mail = any non-zero):
 #   0 = healthy or disabled no-op (no restart)
@@ -41,6 +42,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WEB_ROOT="${HP_WEB_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 DB_FILE="${HP_DB_FILE:-${WEB_ROOT}/meter_history.db}"
 LOCK_FILE="${SCRIPT_DIR}/poller.lock"
+HEARTBEAT_FILE="${SCRIPT_DIR}/poller.heartbeat"
 LOG_FILE="${SCRIPT_DIR}/poller.log"
 POLLER_PY="${SCRIPT_DIR}/poller.py"
 RUN_PYTHON="${WEB_ROOT}/run_python.sh"
@@ -279,11 +281,40 @@ find_orphan_python_pids() {
     echo "${found[*]:-}"
 }
 
+# Read H3 heartbeat file: prefer epoch contents; else mtime. Sets hb_ts / hb_age.
+read_heartbeat_file() {
+    local raw=""
+    local mtime=""
+    hb_ts=0
+    hb_age=999999
+    if [[ ! -f "${HEARTBEAT_FILE}" ]]; then
+        return 0
+    fi
+    raw="$(tr -d '[:space:]' < "${HEARTBEAT_FILE}" 2>/dev/null || true)"
+    if [[ -n "${raw}" && "${raw}" =~ ^[0-9]+$ ]]; then
+        hb_ts="${raw}"
+    else
+        # Busybox/GNU: prefer stat -c %Y; fall back to date -r.
+        mtime="$(stat -c %Y "${HEARTBEAT_FILE}" 2>/dev/null || true)"
+        if [[ -z "${mtime}" || ! "${mtime}" =~ ^[0-9]+$ ]]; then
+            mtime="$(date -r "${HEARTBEAT_FILE}" +%s 2>/dev/null || true)"
+        fi
+        if [[ -n "${mtime}" && "${mtime}" =~ ^[0-9]+$ ]]; then
+            hb_ts="${mtime}"
+        fi
+    fi
+    if [[ "${hb_ts}" -gt 0 ]]; then
+        hb_age=$((now_ts - hb_ts))
+        if [[ "${hb_age}" -lt 0 ]]; then
+            hb_age=0
+        fi
+    fi
+}
+
 # Sets globals: now_ts, marstek_ip, hb_ts, hb_age, lock_pid, all_pids, orphan_pids
 refresh_state() {
     local label="${1:-refresh_state}"
     local t_all t
-    local hb_raw
     t_all="$(_now_ms)"
 
     t="$(_now_ms)"
@@ -292,20 +323,8 @@ refresh_state() {
     velapsed "${label}.setting_get_marstek_ip" "${t}"
 
     t="$(_now_ms)"
-    hb_raw="$(setting_get marstek_poller_heartbeat_ts | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    velapsed "${label}.setting_get_heartbeat" "${t}"
-
-    hb_ts=0
-    if [[ -n "${hb_raw}" && "${hb_raw}" =~ ^[0-9]+$ ]]; then
-        hb_ts="${hb_raw}"
-    fi
-    hb_age=999999
-    if [[ "${hb_ts}" -gt 0 ]]; then
-        hb_age=$((now_ts - hb_ts))
-        if [[ "${hb_age}" -lt 0 ]]; then
-            hb_age=0
-        fi
-    fi
+    read_heartbeat_file
+    velapsed "${label}.read_heartbeat_file" "${t}"
 
     t="$(_now_ms)"
     lock_pid="$(read_lock_pid)"
@@ -414,7 +433,7 @@ clear_lock() {
     rm -f "${LOCK_FILE}"
 }
 
-# Wipe lock + heartbeat / restart markers so status shows a clean stop.
+# Wipe lock + heartbeat file / restart markers so status shows a clean stop.
 reset_poller_state() {
     local reason="${1:-manual_stop}"
     local ts
@@ -422,6 +441,8 @@ reset_poller_state() {
     ts="$(date +%s)"
     t="$(_now_ms)"
     clear_lock
+    rm -f "${HEARTBEAT_FILE}"
+    # Legacy app_settings key (pre-H3); no longer SoT for health.
     setting_delete "marstek_poller_heartbeat_ts"
     setting_set "marstek_poller_last_restart_ts" "${ts}"
     setting_set "marstek_poller_last_restart_reason" "${reason}"
@@ -470,6 +491,7 @@ cmd_status() {
     echo "lock_pid=${lock_pid:-<none>}"
     echo "orphan_pids=${orphan_pids:-<none>}"
     echo "all_pids=${all_pids:-<none>}"
+    echo "heartbeat_file=${HEARTBEAT_FILE}"
     if [[ "${hb_ts}" -gt 0 ]]; then
         echo "heartbeat_ts=${hb_ts}"
         echo "heartbeat_age_s=${hb_age}"
@@ -496,7 +518,7 @@ cmd_stop() {
     fi
     kill_all_pollers "manual_stop"
     reset_poller_state "manual_stop"
-    log "stopped; zero poller processes left; lock cleared; heartbeat reset"
+    log "stopped; zero poller processes left; lock cleared; heartbeat file cleared"
     vtotal
 }
 

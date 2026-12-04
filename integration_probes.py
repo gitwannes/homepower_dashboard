@@ -10,6 +10,7 @@ from __future__ import annotations
 import concurrent.futures
 import hashlib
 import json
+import os
 import socket
 import ssl
 import sys
@@ -237,12 +238,25 @@ def probe_marstek(ip: str, unit_id: str = "1") -> ProbeResult:
     finally:
         conn.close()
 
-    hb_raw = (stored.get("marstek_poller_heartbeat_ts") or "").strip()
+    # H3: health SoT is marstek/poller.heartbeat (file); fall back to legacy app_settings.
+    import time as _time_mod
+
+    hb = 0
+    hb_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "marstek", "poller.heartbeat")
     try:
-        hb = int(float(hb_raw)) if hb_raw else 0
-    except ValueError:
+        with open(hb_path, "r", encoding="ascii", errors="replace") as fh:
+            hb_raw_file = (fh.read() or "").strip()
+        if hb_raw_file:
+            hb = int(float(hb_raw_file))
+    except (OSError, ValueError):
         hb = 0
-    poller_alive = hb > 0 and (int(__import__("time").time()) - hb) <= 15
+    if hb <= 0:
+        hb_raw = (stored.get("marstek_poller_heartbeat_ts") or "").strip()
+        try:
+            hb = int(float(hb_raw)) if hb_raw else 0
+        except ValueError:
+            hb = 0
+    poller_alive = hb > 0 and (int(_time_mod.time()) - hb) <= 15
 
     if poller_alive:
         import time as _time

@@ -77,6 +77,7 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
       - Weather (`weather.php`): explorer + Week / Month / Year / **All years** from daily/monthly **averages** (A27); Records = wind speed max, module hi/lo, radiation max.
       - **B1** / **B1b** / **B1c** / **B1c2** / **B1d** Done: Marstek observe (`marstek_raw` + poller/watchdog), analytics/summary/top-n Battery, rich `/marstek` + collapsed 1 s graph, index hero equation + share bars + fixed palette, warehouse SOC/W snap upsert + index/analytics paint. Policy control → **B2**.
       - **H2** Done: live ingest = two DSM minute Tasks only (`logger.py -poll` + `marstek/watchdog.sh ensure`); no boot `poller.py` Task; ensure exit `3` on recovery for DSM abnormal mail; `-v` timings. See [`deploy.md`](deploy.md).
+      - **H3** Done: poller soft-fails SQLite locked/busy; health SoT `marstek/poller.heartbeat`; Ops5 **D**/**M** warehouse-only, **W** includes `marstek_raw`. See [`architecture.md`](architecture.md) · [`deploy.md`](deploy.md).
       - Cross-navigation between hubs.
 - [x] Day Explorer on `analytics.php` (**A5b** + **A19** + **A29** + **A30**):
       - Exchange / Balance / Classic / Phases explorer: rolling presets plus calendar-day **Today** (default; chip after 24 h); day pan with arrow caps; mixed 1-min / 5-min (rule V) for ≤24 h; **>24 h / 7d = 5-min only**. View-slimmed `ajax=explorer`; cheap `ajax=range` (does not block explorer). Serial Apex mounts; compare deferred after explorer. Left **W** axis re-domained on each view paint (`chart_yaxis.js`; SOC dual-axis via per-series yaxis index match + mixed line/area + `fillTo: origin`).
@@ -126,7 +127,7 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
 | Filenames | `power-db-D-YYYYMMDD-HHMMSS.zip` · `power-db-W-…` · `power-db-M-…` (Brussels stamp) |
 | Retention / prune | **Inside the same shell script** after writing new zips (match WLW Ops8): `find` drop dir `-maxdepth 1`, delete older **`power-db-D-*.zip`** (`-mtime +14`), **`power-db-W-*.zip`** (`+90`), **`power-db-M-*.zip`** (`+365`). Do **not** touch `wlw-db-*` or other files |
 | Format | **Plain zip** (no encrypt). Snapshot via SQLite online `.backup` (be90 shape), not SQL dump, not A9 `.backup` encrypt |
-| Zip contents | **`meter_history.db` only** (see config inventory below). **No** `.env` |
+| Zip contents | **D**/**M**: `meter_history.db` only. **W** (Sunday): also `marstek_raw.db` when present (**H3**). **No** `.env` |
 | Transport | Local write on the NAS into the drop dir (no scp) |
 | Restore | **Out of scope** for product UI — manual unzip / replace only; document briefly in deploy |
 | A9 | Settings encrypted download/restore stays separate (on-demand) |
