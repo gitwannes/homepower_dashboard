@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-06 (**B5** + **B2a** Done / close-out)
+**Last updated:** 2026-12-06 (**B6** Done)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -83,6 +83,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **B4** | Pack lifetime lost kWh + calculated RTE on `/marstek` Pack (`chg − dis − usable`) — **2026-12-06** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
 | **B2a** | Modbus force-charge probe CLI + dual capture; Q6.4 write map; Q1.3 kill-test (stays charging) — **2026-12-06** — [`phaseB-battery.md`](phaseB-battery.md) · [`marstek/probe_control.md`](../../marstek/probe_control.md) |
 | **B5** | Force-charge W ±500 (500–2500) + Pack %/h + endurance @ 2500 W HH:MM on `/marstek` — **2026-12-06** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
+| **B6** | `/marstek` Live sliding now (1/2/5; Grid+Battery; Solar ~5 s; smooth scroll/curve; no SOC/phases) — **2026-12-06** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
 
 **A30** shipped 2026-12-01 (view-switch 1-2-5 refit) and was **reopened** 2026-12-03. It is in **Sequence**, not Done. The first-ship record stays in [`phaseA-analytics.md`](phaseA-analytics.md).
 
@@ -125,7 +126,7 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
 | **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A29** Done; **A30** reopened) |
-| **B** | Marstek battery: B1–B1d / **B2a** / **B2b** / **B4** / **B5** Done; B2 / B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
+| **B** | Marstek battery: B1–B1d / **B2a** / **B2b** / **B4**–**B6** Done; B2 / B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | **H** | Operational & Settings hardening (**H1**–**H4** Done — move file offline when convenient) | [`phaseH-hardening.md`](phaseH-hardening.md) |

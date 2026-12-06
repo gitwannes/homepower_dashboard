@@ -2,7 +2,7 @@
 # --- file: marstek/index.php ---
 /**
  * B1c Marstek status page (/marstek): live pack/flows/today + link health.
- * Optional collapsed 1 s graph from marstek_raw (2/5/10 min; Refresh + Live).
+ * B6: Live sliding graph from marstek_raw (1/2/5 min; 1 s poll; Grid+Battery+Solar).
  * B2b/B5: Force-charge pane (goal SOC + ±500 W Start/Cancel; live W re-apply).
  * B4: lifetime round-trip loss (chg - dis - usable) + calculated RTE % on Pack pane.
  * B5: Pack usable-SOC %/h + max-discharge endurance HH:MM @ 2500 W.
@@ -286,19 +286,20 @@ if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
     exit;
 }
 
-// AJAX: 1 s Battery W + P1 grid W + SOC from marstek_raw.db (collapse graph only).
+// B6 AJAX: Live sliding chart from marstek_raw (Battery / Grid / Solar; no SOC).
 if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'chart') {
     header('Content-Type: application/json; charset=utf-8');
-    $win = (int)($_GET['window'] ?? 120);
-    if ($win !== 120 && $win !== 300 && $win !== 600) {
-        $win = 120;
+    $win = (int)($_GET['window'] ?? 60);
+    if ($win !== 60 && $win !== 120 && $win !== 300) {
+        $win = 60;
     }
     $end = time();
     $start = $end - $win;
     $rawPath = dirname(hp_db_path()) . DIRECTORY_SEPARATOR . 'marstek_raw.db';
     $battery = [];
     $grid = [];
-    $soc = [];
+    $solar = [];
+    $lastTs = 0;
     $err = null;
     if (!is_readable($rawPath)) {
         $err = 'marstek_raw.db not readable';
@@ -307,26 +308,79 @@ if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'chart') {
             $raw = new PDO('sqlite:' . $rawPath, null, null, [
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             ]);
-            $stmt = $raw->prepare(
-                'SELECT ts, ac_power_w, p1_grid_w, soc_pct FROM marstek_samples_1s
-                 WHERE ts >= ? AND ts <= ? ORDER BY ts ASC'
-            );
+            // Optional solar_w (B6); older DBs without the column still serve Grid/Battery.
+            $hasSolar = false;
+            $info = $raw->query('PRAGMA table_info(marstek_samples_1s)');
+            if ($info) {
+                while ($col = $info->fetch(PDO::FETCH_ASSOC)) {
+                    if (isset($col['name']) && (string)$col['name'] === 'solar_w') {
+                        $hasSolar = true;
+                        break;
+                    }
+                }
+            }
+            $sql = $hasSolar
+                ? 'SELECT ts, ac_power_w, p1_grid_w, solar_w FROM marstek_samples_1s
+                   WHERE ts >= ? AND ts <= ? ORDER BY ts ASC'
+                : 'SELECT ts, ac_power_w, p1_grid_w FROM marstek_samples_1s
+                   WHERE ts >= ? AND ts <= ? ORDER BY ts ASC';
+            $stmt = $raw->prepare($sql);
             $stmt->execute([$start, $end]);
+            $lastGrid = null;
+            $lastSolar = null;
+            $lastBatt = null;
+            $lastTs = 0;
             while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
                 $ts = (int)($row['ts'] ?? 0);
                 if ($ts <= 0) {
                     continue;
                 }
+                $lastTs = $ts;
                 $ms = $ts * 1000;
                 if ($row['ac_power_w'] !== null && $row['ac_power_w'] !== '') {
-                    $battery[] = ['x' => $ms, 'y' => (int)$row['ac_power_w']];
+                    $lastBatt = (int)$row['ac_power_w'];
+                    $battery[] = ['x' => $ms, 'y' => $lastBatt];
                 }
-                // Poller stores P1 on even seconds (~2 s); omit nulls (gaps, not zero-fill).
+                // Continuous line: hold last known grid/solar across sparse updates.
                 if ($row['p1_grid_w'] !== null && $row['p1_grid_w'] !== '') {
-                    $grid[] = ['x' => $ms, 'y' => (int)$row['p1_grid_w']];
+                    $lastGrid = (int)$row['p1_grid_w'];
                 }
-                if ($row['soc_pct'] !== null && $row['soc_pct'] !== '') {
-                    $soc[] = ['x' => $ms, 'y' => (float)$row['soc_pct']];
+                if ($lastGrid !== null) {
+                    $grid[] = ['x' => $ms, 'y' => $lastGrid];
+                }
+                if ($hasSolar && isset($row['solar_w']) && $row['solar_w'] !== null && $row['solar_w'] !== '') {
+                    $lastSolar = (int)$row['solar_w'];
+                }
+                if ($lastSolar !== null) {
+                    $solar[] = ['x' => $ms, 'y' => $lastSolar];
+                }
+            }
+            // Tip from live JSON when newer than last flushed raw row (covers flush lag).
+            $liveRawTip = trim((string)($settings['marstek_live_json'] ?? ''));
+            if ($liveRawTip !== '') {
+                $tip = json_decode($liveRawTip, true);
+                if (is_array($tip) && isset($tip['ts']) && is_numeric($tip['ts'])) {
+                    $tipTs = (int)$tip['ts'];
+                    if ($tipTs > $lastTs && $tipTs >= $start && $tipTs <= $end + 2) {
+                        $tipMs = $tipTs * 1000;
+                        if (isset($tip['ac_power_w']) && is_numeric($tip['ac_power_w'])) {
+                            $lastBatt = (int)$tip['ac_power_w'];
+                            $battery[] = ['x' => $tipMs, 'y' => $lastBatt];
+                        }
+                        if (isset($tip['p1_grid_w']) && is_numeric($tip['p1_grid_w'])) {
+                            $lastGrid = (int)$tip['p1_grid_w'];
+                        }
+                        if ($lastGrid !== null) {
+                            $grid[] = ['x' => $tipMs, 'y' => $lastGrid];
+                        }
+                        if (isset($tip['solar_w']) && is_numeric($tip['solar_w'])) {
+                            $lastSolar = (int)$tip['solar_w'];
+                        }
+                        if ($lastSolar !== null) {
+                            $solar[] = ['x' => $tipMs, 'y' => $lastSolar];
+                        }
+                        $lastTs = $tipTs;
+                    }
                 }
             }
         } catch (Throwable $e) {
@@ -338,10 +392,11 @@ if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'chart') {
         'error' => $err,
         'start' => $start,
         'end' => $end,
+        'data_end' => isset($lastTs) ? (int)$lastTs : null,
         'window' => $win,
         'battery' => $battery,
         'grid' => $grid,
-        'soc' => $soc,
+        'solar' => $solar,
     ]);
     exit;
 }
@@ -764,23 +819,38 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         <section class="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
             <details id="mskChartDetails" class="group">
                 <summary class="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2">
-                    <span class="text-sm font-bold uppercase tracking-wider text-slate-500">Live 1 s graph</span>
-                    <span class="text-xs text-slate-400 group-open:hidden">Expand for Battery / Grid / SOC</span>
+                    <span class="text-sm font-bold uppercase tracking-wider text-slate-500">Live now</span>
+                    <span class="text-xs text-slate-400 group-open:hidden">Expand for sliding Grid / Battery / Solar</span>
                 </summary>
                 <div class="mt-4 space-y-3 border-t border-slate-100 pt-4">
                     <div class="flex flex-wrap items-center gap-2 text-sm">
                         <span class="text-xs text-slate-500 mr-1">Window</span>
-                        <button type="button" data-msk-win="120" class="msk-win-btn px-2.5 py-1 rounded-lg border text-xs font-semibold border-indigo-500 bg-indigo-50 text-indigo-800">2 min</button>
+                        <button type="button" data-msk-win="60" class="msk-win-btn px-2.5 py-1 rounded-lg border text-xs font-semibold border-indigo-500 bg-indigo-50 text-indigo-800">1 min</button>
+                        <button type="button" data-msk-win="120" class="msk-win-btn px-2.5 py-1 rounded-lg border text-xs font-semibold border-slate-200 text-slate-600">2 min</button>
                         <button type="button" data-msk-win="300" class="msk-win-btn px-2.5 py-1 rounded-lg border text-xs font-semibold border-slate-200 text-slate-600">5 min</button>
-                        <button type="button" data-msk-win="600" class="msk-win-btn px-2.5 py-1 rounded-lg border text-xs font-semibold border-slate-200 text-slate-600">10 min</button>
                         <button type="button" id="mskChartRefresh" class="ml-2 px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50">Refresh</button>
                         <label class="ml-2 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                            <input type="checkbox" id="mskChartLive" class="rounded border-slate-300">
-                            Live (5 s)
+                            <input type="checkbox" id="mskChartLive" class="rounded border-slate-300" checked>
+                            Live (1 s)
                         </label>
                         <span id="mskChartLiveHint" class="text-[10px] text-slate-400"></span>
                     </div>
-                    <p class="text-[11px] text-slate-500">From <code>marstek_raw</code> 1 s samples (Battery L6, P1 grid total, SOC). P1 is stored ~every 2 s. Fetch on first expand + Refresh; Live polls every 5 s and auto-offs after 10 min. Collapsing stops Live and destroys the chart.</p>
+                    <div class="flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-700">
+                        <span class="text-slate-500 font-normal">Series</span>
+                        <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                            <input type="checkbox" id="mskSeriesGrid" class="rounded border-slate-300" checked> Grid total
+                            <span id="mskLiveGridW" class="font-mono font-normal text-slate-500 tabular-nums">—</span>
+                        </label>
+                        <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                            <input type="checkbox" id="mskSeriesBatt" class="rounded border-slate-300" checked> Battery
+                            <span id="mskLiveBattW" class="font-mono font-normal text-slate-500 tabular-nums">—</span>
+                        </label>
+                        <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                            <input type="checkbox" id="mskSeriesSolar" class="rounded border-slate-300"> Solar
+                            <span id="mskLiveSolarW" class="font-mono font-normal text-slate-500 tabular-nums">—</span>
+                        </label>
+                    </div>
+                    <p class="text-[11px] text-slate-500">Sliding window ending at now from <code>marstek_raw</code>. Battery + Grid from poller at 1 s; Solar held from logger (~5 s). Live starts on expand (1 s poll, auto-off 10 min). Collapse stops Live.</p>
                     <div id="mskLiveChart" class="w-full h-72"></div>
                     <p id="mskChartMsg" class="text-xs text-slate-500"></p>
                 </div>
@@ -940,7 +1010,7 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             <?php if ($live['rs485_control'] !== null && $live['rs485_control'] !== ''): ?>
                 <p>RS485 control raw: <span class="font-mono"><?= htmlspecialchars((string)$live['rs485_control'], ENT_QUOTES, 'UTF-8') ?></span></p>
             <?php endif; ?>
-            <p class="text-xs text-slate-500">Register map: <code>marstek/registers.py</code>. Force-charge writes go through the poller (B2b/B5). Reload for status tiles; the 1 s graph has its own Refresh / Live. Change IP / unit ID under Settings.</p>
+            <p class="text-xs text-slate-500">Register map: <code>marstek/registers.py</code>. Force-charge writes go through the poller (B2b/B5). Reload for status tiles; Live now has its own Refresh / Live. Change IP / unit ID under Settings.</p>
         </section>
     <?php endif; ?>
 </main>
@@ -1240,20 +1310,31 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
     const liveCb = document.getElementById('mskChartLive');
     const liveHint = document.getElementById('mskChartLiveHint');
     const refreshBtn = document.getElementById('mskChartRefresh');
+    const seriesGrid = document.getElementById('mskSeriesGrid');
+    const seriesBatt = document.getElementById('mskSeriesBatt');
+    const seriesSolar = document.getElementById('mskSeriesSolar');
+    const liveGridW = document.getElementById('mskLiveGridW');
+    const liveBattW = document.getElementById('mskLiveBattW');
+    const liveSolarW = document.getElementById('mskLiveSolarW');
     if (!details || !host) {
         return;
     }
 
-    let windowSec = 120;
+    let windowSec = 60;
     let chart = null;
     let apexReady = false;
     let apexLoading = false;
     let fetchInflight = false;
-    let openedOnce = false;
     let liveTimer = null;
     let liveStartedAt = 0;
-    const LIVE_MS = 5000;
+    let lastPayload = null;
+    /** @type {{battery: Array, grid: Array, solar: Array}} */
+    let pointCache = { battery: [], grid: [], solar: [] };
+    let rafId = null;
+    let lastPaintMs = 0;
+    const LIVE_MS = 1000;
     const LIVE_MAX_MS = 10 * 60 * 1000;
+    const PAINT_MIN_MS = 33; // ~30 fps smooth scroll
 
     function setMsg(text, isErr) {
         if (!msg) {
@@ -1261,6 +1342,16 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         }
         msg.textContent = text || '';
         msg.className = 'text-xs ' + (isErr ? 'text-rose-600' : 'text-slate-500');
+    }
+
+    function wantGrid() {
+        return !!(seriesGrid && seriesGrid.checked);
+    }
+    function wantBatt() {
+        return !!(seriesBatt && seriesBatt.checked);
+    }
+    function wantSolar() {
+        return !!(seriesSolar && seriesSolar.checked);
     }
 
     function paintWinButtons() {
@@ -1274,11 +1365,20 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         });
     }
 
+    function stopSmooth() {
+        if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+        }
+        lastPaintMs = 0;
+    }
+
     function stopLive(reason) {
         if (liveTimer) {
             clearInterval(liveTimer);
             liveTimer = null;
         }
+        stopSmooth();
         liveStartedAt = 0;
         if (liveCb) {
             liveCb.checked = false;
@@ -1289,6 +1389,7 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
     }
 
     function destroyChart() {
+        stopSmooth();
         if (chart) {
             try {
                 chart.destroy();
@@ -1296,6 +1397,37 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             chart = null;
         }
         host.innerHTML = '';
+    }
+
+    /**
+     * Clip to window and pin a tip at viewEnd so the line always reaches "now".
+     * @param {Array<{x:number,y:number}>} pts
+     * @param {number} startMs
+     * @param {number} endMs
+     * @return {Array<{x:number,y:number}>}
+     */
+    function clipExtend(pts, startMs, endMs) {
+        if (!pts || !pts.length) {
+            return [];
+        }
+        const out = [];
+        for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            if (p.x >= startMs - 1500 && p.x <= endMs + 500) {
+                out.push(p);
+            }
+        }
+        if (!out.length) {
+            const last = pts[pts.length - 1];
+            out.push({ x: startMs, y: last.y });
+            out.push({ x: endMs, y: last.y });
+            return out;
+        }
+        const last = out[out.length - 1];
+        if (last.x < endMs) {
+            out.push({ x: endMs, y: last.y });
+        }
+        return out;
     }
 
     function loadApex(cb) {
@@ -1321,7 +1453,12 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         document.head.appendChild(s);
     }
 
-    function wattExtent(seriesList) {
+    /**
+     * Y domain: floor min to 100 W below lowest point; ceil max to 100 W above highest.
+     * @param {Array<Array<{x:number,y:number}>>} seriesList
+     * @return {{min:number,max:number}}
+     */
+    function wattExtent100(seriesList) {
         let min = Infinity;
         let max = -Infinity;
         for (let s = 0; s < seriesList.length; s++) {
@@ -1337,71 +1474,71 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             }
         }
         if (!Number.isFinite(min) || !Number.isFinite(max)) {
-            return { min: -1000, max: 1000 };
+            return { min: 0, max: 100 };
         }
-        if (min === max) {
-            if (min === 0) {
-                return { min: -100, max: 100 };
-            }
-            const pad = Math.max(50, Math.abs(min) * 0.1);
-            return { min: min - pad, max: max + pad };
+        let lo = Math.floor(min / 100) * 100;
+        let hi = Math.ceil(max / 100) * 100;
+        if (lo === hi) {
+            lo -= 100;
+            hi += 100;
         }
-        const pad = Math.max(20, (max - min) * 0.08);
-        let lo = min - pad;
-        let hi = max + pad;
-        if (min >= 0) {
-            lo = 0;
-        }
-        if (max <= 0) {
-            hi = 0;
-        }
-        return { min: Math.round(lo), max: Math.round(hi) };
+        return { min: lo, max: hi };
     }
 
-    function renderSeries(payload) {
-        const batt = Array.isArray(payload.battery) ? payload.battery : [];
-        const grid = Array.isArray(payload.grid) ? payload.grid : [];
-        const soc = Array.isArray(payload.soc) ? payload.soc : [];
-        if (!batt.length && !grid.length && !soc.length) {
-            destroyChart();
-            setMsg('No 1 s samples in this window.', false);
+    /**
+     * @param {Array<{x:number,y:number}>} pts
+     * @return {number|null}
+     */
+    function lastY(pts) {
+        if (!pts || !pts.length) {
+            return null;
+        }
+        const y = pts[pts.length - 1].y;
+        return (y === null || y === undefined || !Number.isFinite(Number(y))) ? null : Number(y);
+    }
+
+    /**
+     * @param {HTMLElement|null} el
+     * @param {boolean} on
+     * @param {number|null} w
+     */
+    function setLiveCounter(el, on, w) {
+        if (!el) {
             return;
         }
-        const series = [];
-        const colors = [];
-        const strokeW = [];
-        // Grid first so import/export reads left of Battery in legend.
-        if (grid.length) {
-            series.push({ name: 'Grid', type: 'line', data: grid });
-            colors.push(HP.grid);
-            strokeW.push(2);
+        if (!on) {
+            el.textContent = '';
+            return;
         }
-        if (batt.length) {
-            series.push({ name: 'Battery', type: 'line', data: batt });
-            colors.push(HP.battery);
-            strokeW.push(2);
+        if (w === null || !Number.isFinite(w)) {
+            el.textContent = '—';
+            return;
         }
-        if (soc.length) {
-            series.push({ name: 'SOC', type: 'line', data: soc });
-            colors.push(HP.soc);
-            strokeW.push(2);
-        }
-        const powerNames = [];
-        if (grid.length) powerNames.push('Grid');
-        if (batt.length) powerNames.push('Battery');
-        const domain = wattExtent([grid, batt]);
+        el.textContent = Math.round(w) + ' W';
+    }
+
+    function paintLiveCounters() {
+        setLiveCounter(liveGridW, wantGrid(), lastY(pointCache.grid));
+        setLiveCounter(liveBattW, wantBatt(), lastY(pointCache.battery));
+        setLiveCounter(liveSolarW, wantSolar(), lastY(pointCache.solar));
+    }
+
+    function yAxesFor(seriesNames, domain) {
         const wattLabels = {
             formatter: function (v) {
                 return (v === null || v === undefined || !Number.isFinite(Number(v))) ? '' : (Math.round(Number(v)) + ' W');
             },
             style: { fontSize: '10px', colors: '#94a3b8' }
         };
+        const span = Math.max(100, domain.max - domain.min);
+        const ticks = Math.max(1, Math.round(span / 100));
         const yaxes = [];
-        for (let i = 0; i < powerNames.length; i++) {
+        for (let i = 0; i < seriesNames.length; i++) {
             yaxes.push({
-                seriesName: powerNames[i],
+                seriesName: seriesNames[i],
                 min: domain.min,
                 max: domain.max,
+                tickAmount: ticks,
                 forceNiceScale: false,
                 show: i === 0,
                 title: i === 0
@@ -1412,25 +1549,126 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                 axisTicks: { show: i === 0 }
             });
         }
-        if (soc.length) {
-            yaxes.push({
-                seriesName: 'SOC',
-                opposite: true,
-                min: 0,
-                max: 100,
-                tickAmount: 5,
-                forceNiceScale: false,
-                title: { text: 'SOC %', style: { color: HP.soc, fontSize: '11px' } },
-                labels: {
-                    formatter: function (v) {
-                        return (v === null || v === undefined || !Number.isFinite(Number(v))) ? '' : (Number(v).toFixed(0) + '%');
-                    },
-                    style: { fontSize: '10px', colors: HP.soc }
-                }
-            });
+        return yaxes.length === 1 ? yaxes[0] : yaxes;
+    }
+
+    /**
+     * Build series clipped to the live window with tips pinned at wall-clock now.
+     * @return {{series: Array, colors: string[], strokeW: number[], lists: Array, names: string[]}|null}
+     */
+    function frameSeries() {
+        const endMs = Date.now();
+        const startMs = endMs - (windowSec * 1000);
+        const series = [];
+        const colors = [];
+        const strokeW = [];
+        const lists = [];
+        if (wantGrid()) {
+            const g = clipExtend(pointCache.grid, startMs, endMs);
+            if (g.length) {
+                series.push({ name: 'Grid', type: 'line', data: g });
+                colors.push(HP.grid);
+                strokeW.push(2);
+                lists.push(g);
+            }
         }
-        const options = {
+        if (wantBatt()) {
+            const b = clipExtend(pointCache.battery, startMs, endMs);
+            if (b.length) {
+                series.push({ name: 'Battery', type: 'line', data: b });
+                colors.push(HP.battery);
+                strokeW.push(2);
+                lists.push(b);
+            }
+        }
+        if (wantSolar()) {
+            const s = clipExtend(pointCache.solar, startMs, endMs);
+            if (s.length) {
+                series.push({ name: 'Solar', type: 'line', data: s });
+                colors.push(HP.solar);
+                strokeW.push(2);
+                lists.push(s);
+            }
+        }
+        if (!series.length) {
+            return null;
+        }
+        return {
             series: series,
+            colors: colors,
+            strokeW: strokeW,
+            lists: lists,
+            names: series.map(function (x) { return x.name; }),
+            startMs: startMs,
+            endMs: endMs
+        };
+    }
+
+    function paintSmooth(ts) {
+        rafId = requestAnimationFrame(paintSmooth);
+        if (!chart || !details.open) {
+            return;
+        }
+        if (ts - lastPaintMs < PAINT_MIN_MS) {
+            return;
+        }
+        lastPaintMs = ts;
+        const framed = frameSeries();
+        if (!framed) {
+            return;
+        }
+        const domain = wattExtent100(framed.lists);
+        // No Apex animation on axis: RAF already provides continuous 1:1 time scroll.
+        chart.updateOptions({
+            colors: framed.colors,
+            stroke: { curve: 'smooth', width: framed.strokeW },
+            xaxis: { min: framed.startMs, max: framed.endMs },
+            yaxis: yAxesFor(framed.names, domain)
+        }, false, false);
+        chart.updateSeries(framed.series, false);
+        paintLiveCounters();
+    }
+
+    function startSmooth() {
+        stopSmooth();
+        lastPaintMs = 0;
+        rafId = requestAnimationFrame(paintSmooth);
+    }
+
+    function ingestPayload(payload) {
+        lastPayload = payload;
+        pointCache = {
+            battery: Array.isArray(payload.battery) ? payload.battery : [],
+            grid: Array.isArray(payload.grid) ? payload.grid : [],
+            solar: Array.isArray(payload.solar) ? payload.solar : []
+        };
+    }
+
+    function ensureChart() {
+        const framed = frameSeries();
+        if (!framed) {
+            destroyChart();
+            setMsg('No samples for selected series in this window.', false);
+            return;
+        }
+        if (chart) {
+            startSmooth();
+            return;
+        }
+        const domain = wattExtent100(framed.lists);
+        const tipTitle = {
+            formatter: function (seriesName) {
+                if (seriesName === 'Grid') {
+                    return 'Grid (P1 total)';
+                }
+                if (seriesName === 'Solar') {
+                    return 'Solar (logger ~5 s)';
+                }
+                return seriesName;
+            }
+        };
+        const options = {
+            series: framed.series,
             chart: {
                 type: 'line',
                 height: 288,
@@ -1438,68 +1676,51 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                 toolbar: { show: false },
                 zoom: { enabled: false }
             },
-            colors: colors,
-            stroke: { curve: 'straight', width: strokeW },
+            colors: framed.colors,
+            stroke: { curve: 'smooth', width: framed.strokeW },
             dataLabels: { enabled: false },
             legend: { show: true, position: 'top' },
             xaxis: {
                 type: 'datetime',
+                min: framed.startMs,
+                max: framed.endMs,
                 labels: { datetimeUTC: false, format: 'HH:mm:ss', style: { fontSize: '10px', colors: '#94a3b8' } }
             },
-            yaxis: yaxes.length === 1 ? yaxes[0] : yaxes,
+            yaxis: yAxesFor(framed.names, domain),
             grid: { borderColor: '#f1f5f9', strokeDashArray: 4 },
             tooltip: {
                 shared: true,
                 x: { format: 'HH:mm:ss' },
                 y: {
-                    formatter: function (val, opts) {
-                        const name = opts && opts.w && opts.w.globals
-                            ? opts.w.globals.seriesNames[opts.seriesIndex]
-                            : '';
+                    formatter: function (val) {
                         if (val === null || val === undefined || !Number.isFinite(Number(val))) {
                             return '';
                         }
-                        if (name === 'SOC') {
-                            return Number(val).toFixed(1) + '%';
-                        }
                         return Math.round(Number(val)) + ' W';
                     },
-                    title: {
-                        formatter: function (seriesName) {
-                            if (seriesName === 'SOC') {
-                                return 'State of Charge (%)';
-                            }
-                            if (seriesName === 'Grid') {
-                                return 'Grid (P1 total)';
-                            }
-                            return seriesName;
-                        }
-                    }
+                    title: tipTitle
                 }
             },
             annotations: {
                 yaxis: [{ y: 0, borderColor: '#94a3b8', borderWidth: 1 }]
             }
         };
-        destroyChart();
         chart = new ApexCharts(host, options);
         chart.render().then(function () {
-            setMsg(
-                'Window ' + (windowSec / 60) + ' min · '
-                + grid.length + ' Grid pts · '
-                + batt.length + ' Battery pts · '
-                + soc.length + ' SOC pts',
-                false
-            );
+            startSmooth();
+            paintLiveCounters();
+            setMsg('Live · ' + (windowSec / 60) + ' min window · smooth scroll', false);
         });
     }
 
-    function fetchChart() {
+    function fetchChart(quiet) {
         if (fetchInflight) {
             return;
         }
         fetchInflight = true;
-        setMsg('Loading…', false);
+        if (!quiet) {
+            setMsg('Loading…', false);
+        }
         const url = 'index.php?ajax=chart&window=' + encodeURIComponent(String(windowSec))
             + '&_=' + String(Date.now());
         fetch(url, { credentials: 'same-origin' })
@@ -1510,8 +1731,9 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                     setMsg((data && data.error) ? data.error : 'Chart load failed', true);
                     return;
                 }
+                ingestPayload(data);
                 loadApex(function () {
-                    renderSeries(data);
+                    ensureChart();
                 });
             })
             .catch(function () {
@@ -1521,7 +1743,10 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
     }
 
     function startLive() {
-        stopLive('');
+        if (liveTimer) {
+            clearInterval(liveTimer);
+            liveTimer = null;
+        }
         if (liveCb) {
             liveCb.checked = true;
         }
@@ -1539,32 +1764,47 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                 stopLive('Live auto-off after 10 min');
                 return;
             }
-            fetchChart();
+            fetchChart(true);
         }, LIVE_MS);
-        fetchChart();
+        fetchChart(false);
     }
 
     details.addEventListener('toggle', function () {
         if (details.open) {
-            if (!openedOnce) {
-                openedOnce = true;
-                paintWinButtons();
-                fetchChart();
-            } else if (!chart) {
-                fetchChart();
-            }
+            paintWinButtons();
+            // B6: auto-start Live on expand.
+            startLive();
         } else {
             stopLive('Collapsed');
             destroyChart();
+            lastPayload = null;
         }
     });
 
     document.querySelectorAll('.msk-win-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
-            windowSec = parseInt(btn.getAttribute('data-msk-win'), 10) || 120;
+            windowSec = parseInt(btn.getAttribute('data-msk-win'), 10) || 60;
             paintWinButtons();
+            destroyChart();
             if (details.open) {
-                fetchChart();
+                fetchChart(false);
+            }
+        });
+    });
+
+    [seriesGrid, seriesBatt, seriesSolar].forEach(function (el) {
+        if (!el) {
+            return;
+        }
+        el.addEventListener('change', function () {
+            paintLiveCounters();
+            if (lastPayload) {
+                destroyChart();
+                loadApex(function () {
+                    ensureChart();
+                });
+            } else if (details.open) {
+                fetchChart(false);
             }
         });
     });
@@ -1573,8 +1813,9 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         refreshBtn.addEventListener('click', function () {
             if (!details.open) {
                 details.open = true;
+                return;
             }
-            fetchChart();
+            fetchChart(false);
         });
     }
 
@@ -1583,10 +1824,11 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             if (liveCb.checked) {
                 if (!details.open) {
                     details.open = true;
+                    return;
                 }
                 startLive();
             } else {
-                stopLive('');
+                stopLive('Paused');
             }
         });
     }

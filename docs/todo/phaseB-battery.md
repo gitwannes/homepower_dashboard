@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1**–**B1d** / **B2a** / **B2b** / **B4** / **B5** Done. **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`). **B3+** queued.
+**Status:** **B1**–**B1d** / **B2a** / **B2b** / **B4**–**B6** Done. **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`). **B3+** queued.
 
-**Last updated:** 2026-12-06 (**B5** + **B2a** close-out)
+**Last updated:** 2026-12-06 (**B6** close-out)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -27,12 +27,13 @@
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
 * [8. B4 — Pack round-trip loss / rendement (Done)](#8-b4--pack-round-trip-loss--rendement-done)
 * [9. B5 — Force-charge W steps + Pack rate / endurance (Done)](#9-b5--force-charge-w-steps--pack-rate--endurance-done)
+* [10. B6 — Live sliding “now” graph (Done)](#10-b6--live-sliding-now-graph-done)
 
 ---
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a** / **B2b** / **B4** / **B5** (Done) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.
+**Global Pipeline:** `B1`–`B1d` / **B2a** / **B2b** / **B4**–**B6** (Done) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -47,6 +48,7 @@
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 | **B4** | **Done** 2026-12-06 | Pack lifetime lost + RTE on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
 | **B5** | **Done** 2026-12-06 | Force W ±500; Pack %/h + endurance. Product: [`architecture.md`](../architecture.md) § Marstek. |
+| **B6** | **Done** 2026-12-06 | Live sliding now on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
 
 ### Active Cross-Cutting Locks (Apply to B1 & B2+)
 
@@ -57,7 +59,7 @@
 | **L5** | Active | Engine UI at **`/marstek`** reads device config from **homepower Settings** (`app_settings` / `settings.php`). History/charts remain in homepower. |
 | **L6** | Active | Graph sign convention everywhere: **battery charge = positive (+)**, **discharge = negative (−)**. |
 | **L8** | Active | **Multi-tenant product goal:** user-configurable and deployable to any site with HomeWizard P1 + Marstek (currently **`be90`** / DS723 and **`sofie`**, 1 Marstek each; no hardcoded site values). |
-| **L10** | **Revised (`Q1.1`; again by H3 2026-12-04)** | High-speed 1 s Marstek telemetry (+ 2 s P1 snapshot) lives in a **separate SQLite file (`marstek_raw.db`)** on a 30-day rolling window (15–30 s RAM-batched commits). **Backup:** `meter_history` daily (Ops5 **D**/**M**); **`marstek_raw` weekly** (Ops5 **W** / Sunday) — **H3** Q2=D. Permanent **1-min / 5-min** rollups live in `meter_history.db`. |
+| **L10** | **Revised (`Q1.1`; H3 2026-12-04; B6 2026-12-06)** | High-speed 1 s Marstek telemetry (+ **1 s** P1; ~**5 s** `solar_w`) lives in **`marstek_raw.db`** on a 30-day rolling window (**1 s** flush for Live now). **Backup:** `meter_history` daily (Ops5 **D**/**M**); **`marstek_raw` weekly** (Ops5 **W** / Sunday) — **H3** Q2=D. Permanent **1-min / 5-min** rollups live in `meter_history.db`. |
 | **L17** | Active | Marstek IP, unit ID, active/probe flags, site Location (`lat`/`lon`), and B2 policy feature flags (`Q2.3`, `Q3.1`) are configured in **homepower Settings** (same pattern as P1 / SMA). |
 | **L18** | Active | `/marstek` uses the same **power admin unlock** as homepower Settings (no separate password). |
 | **L21** | Active (B1b revise) | **Never configured / no battery data in range:** hide battery UI. **Index live (G1/G3):** hide when inactive. **History pages (analytics / summary / top-n):** if inactive but warehouse has battery data in range → show series + chip `Battery inactive` (§6b Q8*). |
@@ -68,9 +70,9 @@
 ## 1. General — Data, Storage, Infrastructure & Software Architecture (`Q1.x` — Locked)
 
 ### Q1.1 — High-speed 1 s DB separation & backup *(Revises `L10`)*
-* **Status:** `Decided`
+* **Status:** `Decided` (flush/P1 cadence revised **B6** 2026-12-06)
 * **Decision:**
-  * Store 1 s raw Marstek telemetry (+ 2 s P1 snapshot) in a **separate SQLite file (`marstek_raw.db`)** with a **rolling 30-day retention window** (min 2 weeks, max 1 month) using **15–30 s RAM-batched commits** to minimize NAS IOPS.
+  * Store 1 s raw Marstek telemetry (+ **1 s** P1; ~**5 s** `solar_w`) in a **separate SQLite file (`marstek_raw.db`)** with a **rolling 30-day retention window** (min 2 weeks, max 1 month). **B6:** **1 s** flush (was 15–30 s batch) so Live now stays wall-clock tight.
   * **Backup lock (revised H3 2026-12-04):** Ops5 `power_db_backup.sh` — `meter_history.db` on every run (**D**/**M**); `marstek_raw.db` on **weekly W** (Sunday) only. Settings `db_backup.py` encrypted download remains whole-warehouse-oriented (product docs on ship).
   * Permanent post-B2 storage matches the existing warehouse spine in `meter_history.db` (already in SQLite WAL mode): **1-minute** rows (`readings`) and **5-minute** rollups (`history_5min` + `daily_history` / `monthly_history`).
 
@@ -480,3 +482,29 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 * [x] Product docs match shipped (`architecture.md` / `roadmap.md` / `pipeline.md` / `deploy.md`).
 * [x] Pipeline **Done**; Parallel band clear of **B5**.
 * [x] Phase section trimmed to delivery record + product pointer + restart caveat.
+
+---
+
+## 10. B6 — Live sliding “now” graph (Done)
+
+**Status:** **Done** **2026-12-06** (Last DoD; operator `close phase` / close B6).  
+**Size:** S–M  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek · [`docs/deploy.md`](../deploy.md) (restart poller after sync for `solar_w` / 1 s flush).
+
+### Shipped summary
+
+* Replaces `/marstek` Live 1 s graph with HW-style sliding **now**: windows **1 / 2 / 5** (default **1**); Live **1 s** poll + RAF wall-clock scroll; tip held to now; Apex **smooth** curve; **100 W** Y clip; live **W counters**.
+* Series: **Grid** + **Battery** default on; optional **Solar**; **no SOC / no phases**.
+* Poller: **1 s** flush, **1 s** P1, `solar_w` ~**5 s** from `readings` into `marstek_samples_1s`; chart hold-fills continuous lines.
+* **Ops note:** restart poller after B6 deploy so flush / P1 / `solar_w` load.
+
+### Delivery locks (record)
+
+**B6.1–B6.10** as kickoff-locked (replace Live 1 s; 1/2/5; sliding now; 1 s Live; Grid+Battery; no SOC/phases; solar ~5 s continuous). Ship revise: P1 poll **1 s** (was ~2 s); RAF smooth scroll + tip; smooth stroke; 100 W Y; W counters.
+
+### DoD (Last)
+
+* [x] Product docs match shipped (`architecture.md` / `roadmap.md` / `pipeline.md` / `deploy.md`).
+* [x] Pipeline **Done**; Parallel band clear of **B6**.
+* [x] Phase section trimmed to delivery record + product pointer + restart caveat.
+* [x] Operator smoke accepted via `close phase`.

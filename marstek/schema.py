@@ -31,10 +31,15 @@ def ensure_raw_schema(conn: sqlite3.Connection) -> None:
             inv_state   INTEGER,
             work_mode   INTEGER,
             fault_code  INTEGER,
-            p1_grid_w   INTEGER
+            p1_grid_w   INTEGER,
+            solar_w     INTEGER
         )
         """
     )
+    # B6: solar_w on existing raw DBs (latest readings.solar_power ~5 s).
+    sample_cols = _cols(conn, "marstek_samples_1s")
+    if "solar_w" not in sample_cols:
+        conn.execute("ALTER TABLE marstek_samples_1s ADD COLUMN solar_w INTEGER")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS marstek_diag_60s (

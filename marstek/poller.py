@@ -16,6 +16,7 @@ DSM (H2 / H3):
 B1c: rich marstek_live_json for /marstek (pack energy, state, flows, daily counters).
 B2b/B5: consumes marstek_intent force_charge (PHP UI) via Modbus write path from B2a.
 B5: intent charge_w (500-2500); Pack %/h + max-discharge endurance in live JSON.
+B6: marstek_samples_1s.solar_w from readings (~5 s); /marstek Live sliding graph.
 """
 from __future__ import annotations
 
@@ -53,7 +54,8 @@ LOG_PATH = os.path.join(_SCRIPT_DIR, "poller.log")
 HEARTBEAT_PATH = os.path.join(_SCRIPT_DIR, "poller.heartbeat")
 RAW_RETENTION_SEC = 30 * 24 * 3600
 RAW_SOFT_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
-BATCH_FLUSH_SEC = 20
+# B6 Live now graph needs near-1 s freshness; 20 s batch left a visible lag vs wall-clock axis.
+BATCH_FLUSH_SEC = 1
 HEARTBEAT_SEC = 5
 PROBE_POLL_SEC = 1
 # H4: warehouse live UI keys - not every Modbus tick (Ops5 .backup thrash).
@@ -453,8 +455,8 @@ def _flush_samples(raw_conn: Any, rows: List[Tuple[Any, ...]]) -> bool:
                 """
                 INSERT OR REPLACE INTO marstek_samples_1s (
                     ts, ac_power_w, dc_power_w, soc_pct, batt_v,
-                    inv_state, work_mode, fault_code, p1_grid_w
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    inv_state, work_mode, fault_code, p1_grid_w, solar_w
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -868,8 +870,8 @@ def run_forever() -> None:
                     ts = int(now)
                     minute_floor = ts - (ts % 60)
 
-                    # P1 every 2 s
-                    if p1_ip and (now - p1_last_fetch) >= 2.0:
+                    # B6: P1 every 1 s (was 2 s) so Live grid jumps like HomeWizard.
+                    if p1_ip and (now - p1_last_fetch) >= 1.0:
                         p1_cache = _fetch_p1_w(p1_ip)
                         p1_last_fetch = now
 
@@ -921,7 +923,8 @@ def run_forever() -> None:
                         time.sleep(2)
                         continue
 
-                    p1_val = p1_cache if (ts % 2 == 0) else None
+                    # B6: hold last P1 (~2 s fetch) and solar (~5 s) on every 1 s row
+                    # so the Live graph can draw continuous lines (no null gaps).
                     pending.append(
                         (
                             ts,
@@ -932,7 +935,8 @@ def run_forever() -> None:
                             sample.get("inv_state"),
                             sample.get("work_mode"),
                             sample.get("fault_code"),
-                            p1_val,
+                            p1_cache,
+                            solar_cache,
                         )
                     )
 
