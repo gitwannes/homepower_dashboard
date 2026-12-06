@@ -32,8 +32,22 @@ REG_SOC_PCT = 34002  # uint16, scale 0.1 %
 REG_CYCLES = 34003  # uint16
 REG_CELL_MIN_V = 34018  # first of 16 cells, int16 scale 0.001 V (min/max derived)
 REG_CELL_COUNT = 16
-REG_RS485_CONTROL = 42000  # 0x55AA enable / 0x55BB disable (not user work mode)
-REG_WORK_MODE = 43000  # 0=manual, 1=self consumption, 2=AI
+# Control block - LIVE LOCK be90 / Venus @ 10.32.251.43 unit=1 (B2a probe 2026-12-06).
+# Proven: 42000 enable + 42020 setpoint + 42010=charge -> Battery W ~setpoint;
+# revert 42010=0, setpoints 0, 42000 disable, 43000=1 -> Self Consumption.
+# Prefer RS485 force path. Avoid driving 43000 while RS485 force is active
+# (community: the two views of mode cancel each other).
+REG_RS485_CONTROL = 42000  # 0x55AA enable / 0x55BB disable
+RS485_ENABLE = 0x55AA  # 21930
+RS485_DISABLE = 0x55BB  # 21947
+REG_FORCE_MODE = 42010  # 0=stop/standby, 1=charge, 2=discharge
+FORCE_MODE_STOP = 0
+FORCE_MODE_CHARGE = 1
+FORCE_MODE_DISCHARGE = 2
+REG_FORCE_TARGET_SOC = 42011  # device-side target SOC (read in probe; write not required for B2a/B2b)
+REG_FORCE_CHARGE_W = 42020  # 0-2500 W forced charge setpoint (live: 500 / 2000 OK)
+REG_FORCE_DISCHARGE_W = 42021  # 0-2500 W forced discharge setpoint (cleared on revert)
+REG_WORK_MODE = 43000  # 0=manual, 1=self consumption, 2=AI (revert sets 1)
 
 # Fault code: no single agreed holding register yet; leave None until probe.
 REG_FAULT_CODE: Optional[int] = None
@@ -181,4 +195,14 @@ READ_CHUNKS: Tuple[Tuple[int, int, bool], ...] = (
     (34018, 16, False),  # cell voltages
     (42000, 1, False),  # RS485 control raw
     (43000, 1, False),  # user work mode
+)
+
+# B2a probe: observe chunks + small soft control reads (avoid one fat 22-reg read;
+# some Venus/gateway combos time out or truncate large FC3 spans).
+PROBE_READ_CHUNKS: Tuple[Tuple[int, int, bool], ...] = tuple(
+    c for c in READ_CHUNKS if c[0] != REG_RS485_CONTROL
+) + (
+    (REG_RS485_CONTROL, 1, False),
+    (REG_FORCE_MODE, 2, False),  # 42010 mode + 42011 target SOC
+    (REG_FORCE_CHARGE_W, 2, False),  # 42020 / 42021
 )

@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1** / **B1b** / **B1c** / **B1c2** / **B1d** **Done** (observe family closed 2026-12-03). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`); hardware-probe items remain for **B2**.
+**Status:** **B1** / **B1b** / **B1c** / **B1c2** / **B1d** **Done** (observe family closed 2026-12-03). **B2a** **coding** (probe CLI in tree; live Venus lock open). **B2b** kickoff locked. **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`).
 
-**Last updated:** 2026-12-03 (**B1d** Last DoD close-out)
+**Last updated:** 2026-12-06 (**B2a** `implement` — probe CLI)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -22,14 +22,16 @@
 * [6c. B1c — Richer `/marstek` live status (Done)](#6c-b1c--richer-marstek-live-status-done)
 * [6d. B1c2 — Index hero Battery + chart colors (Done)](#6d-b1c2--index-hero-battery--chart-colors-done)
 * [6e. B1d — Warehouse SOC into analytics (Done)](#6e-b1d--warehouse-soc-into-analytics-done)
+* [6f. B2a — Modbus force-charge probe CLI (kickoff locked)](#6f-b2a--modbus-force-charge-probe-cli-kickoff-locked)
+* [6g. B2b — Manual Force-Charge product (kickoff locked)](#6g-b2b--manual-force-charge-product-kickoff-locked)
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
 
 ---
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1` / `B1b` / `B1c` / `B1c2` / `B1d` (Done) → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.  
-*(Note: B2 depends on soak baselines + hardware Modbus probe, not on W1.)*
+**Global Pipeline:** `B1`–`B1d` (Done) → **`B2a`** (probe) → **`B2b`** (product) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.  
+*(Note: B2a/B2b/B2 depend on live Modbus write/handoff probe, not on W1. Operator pulled **B2a→B2b** ahead of A30/W1 on 2026-12-06.)*
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -38,7 +40,9 @@
 | **B1c** | **Done** 2026-12-01 | Rich `/marstek` + collapsed 1 s graph (Battery / P1 grid / SOC). |
 | **B1c2** | **Done** 2026-12-01 | Index hero equation + share bars + fixed role palette. |
 | **B1d** | **Done** 2026-12-03 | Logger snap upsert + analytics/index SOC paint. Product: [`architecture.md`](../architecture.md) § Marstek observe. |
-| **B2** | Design locked (queued) | Own policy engine UI at `/marstek` + Modbus control + SQLite intent. |
+| **B2a** | Hardware Done 2026-12-06 (close when commanded) | Probe CLI + dual capture; Q6.4 write map; **Q1.3: pack keeps charging if writer dies** (engine must always revert). |
+| **B2b** | Kickoff locked 2026-12-06 | **Product:** `/marstek` Start+Cancel+goal SOC **40–95%** @ fixed **2000 W** → auto Self Consumption (needs B2a Done). |
+| **B2** | Design locked (queued after B2b) | Full policy engine (Peak Guard / Heavy-Load / BMS cal) + remaining Q4.2 states. |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 
 ### Active Cross-Cutting Locks (Apply to B1 & B2+)
@@ -371,6 +375,145 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 * [x] Product docs match shipped path (architecture Marstek / UI map).  
 * [x] Pipeline **Done**; Sequence no longer lists **B1d**.  
 * [x] Phase section trimmed to delivery record + product pointer.
+
+---
+
+## 6f. B2a — Modbus force-charge probe CLI (kickoff locked)
+
+**Status:** Probe hardware gates **met** **2026-12-06** (ladder PASS + Q6.4 lock + Q1.3: stays charging after client kill). Ready to **close B2a** when operator says so (Last DoD / product doc pointer).  
+**Size:** S  
+**Sequence:** **#1**.  
+**Depends on:** live Venus reachable; poller stoppable. Does **not** depend on B2b / W1 / A30 / full Q4.2.  
+**Blocks:** **B2b** (and later B2 write path).
+
+### Verbatim (operator) — intake (shared with B2b)
+
+> **2026-12-06** — as a PIECE of B2, what is needed to write something that allows me to override the default behaviour and have the battery charge to a certain level, taking into account a max amount of power that can be drawn from the net. goal is to have it charged to 5kW for a sauna that we are going to do later today - give options - kickoff
+
+> **2026-12-06** answers: (1) sauna 9kW / ~1h20 → peak ~9.5 kW → ~7 kW with battery (2) D+A (3) charge with 2kW fixed (4) auto-release Self Consumption (5) Start + goal SOC field (6) hardware not confirmed — how to test? (7) pull ahead now
+
+> **2026-12-06** follow-up: (1) Cancel OK (2) goal SOC max **95%**, min **40%** (3) yes — **B2a** = test/probe code, **B2b** = product build
+
+> **2026-12-06** — gather as much data as possible: into a csv, or DB, or whatever - this has to be locked first: think - goal is to analyse this data later
+
+### Scope (B2a only)
+
+Probe / test code that proves Modbus **writes** on this Venus **and** records a full analysis corpus for each run. No `/marstek` control UI. No poller intent loop. No PHP.
+
+### Delivery locks (B2a)
+
+| ID | Lock |
+| :--- | :--- |
+| **B2a.1** | Deliverable = **CLI probe** under `marstek/` (+ FC6/FC16 on Modbus client). ASCII console is a **progress/summary** only — not the SoT. |
+| **B2a.2** | Operator must **stop poller** before probe runs (single Modbus owner). |
+| **B2a.3** | Probe ladder: baseline read → enable RS485 → Manual → charge setpoint ramp **500 W** then **2000 W** → revert Self Consumption → **fail-safe kill test** → optional small SOC+ target charge → restart poller checklist. |
+| **B2a.4** | Pass = Battery W ≈ +setpoint (tolerance), grid moves sensibly, no fault, unit reachable; revert restores Self Consumption. |
+| **B2a.5** | On success: lock Unit ID + write/revert register map into `marstek/registers.py` (**Q6.3** / **Q6.4**). Record **Q1.3** kill-test result in this phase file. |
+| **B2a.6** | Charge-setpoint register address starts **TBD**; community candidates only until proven. Do not put addresses in Settings. |
+| **B2a.7** | Same-day sauna stays **Ops / Marstek app** — not gated on B2a Done. |
+| **B2a.8** | **Capture SoT (dual-write, locked):** every probe run writes (1) **SQLite** `marstek_probe.db` (durable, queryable) **and** (2) a **run export folder** with CSVs + `run.json` for offline analysis. Neither `meter_history.db` nor `marstek_raw.db` — probe experiments must not mix into warehouse / 30-day raw roll. |
+| **B2a.9** | **Paths:** DB = app root `marstek_probe.db` (NAS: `/volume1/web/marstek_probe.db`). Export = `marstek/probe_out/run-YYYYMMDD-HHMMSS-<id>/` (`run.json`, `events.csv`, `samples.csv`, `registers_long.csv`). |
+| **B2a.10** | **Schema (minimum):** `probe_run` (meta: id, started/ended ts, host, unit_id, cli argv, overall status, kill_test_result, notes); `probe_event` (ts, run_id, step, kind=read/write/pass/fail/note, detail JSON/text, addr, value); `probe_sample` (ts_ms, run_id, step, commanded_w, decoded fields, `regs_json` full addr→raw dump). CSVs mirror those tables 1:1 for the run. |
+| **B2a.11** | **Sample density:** during active steps, poll **≥ 1 Hz** (default **1.0 s**; CLI may allow faster, e.g. 0.5 s). Each sample stores **all readable holding registers** from the probe read plan (current observe chunks **plus** any candidate write/control regs under test) **and** decoded SOC / Battery W L6 / work_mode / rs485 / P1 grid when available / commanded setpoint. Prefer **wide decoded columns + `regs_json`** on samples, plus **`registers_long.csv`** (run_id, ts_ms, addr, raw) for max fidelity. |
+| **B2a.12** | **Retention:** no auto-prune in B2a. Operator deletes runs/DB when analysis is done. Not part of Ops5 backup unless later Ops says so. |
+| **B2a.13** | Console still prints PASS/FAIL + path to the run folder/DB so the operator knows where the corpus landed. |
+
+### Why this shape (decision record)
+
+* **CSV-only** — easy Excel, weak multi-run query / join of events↔samples.  
+* **Warehouse / `marstek_raw`** — wrong retention and mixes experiment writes with production observe.  
+* **Dual SQLite + per-run CSV** — SoT for SQL later; folder scp’d off-box for pandas/Excel without tooling fights.
+
+### Out of scope (B2a)
+
+* `/marstek` Start/Cancel UI; `marstek_intent` consumer; goal SOC validation UI; Peak Guard / Q4.2 / HOLD / ACTIVE_SHAVE; Ops5 backup of probe DB; product docs beyond probe notes + register lock.
+
+### Probe ladder (detail)
+
+**Primary write path (community Venus E / Duravolt / HA — confirm on unit):** RS485 force block, **not** User Work Mode at the same time (they cancel each other):
+
+1. Baseline / `status` with poller stopped.  
+2. `ladder`: `42000=0x55AA` → `42020=W` → `42010=1` (charge) at **500 W** then **2000 W** → revert (`42010=0`, setpoints 0, `42000=0x55BB`, best-effort `43000=1`).  
+3. `failsafe-arm`: low-W charge, kill process, **leave forced**; operator watches; then `revert`.  
+4. Optional `charge-soc --goal N` (40–95) at 2000 W + auto-revert.  
+5. Restart poller; observe healthy.
+
+**CLI:** `marstek/probe_control.py` via `/volume1/web/run_python.sh`. Capture: `marstek_probe.db` + `marstek/probe_out/run-…/`. Operator guide (kept tool): [`marstek/probe_control.md`](../../marstek/probe_control.md).
+
+### Live probe record (be90 / DS723 — 2026-12-06)
+
+| Run | Cmd | Result |
+| :--- | :--- | :--- |
+| 2 | `status` | **PASS** — SOC 8.4%, batt_l6=0, mode=1, rs485=0x55BB, force=0/0, unit=1 @ 10.32.251.43 |
+| 3 | `ladder` | **PASS** — 500 W → batt≈497 W; 2000 W → batt≈1992 W; revert sequence OK |
+| 4 | `failsafe-arm` | Ctrl+C left forced; **operator: pack kept charging** until explicit `revert` |
+| 5 | `revert` | **PASS** — stop/clear/disable/work_mode=1 |
+| — | poller | `watchdog.sh start` → health=ok |
+
+**Q6.3 / Q6.4 lock (from run 3):** Unit ID **1**; write path `42000=0x55AA` → `42020=W` → `42010=1`; revert `42010=0`, `42020=0`, `42021=0`, `42000=0x55BB`, `43000=1`.
+
+**Q1.3 kill-test (locked):** Venus **does not** self-clear force-charge when the Modbus client dies. Pack **kept charging** after `failsafe-arm` Ctrl+C until `revert`. B2b/B2 engine **must** own revert on cancel, SOC goal, crash recovery, and poller restart — firmware is not a fail-safe.
+
+### Open for B2a
+
+**None.** Say `close B2a` for Last DoD / archive trim, or `implement` **B2b** for the product UI + intent loop.
+
+### DoD (B2a)
+
+* [x] FC6/FC16 in `modbus_tcp.py`
+* [x] Probe CLI (`marstek/probe_control.py`) ladder/status/failsafe/charge-soc/revert; PASS/FAIL ASCII-safe
+* [x] Each run dual-writes `marstek_probe.db` + `marstek/probe_out/run-…/` (`run.json`, `events.csv`, `samples.csv`, `registers_long.csv`)
+* [x] Samples ≥ 1 Hz with full register dump + decoded fields during active steps
+* [x] Live Venus: 500 W + 2000 W charge observed; clean Self Consumption revert (run 3)
+* [x] Kill-test device behaviour recorded: **stays charging** (O-B2a.4 closed)
+* [x] `registers.py` locks proven write/revert map + Unit ID (be90 2026-12-06)
+* [x] No product UI / intent consumer in this phase
+* [ ] Last DoD product-doc pointer (`architecture.md` / `deploy.md`) on `close B2a`
+
+---
+
+## 6g. B2b — Manual Force-Charge product (kickoff locked)
+
+**Status:** Kickoff locked **2026-12-06** (option **D+A** product half). Not coding until `implement` **and** **B2a** Done (write map locked).  
+**Size:** S–M  
+**Sequence:** **#2** (after B2a).  
+**Depends on:** **B2a** Done (Q6.3/Q6.4 write path + Q1.3 note).
+
+### Context (why charge)
+
+* Sauna ~**9 kW** for **~1 h 20 min**; house ~**500 W** → ~**9.5 kW** grid without battery.  
+* With Self Consumption discharge during sauna → ~**7 kW** peak (≈ **2.5 kW** from pack).  
+* B2b **pre-fills SOC** only; shave during sauna = native Self Consumption after release (not ACTIVE_SHAVE).
+
+### Delivery locks (B2b)
+
+| ID | Lock |
+| :--- | :--- |
+| **B2b.1** | Scope = option **A** product: override → force-charge @ fixed **2000 W** → auto-release Self Consumption. No solar wait, HOLD, ACTIVE_SHAVE, Peak Guard, Open-Meteo, or `Q4.3` throttle. |
+| **B2b.2** | UI on **`/marstek`** (power-admin unlock **L18**): **goal SOC %** field + **Start charging** + **Cancel**. No start-time presets. Placement: **new pane directly below the top info pane**. |
+| **B2b.3** | Goal SOC: **min 40%**, **max 95%** (inclusive). Server rejects out of range. |
+| **B2b.3b** | **Start charging** disabled (UI) when entered goal **&lt; current SOC** (live). Also reject that case server-side. Goal **==** current SOC: treat as already satisfied (no charge / do not arm). |
+| **B2b.4** | On `SOC >= goal` **or** Cancel **or** intent clear → release override → native **Self Consumption**. |
+| **B2b.5** | **Q1.4** contract: PHP writes `marstek_intent`; **poller** sole Modbus writer using **B2a**-locked registers (not `probe_control.py`). |
+| **B2b.6** | Intent: `intent_type` e.g. `force_charge`; `target_soc_pct` from UI; charge W = **2000** in engine. |
+| **B2b.7** | Full **Q4.2** remains **B2**. B2b is the reusable PRE_CHARGE primitive + UI. |
+| **B2b.8** | **Poller restart + active intent (Q1):** **A** — re-apply force-charge and continue to goal (intent survives; firmware does not self-clear). |
+| **B2b.9** | Probe CLI stays as ops tool; docs: [`marstek/probe_control.md`](../../marstek/probe_control.md). |
+
+### Out of scope (B2b)
+
+* Probe/register discovery (B2a); dynamic max-grid; HOLD; ACTIVE_SHAVE; solar forecast; BMS calibration; peak-guard discharge.
+
+### Open for B2b
+
+**None.** Placement locked: new pane below top info pane. Restart=continue (**B2b.8**); Start disabled when goal &lt; current SOC (**B2b.3b**).
+
+### DoD (B2b — draft)
+
+* [ ] Poller consumes `force_charge` intent @ 2000 W; auto-release on SOC/Cancel
+* [ ] `/marstek`: goal SOC 40–95% + Start + Cancel behind unlock
+* [ ] Product docs (`architecture.md` / `deploy.md`) match shipped control path
+* [ ] Q4.2 / Peak Guard still out of scope
 
 ---
 

@@ -77,6 +77,7 @@ poller.lock
 marstek/poller.lock
 poller.heartbeat
 marstek/poller.heartbeat
+marstek/probe_out/
 
 # Sync / deploy editor junk
 *.bat~
