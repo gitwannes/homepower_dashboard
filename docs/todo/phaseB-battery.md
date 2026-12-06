@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1** / **B1b** / **B1c** / **B1c2** / **B1d** **Done** (observe family closed 2026-12-03). **B2a** **coding** (probe CLI in tree; live Venus lock open). **B2b** kickoff locked. **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`).
+**Status:** **B1**–**B1d** Done. **B2b** **Done** 2026-12-06. **B2a** hardware Done (await `close B2a` docs trim). **B4** kickoff (parallel). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`).
 
-**Last updated:** 2026-12-06 (**B2a** `implement` — probe CLI)
+**Last updated:** 2026-12-06 (**B2b** close-out; **B4** kickoff)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -25,13 +25,13 @@
 * [6f. B2a — Modbus force-charge probe CLI (kickoff locked)](#6f-b2a--modbus-force-charge-probe-cli-kickoff-locked)
 * [6g. B2b — Manual Force-Charge product (kickoff locked)](#6g-b2b--manual-force-charge-product-kickoff-locked)
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
+* [8. B4 — Pack round-trip loss / rendement (Parallel, kickoff)](#8-b4--pack-round-trip-loss--rendement-parallel-kickoff)
 
 ---
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` (Done) → **`B2a`** (probe) → **`B2b`** (product) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.  
-*(Note: B2a/B2b/B2 depend on live Modbus write/handoff probe, not on W1. Operator pulled **B2a→B2b** ahead of A30/W1 on 2026-12-06.)*
+**Global Pipeline:** `B1`–`B1d` / **B2b** (Done) → **`B2a`** (await close) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`. **Parallel:** **B4** kickoff.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -41,9 +41,10 @@
 | **B1c2** | **Done** 2026-12-01 | Index hero equation + share bars + fixed role palette. |
 | **B1d** | **Done** 2026-12-03 | Logger snap upsert + analytics/index SOC paint. Product: [`architecture.md`](../architecture.md) § Marstek observe. |
 | **B2a** | Hardware Done 2026-12-06 (close when commanded) | Probe CLI + dual capture; Q6.4 write map; **Q1.3: pack keeps charging if writer dies** (engine must always revert). |
-| **B2b** | Kickoff locked 2026-12-06 | **Product:** `/marstek` Start+Cancel+goal SOC **40–95%** @ fixed **2000 W** → auto Self Consumption (needs B2a Done). |
-| **B2** | Design locked (queued after B2b) | Full policy engine (Peak Guard / Heavy-Load / BMS cal) + remaining Q4.2 states. |
+| **B2b** | **Done** 2026-12-06 | Force-charge product. Product: [`architecture.md`](../architecture.md) § Marstek · [`deploy.md`](../deploy.md). |
+| **B2** | Design locked (queued) | Full policy engine (Peak Guard / Heavy-Load / BMS cal) + remaining Q4.2 states. |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
+| **B4** | Kickoff 2026-12-06 (parallel) | Cumulative kWh lost to pack charge/discharge inefficiency (rendement / RTE). |
 
 ### Active Cross-Cutting Locks (Apply to B1 & B2+)
 
@@ -472,48 +473,28 @@ Probe / test code that proves Modbus **writes** on this Venus **and** records a 
 
 ---
 
-## 6g. B2b — Manual Force-Charge product (kickoff locked)
+## 6g. B2b — Manual Force-Charge product (Done)
 
-**Status:** Kickoff locked **2026-12-06** (option **D+A** product half). Not coding until `implement` **and** **B2a** Done (write map locked).  
+**Status:** **Done** **2026-12-06** (Last DoD close-out; operator `close B2b`).  
 **Size:** S–M  
-**Sequence:** **#2** (after B2a).  
-**Depends on:** **B2a** Done (Q6.3/Q6.4 write path + Q1.3 note).
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek · [`docs/deploy.md`](../deploy.md) (restart poller after sync) · ops probe [`marstek/probe_control.md`](../../marstek/probe_control.md).
 
-### Context (why charge)
+### Shipped summary
 
-* Sauna ~**9 kW** for **~1 h 20 min**; house ~**500 W** → ~**9.5 kW** grid without battery.  
-* With Self Consumption discharge during sauna → ~**7 kW** peak (≈ **2.5 kW** from pack).  
-* B2b **pre-fills SOC** only; shave during sauna = native Self Consumption after release (not ACTIVE_SHAVE).
+* `/marstek` Force-charge pane under Live: admin Unlock (Settings password, timed), goal SOC **40–95%**, **Start charging** / **Cancel**; Start disabled when goal &lt; live SOC.
+* PHP → `marstek_intent` (`force_charge`); poller sole Modbus writer @ fixed **2000 W** (B2a registers); re-apply on poller restart; revert on goal / Cancel → Self Consumption.
+* Full Heavy-Load / Peak Guard / HOLD / forecast remain **B2**.
 
-### Delivery locks (B2b)
+### Delivery locks (record)
 
-| ID | Lock |
-| :--- | :--- |
-| **B2b.1** | Scope = option **A** product: override → force-charge @ fixed **2000 W** → auto-release Self Consumption. No solar wait, HOLD, ACTIVE_SHAVE, Peak Guard, Open-Meteo, or `Q4.3` throttle. |
-| **B2b.2** | UI on **`/marstek`** (power-admin unlock **L18**): **goal SOC %** field + **Start charging** + **Cancel**. No start-time presets. Placement: **new pane directly below the top info pane**. |
-| **B2b.3** | Goal SOC: **min 40%**, **max 95%** (inclusive). Server rejects out of range. |
-| **B2b.3b** | **Start charging** disabled (UI) when entered goal **&lt; current SOC** (live). Also reject that case server-side. Goal **==** current SOC: treat as already satisfied (no charge / do not arm). |
-| **B2b.4** | On `SOC >= goal` **or** Cancel **or** intent clear → release override → native **Self Consumption**. |
-| **B2b.5** | **Q1.4** contract: PHP writes `marstek_intent`; **poller** sole Modbus writer using **B2a**-locked registers (not `probe_control.py`). |
-| **B2b.6** | Intent: `intent_type` e.g. `force_charge`; `target_soc_pct` from UI; charge W = **2000** in engine. |
-| **B2b.7** | Full **Q4.2** remains **B2**. B2b is the reusable PRE_CHARGE primitive + UI. |
-| **B2b.8** | **Poller restart + active intent (Q1):** **A** — re-apply force-charge and continue to goal (intent survives; firmware does not self-clear). |
-| **B2b.9** | Probe CLI stays as ops tool; docs: [`marstek/probe_control.md`](../../marstek/probe_control.md). |
+**B2b.1–B2b.9** as locked in kickoff (option A; pane under Live; 40–95%; Start gate vs live SOC; Q1.4 intent; 2000 W; restart=continue; probe CLI stays ops-only).
 
-### Out of scope (B2b)
+### DoD (Last)
 
-* Probe/register discovery (B2a); dynamic max-grid; HOLD; ACTIVE_SHAVE; solar forecast; BMS calibration; peak-guard discharge.
-
-### Open for B2b
-
-**None.** Placement locked: new pane below top info pane. Restart=continue (**B2b.8**); Start disabled when goal &lt; current SOC (**B2b.3b**).
-
-### DoD (B2b — draft)
-
-* [ ] Poller consumes `force_charge` intent @ 2000 W; auto-release on SOC/Cancel
-* [ ] `/marstek`: goal SOC 40–95% + Start + Cancel behind unlock
-* [ ] Product docs (`architecture.md` / `deploy.md`) match shipped control path
-* [ ] Q4.2 / Peak Guard still out of scope
+* [x] Product docs match shipped (`architecture.md` / `deploy.md` / `roadmap.md`).
+* [x] Pipeline **Done**; Sequence no longer lists **B2b**.
+* [x] Phase section trimmed to delivery record + product pointer.
+* [x] Out of scope held (Q4.2 / Peak Guard / HOLD / solar wait).
 
 ---
 
@@ -521,3 +502,46 @@ Probe / test code that proves Modbus **writes** on this Venus **and** records a 
 
 * **Euro & ROI Reporting:** Actual € saved per stream (solar self-consumption, *capaciteitstarief* peak shaving) in `summary.php` / `/marstek`.
 * **Dry-Run / Shadow Simulator:** Replay candidate B2 policies against historical 1 s `marstek_raw.db` traces before enabling live writes.
+* **Note:** Pack round-trip **kWh loss** display/accounting is **B4** (parallel), not folded into B3+ unless later merge is commanded.
+
+---
+
+## 8. B4 — Pack round-trip loss / rendement (Parallel, kickoff)
+
+**Status:** **Kickoff** **2026-12-06** (`kickoff B4`). Parallel — does not block Sequence. No product code until locks + `implement`.  
+**Size:** S–M (pending formula/surface locks)  
+**Prereqs:** Marstek observe Done (lifetime chg/dis + warehouse battery kWh exist). Does **not** depend on B2a close, B2, or W1.  
+**Detail:** this section · pipeline **Parallel**
+
+### Verbatim (operator) — intake
+
+> **2026-12-06** — can you add a cumulative number of kWh that is lost due to charging and discharging of the pack due to the % effectiveness (rendement) - triage as parallel phase
+
+> **2026-12-06** — close B2b and kickoff B4
+
+### Placement (locked by triage + kickoff command)
+
+* Letter **B**, id **B4**, **Parallel** (not folded into **B3+**).
+
+### Verified facts (code / docs)
+
+* Poller already reads Modbus lifetime **total charge / total discharge** kWh and computes **`rte_pct = 100 × dis / chg`** into live JSON / sample (`marstek/poller.py`).
+* Warehouse has period **`battery_charge_kwh` / `battery_discharge_kwh`** on `daily_history` / `monthly_history` (rollup); summary/top-n Battery modes exist.
+* `/marstek` Today pane already shows Marstek daily + Homepower day charge/discharge.
+* Q5.1 design note used ~**18%** round-trip loss as economics context — **not** a product SoT.
+
+### Gaps (do not invent)
+
+* Exact **loss formula** (e.g. lifetime `chg − dis`, or `chg × (1 − RTE)`, or period-sum of daily losses).
+* **SoT**: Modbus lifetime counters vs warehouse days/months vs both.
+* **UI surface(s)** and whether to show **RTE %** beside lost kWh.
+* Reset / baseline (lifetime from device install vs “since homepower” vs calendar periods).
+
+### Open questions (need answers before locks / `implement`)
+
+| # | Question |
+| :--- | :--- |
+| **Q1** | **Formula for “lost kWh”?** A) `charge_kWh − discharge_kWh` (same window). B) `charge_kWh × (1 − RTE)` with RTE = dis/chg. C) something else (specify). |
+| **Q2** | **Window / SoT?** A) Modbus **lifetime** totals only. B) Warehouse **today / week / month / year / all** from `daily_history`/`monthly_history`. C) Both (lifetime on `/marstek` + periods on summary). |
+| **Q3** | **Where to show?** A) `/marstek` only. B) `summary.php` Battery metric. C) Both. D) other. |
+| **Q4** | Also show **RTE %** next to lost kWh? (yes/no) |

@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-06 (**B2a** coding — probe CLI; Sequence **B2a** → **B2b** → **A30** → **W1** → **B2** → …)
+**Last updated:** 2026-12-06 (**B2b** Done / close-out; **B4** kickoff)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -15,6 +15,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 |---|---|
 | **Done** | Closed |
 | **Sequence** | Open work, in order. Status: **open** \| **coding** \| **hold** |
+| **Parallel** | May run beside Sequence (no order dependency on the next Sequence id unless noted) |
 | **Ops** | Operator / site / non-lettered leftovers |
 
 **Code gate:** No product code until Johan says `implement` after kickoff locks are in the phase file. Docs: `generate docs`. Close-out: `close phase`. See [`../cursor-authorize-commands.md`](../cursor-authorize-commands.md).
@@ -78,6 +79,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **H2** | Two DSM minute Tasks: logger `-poll` + `watchdog.sh ensure` (no boot poller; no process integrate; ensure exit 3 on recover; `-v` timings) — **2026-12-03** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
 | **H3** | bugfix: Marstek poller survive SQLite lock (soft-fail + `poller.heartbeat`) + Ops5 weekly `marstek_raw` — **2026-12-04** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
 | **H4** | bugfix: throttle live_json 20s + Ops5 30min ceiling + begin/end/`-v` + `power_db_backup.log` — **2026-12-04** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
+| **B2b** | Manual Force-Charge on `/marstek` (intent → poller @ 2000 W; unlock; goal 40–95%) — **2026-12-06** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
 
 **A30** shipped 2026-12-01 (view-switch 1-2-5 refit) and was **reopened** 2026-12-03. It is in **Sequence**, not Done. The first-ship record stays in [`phaseA-analytics.md`](phaseA-analytics.md).
 
@@ -87,15 +89,24 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | # | Status | Size | Id | What | Detail |
 |---|---|---|---|---|---|
-| 1 | open | S | **B2a** | Probe hardware Done (ladder + Q6.4 + Q1.3 stay-charging); await `close B2a` or `implement` B2b | [`phaseB-battery.md`](phaseB-battery.md) § B2a |
-| 2 | open | S–M | **B2b** | Manual Force-Charge **product**: `/marstek` Start+Cancel+goal SOC (40–95%) @ 2 kW → auto Self Consumption | [`phaseB-battery.md`](phaseB-battery.md) § B2b |
-| 3 | open | M | **A30** | Chart window pill + Y-axis snap and arrows (reopen; replaces the view-switch 1-2-5 refit) | [`phaseA-analytics.md`](phaseA-analytics.md) |
-| 4 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| 5 | open | L | **B2** | Battery policy engine (own UI) + Modbus control + homepower contract (after B2b) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 6 | open | M | **Ops9** | Setup Ops5 `power_db_backup` on Synology **Sofie** | [`roadmap.md`](../roadmap.md) § Ops9 · [`deploy.md`](../deploy.md) |
-| 7 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
+| 1 | open | S | **B2a** | Probe hardware Done; await `close B2a` (docs Last DoD) | [`phaseB-battery.md`](phaseB-battery.md) § B2a |
+| 2 | open | M | **A30** | Chart window pill + Y-axis snap and arrows (reopen; replaces the view-switch 1-2-5 refit) | [`phaseA-analytics.md`](phaseA-analytics.md) |
+| 3 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
+| 4 | open | L | **B2** | Battery policy engine (own UI) + Modbus control + homepower contract (after B2b) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 5 | open | M | **Ops9** | Setup Ops5 `power_db_backup` on Synology **Sofie** | [`roadmap.md`](../roadmap.md) § Ops9 · [`deploy.md`](../deploy.md) |
+| 6 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
 
 **Queued in letter B (after B2):** **B3+** arbitrage / sauna / euro — [`phaseB-battery.md`](phaseB-battery.md).
+
+---
+
+## Parallel
+
+| Status | Size | Id | What | Detail |
+|---|---|---|---|---|
+| kickoff | S–M | **B4** | Pack round-trip loss (rendement): cumulative kWh lost to charge/discharge inefficiency | [`phaseB-battery.md`](phaseB-battery.md) § B4 |
+
+Does **not** block **B2a** / **B2** / **A30** / **W1**. Affinity with **B3+** euro/ROI — kept separate.
 
 ---
 
@@ -116,7 +127,7 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
 | **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A29** Done; **A30** reopened) |
-| **B** | Marstek battery: B1–B1d Done; **B2a** probe + **B2b** build open; B2+ after | [`phaseB-battery.md`](phaseB-battery.md) |
+| **B** | Marstek battery: B1–B1d / **B2b** Done; **B2a** await close; **B4** kickoff (parallel); B2 / B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | **H** | Operational & Settings hardening (**H1**–**H4** Done — move file offline when convenient) | [`phaseH-hardening.md`](phaseH-hardening.md) |

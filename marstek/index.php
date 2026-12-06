@@ -3,10 +3,55 @@
 /**
  * B1c Marstek status page (/marstek): live pack/flows/today + link health.
  * Optional collapsed 1 s graph from marstek_raw (2/5/10 min; Refresh + Live).
- * Same admin unlock as Settings. No policy controls.
+ * B2b: Force-charge pane (goal SOC + Start/Cancel) behind Settings admin unlock.
  */
 date_default_timezone_set('Europe/Brussels');
 require_once dirname(__DIR__) . '/site_settings.php';
+
+/** Same unlock window length as Settings (A20). */
+const HP_MARSTEK_UNLOCK_SECONDS = 300;
+const HP_FORCE_GOAL_SOC_MIN = 40.0;
+const HP_FORCE_GOAL_SOC_MAX = 95.0;
+const HP_FORCE_CHARGE_W = 2000;
+
+/**
+ * Ensure marstek_intent exists (poller also creates it).
+ */
+function msk_ensure_intent_schema(PDO $pdo): void
+{
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS marstek_intent (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            intent_type TEXT NOT NULL,
+            target_start_ts INTEGER,
+            target_soc_pct REAL,
+            duration_min INTEGER,
+            status TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            applied_at INTEGER
+        )'
+    );
+}
+
+/**
+ * @return array<string, mixed>|null
+ */
+function msk_open_force_intent(PDO $pdo): ?array
+{
+    msk_ensure_intent_schema($pdo);
+    $stmt = $pdo->query(
+        "SELECT id, intent_type, target_soc_pct, status, created_at, applied_at
+         FROM marstek_intent
+         WHERE intent_type = 'force_charge'
+           AND status IN ('pending', 'active', 'cancel_requested')
+         ORDER BY id DESC LIMIT 1"
+    );
+    $row = $stmt ? $stmt->fetch(PDO::FETCH_ASSOC) : false;
+    if ($row === false || !is_array($row)) {
+        return null;
+    }
+    return $row;
+}
 
 $hp = hp_boot();
 hp_require_ready($hp);
@@ -15,6 +60,122 @@ $stored = $hp['stored'];
 $pdo = $hp['pdo'];
 $pageTitle = trim((string)($settings['site_page_title'] ?? '')) ?: 'Energy Dashboard';
 $hpPalette = hp_chart_palette();
+
+// B2b AJAX: unlock check + force_charge intent start/cancel/status.
+if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
+    header('Content-Type: application/json; charset=utf-8');
+    $action = isset($_POST['action']) ? (string)$_POST['action'] : '';
+    try {
+        if ($action === 'unlock_check') {
+            $password = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
+            echo json_encode(['ok' => hp_admin_ok($pdo, $password)]);
+            exit;
+        }
+        if ($action === 'intent_status') {
+            $liveSoc = null;
+            $liveJson = trim((string)($settings['marstek_live_json'] ?? ''));
+            if ($liveJson !== '') {
+                $decoded = json_decode($liveJson, true);
+                if (is_array($decoded) && array_key_exists('soc_pct', $decoded) && $decoded['soc_pct'] !== null) {
+                    $liveSoc = (float)$decoded['soc_pct'];
+                }
+            }
+            $open = msk_open_force_intent($pdo);
+            echo json_encode([
+                'ok' => true,
+                'soc_pct' => $liveSoc,
+                'charge_w' => HP_FORCE_CHARGE_W,
+                'goal_min' => HP_FORCE_GOAL_SOC_MIN,
+                'goal_max' => HP_FORCE_GOAL_SOC_MAX,
+                'intent' => $open,
+            ]);
+            exit;
+        }
+        if ($action === 'intent_start' || $action === 'intent_cancel') {
+            $password = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
+            if (!hp_admin_ok($pdo, $password)) {
+                echo json_encode(['ok' => false, 'error' => 'Admin password incorrect.']);
+                exit;
+            }
+            if (!hp_integration_filled($settings, 'marstek') || !hp_integration_active($settings, 'marstek', $stored)) {
+                echo json_encode(['ok' => false, 'error' => 'Marstek is not active.']);
+                exit;
+            }
+            msk_ensure_intent_schema($pdo);
+            if ($action === 'intent_cancel') {
+                $open = msk_open_force_intent($pdo);
+                if ($open === null) {
+                    echo json_encode(['ok' => true, 'message' => 'No active force-charge.']);
+                    exit;
+                }
+                $upd = $pdo->prepare(
+                    "UPDATE marstek_intent SET status = 'cancel_requested' WHERE id = ? AND status IN ('pending','active','cancel_requested')"
+                );
+                $upd->execute([(int)$open['id']]);
+                echo json_encode(['ok' => true, 'message' => 'Cancel requested.']);
+                exit;
+            }
+            // intent_start
+            $goalRaw = isset($_POST['goal_soc']) ? (string)$_POST['goal_soc'] : '';
+            if (!is_numeric($goalRaw)) {
+                echo json_encode(['ok' => false, 'error' => 'Goal SOC must be a number.']);
+                exit;
+            }
+            $goal = (float)$goalRaw;
+            if ($goal < HP_FORCE_GOAL_SOC_MIN || $goal > HP_FORCE_GOAL_SOC_MAX) {
+                echo json_encode([
+                    'ok' => false,
+                    'error' => 'Goal SOC must be between ' . HP_FORCE_GOAL_SOC_MIN . '% and ' . HP_FORCE_GOAL_SOC_MAX . '%.',
+                ]);
+                exit;
+            }
+            $liveSoc = null;
+            $liveJson = trim((string)($settings['marstek_live_json'] ?? ''));
+            if ($liveJson !== '') {
+                $decoded = json_decode($liveJson, true);
+                if (is_array($decoded) && array_key_exists('soc_pct', $decoded) && $decoded['soc_pct'] !== null) {
+                    $liveSoc = (float)$decoded['soc_pct'];
+                }
+            }
+            if ($liveSoc === null) {
+                echo json_encode(['ok' => false, 'error' => 'Current SOC unknown; wait for a live sample.']);
+                exit;
+            }
+            if ($goal < $liveSoc) {
+                echo json_encode(['ok' => false, 'error' => 'Goal SOC is below current SOC.']);
+                exit;
+            }
+            if ($goal <= $liveSoc) {
+                echo json_encode([
+                    'ok' => true,
+                    'already_at_goal' => true,
+                    'message' => 'Already at or above goal SOC; nothing to do.',
+                ]);
+                exit;
+            }
+            $open = msk_open_force_intent($pdo);
+            if ($open !== null) {
+                echo json_encode(['ok' => false, 'error' => 'A force-charge is already in progress. Cancel it first.']);
+                exit;
+            }
+            $ins = $pdo->prepare(
+                "INSERT INTO marstek_intent (intent_type, target_soc_pct, status, created_at)
+                 VALUES ('force_charge', ?, 'pending', ?)"
+            );
+            $ins->execute([$goal, time()]);
+            echo json_encode([
+                'ok' => true,
+                'message' => 'Force-charge started (goal ' . $goal . '% @ ' . HP_FORCE_CHARGE_W . ' W).',
+                'intent_id' => (int)$pdo->lastInsertId(),
+            ]);
+            exit;
+        }
+        echo json_encode(['ok' => false, 'error' => 'Unknown action.']);
+    } catch (Throwable $e) {
+        echo json_encode(['ok' => false, 'error' => 'Server error.']);
+    }
+    exit;
+}
 
 // AJAX: 1 s Battery W + P1 grid W + SOC from marstek_raw.db (collapse graph only).
 if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'chart') {
@@ -271,7 +432,7 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
 <main class="max-w-3xl mx-auto px-4 py-8 space-y-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-            <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Battery observe (B1c)</p>
+            <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Battery (observe + force charge)</p>
             <h1 class="text-2xl font-bold">Marstek status</h1>
         </div>
         <div class="flex gap-3 text-sm">
@@ -390,6 +551,30 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                 </div>
             <?php endif; ?>
         </section>
+
+        <?php if ($active): ?>
+        <section id="mskForcePane" class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Force charge</h2>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="mskForceUnlockBtn" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold">Unlock</button>
+                    <span id="mskForceUnlockCountdown" class="hidden text-xs font-semibold text-slate-600 tabular-nums" aria-live="polite"></span>
+                </div>
+            </div>
+            <p class="text-xs text-slate-500">Grid-charge the pack at a fixed <strong><?= (int)HP_FORCE_CHARGE_W ?> W</strong> to a goal SOC, then return to Self Consumption. Same admin password as Settings. Poller applies the write; keep the Marstek watchdog Task enabled.</p>
+            <div class="flex flex-wrap items-end gap-3">
+                <label class="text-sm">
+                    <span class="block text-xs text-slate-500 mb-1">Goal SOC (%)</span>
+                    <input type="number" id="mskForceGoal" min="<?= (int)HP_FORCE_GOAL_SOC_MIN ?>" max="<?= (int)HP_FORCE_GOAL_SOC_MAX ?>" step="1" value="80" disabled
+                           class="w-28 border border-slate-200 rounded-xl px-3 py-2 font-mono text-sm disabled:bg-slate-50 disabled:text-slate-400">
+                </label>
+                <button type="button" id="mskForceStartBtn" disabled class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Start charging</button>
+                <button type="button" id="mskForceCancelBtn" disabled class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Cancel</button>
+            </div>
+            <p id="mskForceStatus" class="text-sm text-slate-600">Locked. Unlock to start a force-charge.</p>
+            <p class="text-[10px] text-slate-400">Goal <?= (int)HP_FORCE_GOAL_SOC_MIN ?>–<?= (int)HP_FORCE_GOAL_SOC_MAX ?>%. Start is disabled when goal is below live SOC. Cancel returns to Self Consumption.</p>
+        </section>
+        <?php endif; ?>
 
         <section class="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
             <details id="mskChartDetails" class="group">
@@ -540,10 +725,253 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             <?php if ($live['rs485_control'] !== null && $live['rs485_control'] !== ''): ?>
                 <p>RS485 control raw: <span class="font-mono"><?= htmlspecialchars((string)$live['rs485_control'], ENT_QUOTES, 'UTF-8') ?></span></p>
             <?php endif; ?>
-            <p class="text-xs text-slate-500">Register map: <code>marstek/registers.py</code>. No control writes in B1c. Reload the page for fresh status tiles; the 1 s graph has its own Refresh / Live. Change IP / unit ID under Settings (same admin unlock).</p>
+            <p class="text-xs text-slate-500">Register map: <code>marstek/registers.py</code>. Force-charge writes go through the poller (B2b). Reload for status tiles; the 1 s graph has its own Refresh / Live. Change IP / unit ID under Settings.</p>
         </section>
     <?php endif; ?>
 </main>
+<?php if ($configured && $active): ?>
+<script>
+(function () {
+    'use strict';
+    var unlockSec = <?= (int)HP_MARSTEK_UNLOCK_SECONDS ?>;
+    var goalMin = <?= json_encode(HP_FORCE_GOAL_SOC_MIN) ?>;
+    var goalMax = <?= json_encode(HP_FORCE_GOAL_SOC_MAX) ?>;
+    var unlockBtn = document.getElementById('mskForceUnlockBtn');
+    var countdownEl = document.getElementById('mskForceUnlockCountdown');
+    var goalInput = document.getElementById('mskForceGoal');
+    var startBtn = document.getElementById('mskForceStartBtn');
+    var cancelBtn = document.getElementById('mskForceCancelBtn');
+    var statusEl = document.getElementById('mskForceStatus');
+    if (!unlockBtn || !goalInput || !startBtn || !cancelBtn || !statusEl) {
+        return;
+    }
+
+    var unlocked = false;
+    var unlockPassword = '';
+    var unlockUntil = 0;
+    var unlockTimer = null;
+    var unlockTick = null;
+    var pollTimer = null;
+    var liveSoc = null;
+    var openIntent = null;
+
+    /**
+     * @param {string} text
+     * @param {boolean=} isErr
+     */
+    function setStatus(text, isErr) {
+        statusEl.textContent = text || '';
+        statusEl.className = isErr ? 'text-sm text-rose-700' : 'text-sm text-slate-600';
+    }
+
+    /**
+     * @param {string} action
+     * @param {Object=} extra
+     * @return {Promise<Object>}
+     */
+    function postAction(action, extra) {
+        var body = new FormData();
+        body.append('ajax', '1');
+        body.append('action', action);
+        if (unlockPassword) {
+            body.append('admin_password', unlockPassword);
+        }
+        if (extra) {
+            Object.keys(extra).forEach(function (k) {
+                body.append(k, String(extra[k]));
+            });
+        }
+        return fetch(window.location.pathname, { method: 'POST', body: body, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); });
+    }
+
+    function formatRemain(ms) {
+        var s = Math.max(0, Math.ceil(ms / 1000));
+        var m = Math.floor(s / 60);
+        var r = s % 60;
+        return m + ':' + (r < 10 ? '0' : '') + r;
+    }
+
+    function refreshCountdown() {
+        if (!countdownEl) {
+            return;
+        }
+        if (!unlocked || unlockUntil <= 0) {
+            countdownEl.classList.add('hidden');
+            countdownEl.textContent = '';
+            return;
+        }
+        var left = unlockUntil - Date.now();
+        if (left <= 0) {
+            lockControls('Unlock expired.');
+            return;
+        }
+        countdownEl.classList.remove('hidden');
+        countdownEl.textContent = 'Unlocked ' + formatRemain(left);
+    }
+
+    function lockControls(msg) {
+        unlocked = false;
+        unlockPassword = '';
+        unlockUntil = 0;
+        if (unlockTimer) {
+            clearTimeout(unlockTimer);
+            unlockTimer = null;
+        }
+        if (unlockTick) {
+            clearInterval(unlockTick);
+            unlockTick = null;
+        }
+        goalInput.disabled = true;
+        startBtn.disabled = true;
+        cancelBtn.disabled = true;
+        unlockBtn.textContent = 'Unlock';
+        unlockBtn.disabled = false;
+        refreshCountdown();
+        if (msg) {
+            setStatus(msg, false);
+        }
+    }
+
+    function updateActionButtons() {
+        var goal = parseFloat(String(goalInput.value));
+        var goalOk = Number.isFinite(goal) && goal >= goalMin && goal <= goalMax;
+        var belowSoc = (liveSoc !== null && Number.isFinite(goal) && goal < liveSoc);
+        var busy = !!(openIntent && (openIntent.status === 'pending' || openIntent.status === 'active' || openIntent.status === 'cancel_requested'));
+        startBtn.disabled = !unlocked || !goalOk || belowSoc || busy || liveSoc === null;
+        cancelBtn.disabled = !unlocked || !busy;
+        goalInput.disabled = !unlocked || busy;
+        if (!unlocked) {
+            return;
+        }
+        if (busy) {
+            var st = String(openIntent.status || '');
+            var tg = openIntent.target_soc_pct != null ? String(openIntent.target_soc_pct) : '?';
+            setStatus('Force-charge ' + st + ' -> goal ' + tg + '% @ <?= (int)HP_FORCE_CHARGE_W ?> W. Live SOC: ' + (liveSoc !== null ? liveSoc.toFixed(1) + '%' : '—'), false);
+        } else if (belowSoc) {
+            setStatus('Goal is below live SOC (' + liveSoc.toFixed(1) + '%). Raise the goal or wait.', true);
+        } else if (liveSoc === null) {
+            setStatus('Waiting for live SOC from the poller…', false);
+        } else {
+            setStatus('Ready. Live SOC ' + liveSoc.toFixed(1) + '%. Start charges at <?= (int)HP_FORCE_CHARGE_W ?> W until goal.', false);
+        }
+    }
+
+    function refreshIntent() {
+        return postAction('intent_status').then(function (data) {
+            if (!data || !data.ok) {
+                return;
+            }
+            liveSoc = (data.soc_pct === null || data.soc_pct === undefined) ? null : Number(data.soc_pct);
+            openIntent = data.intent || null;
+            updateActionButtons();
+        }).catch(function () {
+            /* ignore transient */
+        });
+    }
+
+    function startUnlockWindow(password) {
+        unlocked = true;
+        unlockPassword = password;
+        unlockUntil = Date.now() + unlockSec * 1000;
+        unlockBtn.textContent = 'Lock';
+        if (unlockTimer) {
+            clearTimeout(unlockTimer);
+        }
+        if (unlockTick) {
+            clearInterval(unlockTick);
+        }
+        unlockTimer = setTimeout(function () {
+            lockControls('Unlock expired.');
+        }, unlockSec * 1000);
+        unlockTick = setInterval(refreshCountdown, 500);
+        refreshCountdown();
+        updateActionButtons();
+        refreshIntent();
+    }
+
+    unlockBtn.addEventListener('click', function () {
+        if (unlocked) {
+            lockControls('Locked.');
+            return;
+        }
+        var password = window.prompt('Admin password (same as Settings)');
+        if (password === null || password === '') {
+            return;
+        }
+        unlockBtn.disabled = true;
+        var body = new FormData();
+        body.append('ajax', '1');
+        body.append('action', 'unlock_check');
+        body.append('admin_password', password);
+        fetch(window.location.pathname, { method: 'POST', body: body, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                unlockBtn.disabled = false;
+                if (!data || !data.ok) {
+                    setStatus('Admin password incorrect.', true);
+                    return;
+                }
+                startUnlockWindow(password);
+            })
+            .catch(function () {
+                unlockBtn.disabled = false;
+                setStatus('Unlock request failed.', true);
+            });
+    });
+
+    goalInput.addEventListener('input', updateActionButtons);
+
+    startBtn.addEventListener('click', function () {
+        if (!unlocked || startBtn.disabled) {
+            return;
+        }
+        startBtn.disabled = true;
+        postAction('intent_start', { goal_soc: goalInput.value })
+            .then(function (data) {
+                if (!data || !data.ok) {
+                    setStatus((data && data.error) ? data.error : 'Start failed.', true);
+                    updateActionButtons();
+                    return;
+                }
+                if (data.already_at_goal) {
+                    setStatus(data.message || 'Already at goal.', false);
+                } else {
+                    setStatus(data.message || 'Started.', false);
+                }
+                return refreshIntent();
+            })
+            .catch(function () {
+                setStatus('Start request failed.', true);
+                updateActionButtons();
+            });
+    });
+
+    cancelBtn.addEventListener('click', function () {
+        if (!unlocked || cancelBtn.disabled) {
+            return;
+        }
+        cancelBtn.disabled = true;
+        postAction('intent_cancel')
+            .then(function (data) {
+                if (!data || !data.ok) {
+                    setStatus((data && data.error) ? data.error : 'Cancel failed.', true);
+                } else {
+                    setStatus(data.message || 'Cancel requested.', false);
+                }
+                return refreshIntent();
+            })
+            .catch(function () {
+                setStatus('Cancel request failed.', true);
+                updateActionButtons();
+            });
+    });
+
+    pollTimer = setInterval(refreshIntent, 3000);
+    refreshIntent();
+})();
+</script>
+<?php endif; ?>
 <?php if ($configured): ?>
 <script>
 (function () {

@@ -13,13 +13,14 @@ DSM (H2 / H3):
   H4: marstek_live_json / marstek_link_ok at most every 20 s or on meaningful change
       (SOC / battery W / power_state / link) so Ops5 .backup is not thrashed.
 
-Observe only - no charge/discharge setpoints.
 B1c: rich marstek_live_json for /marstek (pack energy, state, flows, daily counters).
+B2b: consumes marstek_intent force_charge (PHP UI) via Modbus write path from B2a.
 """
 from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import time
 import traceback
@@ -34,6 +35,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import site_config  # noqa: E402
+from marstek import control as msk_control  # noqa: E402
 from marstek import registers  # noqa: E402
 from marstek.modbus_tcp import ModbusTcpClient, ModbusTcpError  # noqa: E402
 from marstek.schema import (  # noqa: E402
@@ -546,6 +548,136 @@ def _retention(raw_conn: Any, raw_path: str) -> None:
         raise
 
 
+def _fetch_open_intent(meter_db: str) -> Optional[Dict[str, Any]]:
+    """Latest force_charge row in pending/active/cancel_requested."""
+    try:
+        conn = sqlite3.connect(meter_db, timeout=10)
+        try:
+            ensure_warehouse_battery_schema(conn)
+            row = conn.execute(
+                """
+                SELECT id, intent_type, target_soc_pct, status, created_at, applied_at
+                FROM marstek_intent
+                WHERE intent_type = 'force_charge'
+                  AND status IN ('pending', 'active', 'cancel_requested')
+                ORDER BY id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("fetch_open_intent", exc)
+            return None
+        raise
+    if row is None:
+        return None
+    return {
+        "id": int(row[0]),
+        "intent_type": str(row[1]),
+        "target_soc_pct": None if row[2] is None else float(row[2]),
+        "status": str(row[3]),
+        "created_at": int(row[4]) if row[4] is not None else 0,
+        "applied_at": None if row[5] is None else int(row[5]),
+    }
+
+
+def _set_intent_status(
+    meter_db: str, intent_id: int, status: str, set_applied: bool = False
+) -> None:
+    try:
+        conn = sqlite3.connect(meter_db, timeout=10)
+        try:
+            if set_applied:
+                conn.execute(
+                    """
+                    UPDATE marstek_intent
+                    SET status = ?, applied_at = ?
+                    WHERE id = ?
+                    """,
+                    (status, int(time.time()), int(intent_id)),
+                )
+            else:
+                conn.execute(
+                    "UPDATE marstek_intent SET status = ? WHERE id = ?",
+                    (status, int(intent_id)),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("set_intent_status", exc)
+            return
+        raise
+
+
+def _handle_force_charge_intent(
+    meter_db: str,
+    client: ModbusTcpClient,
+    sample: Dict[str, Any],
+    applied_intent_id: Optional[int],
+) -> Optional[int]:
+    """Apply / re-assert / complete / cancel force_charge. Returns applied intent id or None."""
+    intent = _fetch_open_intent(meter_db)
+    if intent is None:
+        return None
+
+    intent_id = int(intent["id"])
+    status = str(intent["status"])
+    goal = intent.get("target_soc_pct")
+    soc = sample.get("soc_pct")
+
+    if status == "cancel_requested":
+        try:
+            msk_control.revert_self_consumption(client)
+            _set_intent_status(meter_db, intent_id, "cancelled")
+            _log(f"force_charge id={intent_id} cancelled -> Self Consumption")
+        except ModbusTcpError as exc:
+            _log(f"force_charge cancel revert failed id={intent_id}: {exc}")
+        return None
+
+    if status in ("pending", "active"):
+        if goal is None:
+            _set_intent_status(meter_db, intent_id, "failed")
+            _log(f"force_charge id={intent_id} failed: missing target_soc_pct")
+            try:
+                msk_control.revert_self_consumption(client)
+            except ModbusTcpError:
+                pass
+            return None
+
+        # Goal already reached (e.g. SOC rose before apply).
+        if soc is not None and float(soc) >= float(goal):
+            if applied_intent_id == intent_id or status == "active":
+                try:
+                    msk_control.revert_self_consumption(client)
+                except ModbusTcpError as exc:
+                    _log(f"force_charge complete revert failed id={intent_id}: {exc}")
+            _set_intent_status(meter_db, intent_id, "completed", set_applied=True)
+            _log(f"force_charge id={intent_id} completed soc={soc} goal={goal}")
+            return None
+
+        # Apply or re-apply after poller restart (B2b.8).
+        if applied_intent_id != intent_id or status == "pending":
+            try:
+                msk_control.apply_force_charge(client, msk_control.FORCE_CHARGE_W)
+                _set_intent_status(meter_db, intent_id, "active", set_applied=True)
+                _log(
+                    f"force_charge id={intent_id} active "
+                    f"{msk_control.FORCE_CHARGE_W}W goal={goal}% soc={soc}"
+                )
+                return intent_id
+            except ModbusTcpError as exc:
+                _log(f"force_charge apply failed id={intent_id}: {exc}")
+                return applied_intent_id
+
+        return intent_id
+
+    return applied_intent_id
+
+
 def _handle_probe_request(meter_db: str, client: Optional[ModbusTcpClient]) -> None:
     req = _get_setting(meter_db, "marstek_probe_request_ts").strip()
     if not req:
@@ -617,6 +749,8 @@ def run_forever() -> None:
     solar_last_fetch = 0.0
     link_ok = False
     stop = False
+    # B2b: which force_charge intent id we have applied in this process.
+    applied_force_intent_id: Optional[int] = None
 
     try:
         while not stop:
@@ -798,6 +932,17 @@ def run_forever() -> None:
                         # else keep pending and retry next flush window
 
                     _handle_probe_request(meter_db, client)
+
+                    # B2b: force_charge intent (PHP /marstek) - sole writer in this process.
+                    try:
+                        applied_force_intent_id = _handle_force_charge_intent(
+                            meter_db, client, sample, applied_force_intent_id
+                        )
+                    except Exception as intent_exc:
+                        if _is_db_locked(intent_exc):
+                            _log_db_locked("force_charge_intent", intent_exc)
+                        else:
+                            _log(f"force_charge intent handler: {intent_exc}")
 
                     day_key = datetime.now().strftime("%Y-%m-%d")
                     if day_key != last_retention_day:
