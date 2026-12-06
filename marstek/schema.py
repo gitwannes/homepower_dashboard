@@ -111,8 +111,13 @@ def ensure_warehouse_battery_schema(conn: sqlite3.Connection) -> None:
             duration_min    INTEGER,
             status          TEXT NOT NULL,
             created_at      INTEGER NOT NULL,
-            applied_at      INTEGER
+            applied_at      INTEGER,
+            charge_w        INTEGER
         )
         """
     )
+    # B5: charge_w on existing DBs created before the column existed.
+    intent_cols = _cols(conn, "marstek_intent")
+    if "charge_w" not in intent_cols:
+        conn.execute("ALTER TABLE marstek_intent ADD COLUMN charge_w INTEGER")
     conn.commit()

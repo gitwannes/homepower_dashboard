@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1**–**B1d** Done. **B2b** **Done** 2026-12-06. **B2a** hardware Done (await `close B2a` docs trim). **B4** kickoff (parallel). **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`).
+**Status:** **B1**–**B1d** / **B2a** / **B2b** / **B4** / **B5** Done. **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`). **B3+** queued.
 
-**Last updated:** 2026-12-06 (**B2b** close-out; **B4** kickoff)
+**Last updated:** 2026-12-06 (**B5** + **B2a** close-out)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -22,16 +22,17 @@
 * [6c. B1c — Richer `/marstek` live status (Done)](#6c-b1c--richer-marstek-live-status-done)
 * [6d. B1c2 — Index hero Battery + chart colors (Done)](#6d-b1c2--index-hero-battery--chart-colors-done)
 * [6e. B1d — Warehouse SOC into analytics (Done)](#6e-b1d--warehouse-soc-into-analytics-done)
-* [6f. B2a — Modbus force-charge probe CLI (kickoff locked)](#6f-b2a--modbus-force-charge-probe-cli-kickoff-locked)
-* [6g. B2b — Manual Force-Charge product (kickoff locked)](#6g-b2b--manual-force-charge-product-kickoff-locked)
+* [6f. B2a — Modbus force-charge probe CLI (Done)](#6f-b2a--modbus-force-charge-probe-cli-done)
+* [6g. B2b — Manual Force-Charge product (Done)](#6g-b2b--manual-force-charge-product-done)
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
-* [8. B4 — Pack round-trip loss / rendement (Parallel, kickoff)](#8-b4--pack-round-trip-loss--rendement-parallel-kickoff)
+* [8. B4 — Pack round-trip loss / rendement (Done)](#8-b4--pack-round-trip-loss--rendement-done)
+* [9. B5 — Force-charge W steps + Pack rate / endurance (Done)](#9-b5--force-charge-w-steps--pack-rate--endurance-done)
 
 ---
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2b** (Done) → **`B2a`** (await close) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`. **Parallel:** **B4** kickoff.
+**Global Pipeline:** `B1`–`B1d` / **B2a** / **B2b** / **B4** / **B5** (Done) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -40,11 +41,12 @@
 | **B1c** | **Done** 2026-12-01 | Rich `/marstek` + collapsed 1 s graph (Battery / P1 grid / SOC). |
 | **B1c2** | **Done** 2026-12-01 | Index hero equation + share bars + fixed role palette. |
 | **B1d** | **Done** 2026-12-03 | Logger snap upsert + analytics/index SOC paint. Product: [`architecture.md`](../architecture.md) § Marstek observe. |
-| **B2a** | Hardware Done 2026-12-06 (close when commanded) | Probe CLI + dual capture; Q6.4 write map; **Q1.3: pack keeps charging if writer dies** (engine must always revert). |
+| **B2a** | **Done** 2026-12-06 | Probe CLI + dual capture; Q6.4 write map; Q1.3 stays charging. Ops: [`probe_control.md`](../../marstek/probe_control.md). |
 | **B2b** | **Done** 2026-12-06 | Force-charge product. Product: [`architecture.md`](../architecture.md) § Marstek · [`deploy.md`](../deploy.md). |
 | **B2** | Design locked (queued) | Full policy engine (Peak Guard / Heavy-Load / BMS cal) + remaining Q4.2 states. |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
-| **B4** | Kickoff 2026-12-06 (parallel) | Cumulative kWh lost to pack charge/discharge inefficiency (rendement / RTE). |
+| **B4** | **Done** 2026-12-06 | Pack lifetime lost + RTE on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
+| **B5** | **Done** 2026-12-06 | Force W ±500; Pack %/h + endurance. Product: [`architecture.md`](../architecture.md) § Marstek. |
 
 ### Active Cross-Cutting Locks (Apply to B1 & B2+)
 
@@ -379,97 +381,23 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 
 ---
 
-## 6f. B2a — Modbus force-charge probe CLI (kickoff locked)
+## 6f. B2a — Modbus force-charge probe CLI (Done)
 
-**Status:** Probe hardware gates **met** **2026-12-06** (ladder PASS + Q6.4 lock + Q1.3: stays charging after client kill). Ready to **close B2a** when operator says so (Last DoD / product doc pointer).  
+**Status:** **Done** **2026-12-06** (Last DoD; operator `close B2a`).  
 **Size:** S  
-**Sequence:** **#1**.  
-**Depends on:** live Venus reachable; poller stoppable. Does **not** depend on B2b / W1 / A30 / full Q4.2.  
-**Blocks:** **B2b** (and later B2 write path).
+**Product / ops home:** [`marstek/probe_control.md`](../../marstek/probe_control.md) · write map in `marstek/registers.py` · [`docs/deploy.md`](../deploy.md) (stop poller + disable ensure before probe) · [`docs/architecture.md`](../architecture.md) § Marstek.
 
-### Verbatim (operator) — intake (shared with B2b)
+### Shipped summary
 
-> **2026-12-06** — as a PIECE of B2, what is needed to write something that allows me to override the default behaviour and have the battery charge to a certain level, taking into account a max amount of power that can be drawn from the net. goal is to have it charged to 5kW for a sauna that we are going to do later today - give options - kickoff
+* Ops CLI `marstek/probe_control.py`: ladder / status / failsafe / charge-soc / revert; FC6/FC16; dual capture `marstek_probe.db` + `marstek/probe_out/run-…/`.
+* **Q6.4** live lock (be90): `42000=0x55AA` → `42020=W` → `42010=1`; revert stop/clear/`0x55BB`/`43000=1`.
+* **Q1.3:** pack **keeps charging** if Modbus client dies — product poller must own revert (shipped in **B2b**).
 
-> **2026-12-06** answers: (1) sauna 9kW / ~1h20 → peak ~9.5 kW → ~7 kW with battery (2) D+A (3) charge with 2kW fixed (4) auto-release Self Consumption (5) Start + goal SOC field (6) hardware not confirmed — how to test? (7) pull ahead now
+### DoD (Last)
 
-> **2026-12-06** follow-up: (1) Cancel OK (2) goal SOC max **95%**, min **40%** (3) yes — **B2a** = test/probe code, **B2b** = product build
-
-> **2026-12-06** — gather as much data as possible: into a csv, or DB, or whatever - this has to be locked first: think - goal is to analyse this data later
-
-### Scope (B2a only)
-
-Probe / test code that proves Modbus **writes** on this Venus **and** records a full analysis corpus for each run. No `/marstek` control UI. No poller intent loop. No PHP.
-
-### Delivery locks (B2a)
-
-| ID | Lock |
-| :--- | :--- |
-| **B2a.1** | Deliverable = **CLI probe** under `marstek/` (+ FC6/FC16 on Modbus client). ASCII console is a **progress/summary** only — not the SoT. |
-| **B2a.2** | Operator must **stop poller** before probe runs (single Modbus owner). |
-| **B2a.3** | Probe ladder: baseline read → enable RS485 → Manual → charge setpoint ramp **500 W** then **2000 W** → revert Self Consumption → **fail-safe kill test** → optional small SOC+ target charge → restart poller checklist. |
-| **B2a.4** | Pass = Battery W ≈ +setpoint (tolerance), grid moves sensibly, no fault, unit reachable; revert restores Self Consumption. |
-| **B2a.5** | On success: lock Unit ID + write/revert register map into `marstek/registers.py` (**Q6.3** / **Q6.4**). Record **Q1.3** kill-test result in this phase file. |
-| **B2a.6** | Charge-setpoint register address starts **TBD**; community candidates only until proven. Do not put addresses in Settings. |
-| **B2a.7** | Same-day sauna stays **Ops / Marstek app** — not gated on B2a Done. |
-| **B2a.8** | **Capture SoT (dual-write, locked):** every probe run writes (1) **SQLite** `marstek_probe.db` (durable, queryable) **and** (2) a **run export folder** with CSVs + `run.json` for offline analysis. Neither `meter_history.db` nor `marstek_raw.db` — probe experiments must not mix into warehouse / 30-day raw roll. |
-| **B2a.9** | **Paths:** DB = app root `marstek_probe.db` (NAS: `/volume1/web/marstek_probe.db`). Export = `marstek/probe_out/run-YYYYMMDD-HHMMSS-<id>/` (`run.json`, `events.csv`, `samples.csv`, `registers_long.csv`). |
-| **B2a.10** | **Schema (minimum):** `probe_run` (meta: id, started/ended ts, host, unit_id, cli argv, overall status, kill_test_result, notes); `probe_event` (ts, run_id, step, kind=read/write/pass/fail/note, detail JSON/text, addr, value); `probe_sample` (ts_ms, run_id, step, commanded_w, decoded fields, `regs_json` full addr→raw dump). CSVs mirror those tables 1:1 for the run. |
-| **B2a.11** | **Sample density:** during active steps, poll **≥ 1 Hz** (default **1.0 s**; CLI may allow faster, e.g. 0.5 s). Each sample stores **all readable holding registers** from the probe read plan (current observe chunks **plus** any candidate write/control regs under test) **and** decoded SOC / Battery W L6 / work_mode / rs485 / P1 grid when available / commanded setpoint. Prefer **wide decoded columns + `regs_json`** on samples, plus **`registers_long.csv`** (run_id, ts_ms, addr, raw) for max fidelity. |
-| **B2a.12** | **Retention:** no auto-prune in B2a. Operator deletes runs/DB when analysis is done. Not part of Ops5 backup unless later Ops says so. |
-| **B2a.13** | Console still prints PASS/FAIL + path to the run folder/DB so the operator knows where the corpus landed. |
-
-### Why this shape (decision record)
-
-* **CSV-only** — easy Excel, weak multi-run query / join of events↔samples.  
-* **Warehouse / `marstek_raw`** — wrong retention and mixes experiment writes with production observe.  
-* **Dual SQLite + per-run CSV** — SoT for SQL later; folder scp’d off-box for pandas/Excel without tooling fights.
-
-### Out of scope (B2a)
-
-* `/marstek` Start/Cancel UI; `marstek_intent` consumer; goal SOC validation UI; Peak Guard / Q4.2 / HOLD / ACTIVE_SHAVE; Ops5 backup of probe DB; product docs beyond probe notes + register lock.
-
-### Probe ladder (detail)
-
-**Primary write path (community Venus E / Duravolt / HA — confirm on unit):** RS485 force block, **not** User Work Mode at the same time (they cancel each other):
-
-1. Baseline / `status` with poller stopped.  
-2. `ladder`: `42000=0x55AA` → `42020=W` → `42010=1` (charge) at **500 W** then **2000 W** → revert (`42010=0`, setpoints 0, `42000=0x55BB`, best-effort `43000=1`).  
-3. `failsafe-arm`: low-W charge, kill process, **leave forced**; operator watches; then `revert`.  
-4. Optional `charge-soc --goal N` (40–95) at 2000 W + auto-revert.  
-5. Restart poller; observe healthy.
-
-**CLI:** `marstek/probe_control.py` via `/volume1/web/run_python.sh`. Capture: `marstek_probe.db` + `marstek/probe_out/run-…/`. Operator guide (kept tool): [`marstek/probe_control.md`](../../marstek/probe_control.md).
-
-### Live probe record (be90 / DS723 — 2026-12-06)
-
-| Run | Cmd | Result |
-| :--- | :--- | :--- |
-| 2 | `status` | **PASS** — SOC 8.4%, batt_l6=0, mode=1, rs485=0x55BB, force=0/0, unit=1 @ 10.32.251.43 |
-| 3 | `ladder` | **PASS** — 500 W → batt≈497 W; 2000 W → batt≈1992 W; revert sequence OK |
-| 4 | `failsafe-arm` | Ctrl+C left forced; **operator: pack kept charging** until explicit `revert` |
-| 5 | `revert` | **PASS** — stop/clear/disable/work_mode=1 |
-| — | poller | `watchdog.sh start` → health=ok |
-
-**Q6.3 / Q6.4 lock (from run 3):** Unit ID **1**; write path `42000=0x55AA` → `42020=W` → `42010=1`; revert `42010=0`, `42020=0`, `42021=0`, `42000=0x55BB`, `43000=1`.
-
-**Q1.3 kill-test (locked):** Venus **does not** self-clear force-charge when the Modbus client dies. Pack **kept charging** after `failsafe-arm` Ctrl+C until `revert`. B2b/B2 engine **must** own revert on cancel, SOC goal, crash recovery, and poller restart — firmware is not a fail-safe.
-
-### Open for B2a
-
-**None.** Say `close B2a` for Last DoD / archive trim, or `implement` **B2b** for the product UI + intent loop.
-
-### DoD (B2a)
-
-* [x] FC6/FC16 in `modbus_tcp.py`
-* [x] Probe CLI (`marstek/probe_control.py`) ladder/status/failsafe/charge-soc/revert; PASS/FAIL ASCII-safe
-* [x] Each run dual-writes `marstek_probe.db` + `marstek/probe_out/run-…/` (`run.json`, `events.csv`, `samples.csv`, `registers_long.csv`)
-* [x] Samples ≥ 1 Hz with full register dump + decoded fields during active steps
-* [x] Live Venus: 500 W + 2000 W charge observed; clean Self Consumption revert (run 3)
-* [x] Kill-test device behaviour recorded: **stays charging** (O-B2a.4 closed)
-* [x] `registers.py` locks proven write/revert map + Unit ID (be90 2026-12-06)
-* [x] No product UI / intent consumer in this phase
-* [ ] Last DoD product-doc pointer (`architecture.md` / `deploy.md`) on `close B2a`
+* [x] Product/ops docs point at probe guide + register lock + deploy restart/stop rules.
+* [x] Pipeline **Done**; Sequence no longer lists **B2a**.
+* [x] Phase section trimmed to delivery record + pointers.
 
 ---
 
@@ -487,7 +415,8 @@ Probe / test code that proves Modbus **writes** on this Venus **and** records a 
 
 ### Delivery locks (record)
 
-**B2b.1–B2b.9** as locked in kickoff (option A; pane under Live; 40–95%; Start gate vs live SOC; Q1.4 intent; 2000 W; restart=continue; probe CLI stays ops-only).
+**B2b.1–B2b.9** as locked in kickoff (option A; pane under Live; 40–95%; Start gate vs live SOC; Q1.4 intent; 2000 W; restart=continue; probe CLI stays ops-only).  
+**Revise 2026-12-06:** no admin Unlock/password; Start/Cancel use an **in-page confirmation modal** (not `window.confirm` / browser prompt).
 
 ### DoD (Last)
 
@@ -502,46 +431,52 @@ Probe / test code that proves Modbus **writes** on this Venus **and** records a 
 
 * **Euro & ROI Reporting:** Actual € saved per stream (solar self-consumption, *capaciteitstarief* peak shaving) in `summary.php` / `/marstek`.
 * **Dry-Run / Shadow Simulator:** Replay candidate B2 policies against historical 1 s `marstek_raw.db` traces before enabling live writes.
-* **Note:** Pack round-trip **kWh loss** display/accounting is **B4** (parallel), not folded into B3+ unless later merge is commanded.
+* **Note:** Pack lifetime round-trip loss / RTE on `/marstek` shipped as **B4** (Done). Period/warehouse loss accounting stays out unless re-triaged.
 
 ---
 
-## 8. B4 — Pack round-trip loss / rendement (Parallel, kickoff)
+## 8. B4 — Pack round-trip loss / rendement (Done)
 
-**Status:** **Kickoff** **2026-12-06** (`kickoff B4`). Parallel — does not block Sequence. No product code until locks + `implement`.  
-**Size:** S–M (pending formula/surface locks)  
-**Prereqs:** Marstek observe Done (lifetime chg/dis + warehouse battery kWh exist). Does **not** depend on B2a close, B2, or W1.  
-**Detail:** this section · pipeline **Parallel**
+**Status:** **Done** **2026-12-06** (Last DoD; operator `close B4`).  
+**Size:** S  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek (`/marstek` Pack pane).
 
-### Verbatim (operator) — intake
+### Shipped summary
 
-> **2026-12-06** — can you add a cumulative number of kWh that is lost due to charging and discharging of the pack due to the % effectiveness (rendement) - triage as parallel phase
+* `/marstek` Pack: lifetime **charge**, **discharge**, **lost** (`chg − dis − usable_kWh`, 12% floor; clamp ≥ 0), **RTE %** = `100 × dis / chg` (calculated).
+* Poller live JSON includes `roundtrip_lost_kwh` / `rte_pct`.
+* **Known limitation:** Venus EMS lifetime counters can show `dis > chg` (RTE &gt; 100%, lost clamped to 0). Display follows Modbus SoT; not a physical efficiency. Follow-up (cap/warn/warehouse SoT) only if re-triaged.
 
-> **2026-12-06** — close B2b and kickoff B4
+### Delivery locks (record)
 
-### Placement (locked by triage + kickoff command)
+**B4.1–B4.6** as kickoff-locked (lifetime Modbus SoT; usable subtraction; RTE calculated; `/marstek` only; no summary/€).
 
-* Letter **B**, id **B4**, **Parallel** (not folded into **B3+**).
+### DoD (Last)
 
-### Verified facts (code / docs)
+* [x] Product docs match shipped (`architecture.md` / `roadmap.md` / `pipeline.md`).
+* [x] Pipeline **Done**; Parallel band clear of **B4**.
+* [x] Phase section trimmed to delivery record + product pointer + known counter limitation.
 
-* Poller already reads Modbus lifetime **total charge / total discharge** kWh and computes **`rte_pct = 100 × dis / chg`** into live JSON / sample (`marstek/poller.py`).
-* Warehouse has period **`battery_charge_kwh` / `battery_discharge_kwh`** on `daily_history` / `monthly_history` (rollup); summary/top-n Battery modes exist.
-* `/marstek` Today pane already shows Marstek daily + Homepower day charge/discharge.
-* Q5.1 design note used ~**18%** round-trip loss as economics context — **not** a product SoT.
+---
 
-### Gaps (do not invent)
+## 9. B5 — Force-charge W steps + Pack rate / endurance (Done)
 
-* Exact **loss formula** (e.g. lifetime `chg − dis`, or `chg × (1 − RTE)`, or period-sum of daily losses).
-* **SoT**: Modbus lifetime counters vs warehouse days/months vs both.
-* **UI surface(s)** and whether to show **RTE %** beside lost kWh.
-* Reset / baseline (lifetime from device install vs “since homepower” vs calendar periods).
+**Status:** **Done** **2026-12-06** (Last DoD; operator `close B5` / `close phase`).  
+**Size:** S  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek · [`docs/deploy.md`](../deploy.md) (restart poller after sync so `charge_w` loads).
 
-### Open questions (need answers before locks / `implement`)
+### Shipped summary
 
-| # | Question |
-| :--- | :--- |
-| **Q1** | **Formula for “lost kWh”?** A) `charge_kWh − discharge_kWh` (same window). B) `charge_kWh × (1 − RTE)` with RTE = dis/chg. C) something else (specify). |
-| **Q2** | **Window / SoT?** A) Modbus **lifetime** totals only. B) Warehouse **today / week / month / year / all** from `daily_history`/`monthly_history`. C) Both (lifetime on `/marstek` + periods on summary). |
-| **Q3** | **Where to show?** A) `/marstek` only. B) `summary.php` Battery metric. C) Both. D) other. |
-| **Q4** | Also show **RTE %** next to lost kWh? (yes/no) |
+* Force pane: **±500 W** (500–2500, default 2000) on intent `charge_w`; live W change re-applies; poller sole writer.
+* Pack: usable-SOC **%/h** (12→100% span; Hold → `—`); **endurance HH:MM** @ **2500 W** from usable.
+* **Ops note:** sync alone is not enough — restart poller after B5 deploy (stale process kept fixed 2000 W).
+
+### Delivery locks (record)
+
+**B5.1–B5.10** as kickoff-locked (Q1=A, Q2=B, Q3=A, Q4=C).
+
+### DoD (Last)
+
+* [x] Product docs match shipped (`architecture.md` / `roadmap.md` / `pipeline.md` / `deploy.md`).
+* [x] Pipeline **Done**; Parallel band clear of **B5**.
+* [x] Phase section trimmed to delivery record + product pointer + restart caveat.

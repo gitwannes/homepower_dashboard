@@ -165,6 +165,47 @@ def pack_energy_from_soc(
     }
 
 
+def usable_span_kwh(capacity_kwh: float, floor_pct: float = SOC_FLOOR_PCT) -> float:
+    """kWh between floor SOC and 100% (B5 %/h denominator)."""
+    floor = max(0.0, min(100.0, float(floor_pct)))
+    return max(0.0, float(capacity_kwh) * (100.0 - floor) / 100.0)
+
+
+def soc_rate_pct_per_h(
+    ac_power_w_l6: Optional[float],
+    capacity_kwh: Optional[float],
+    floor_pct: float = SOC_FLOOR_PCT,
+    deadband_w: float = HOLD_DEADBAND_W,
+) -> Optional[float]:
+    """
+    Usable-SOC % per hour from live Battery W L6 (B5).
+    + charge / - discharge. None when Hold or inputs missing.
+    """
+    if ac_power_w_l6 is None or capacity_kwh is None:
+        return None
+    w = float(ac_power_w_l6)
+    if abs(w) <= float(deadband_w):
+        return None
+    span = usable_span_kwh(float(capacity_kwh), floor_pct)
+    if span <= 0.0:
+        return None
+    # % of usable span per hour = W / (span_kWh * 1000) * 100
+    return round((w / (span * 1000.0)) * 100.0, 1)
+
+
+def max_discharge_endurance_minutes(
+    usable_kwh: Optional[float], max_discharge_w: float = 2500.0
+) -> Optional[int]:
+    """Minutes of usable energy at constant max discharge W (B5)."""
+    if usable_kwh is None:
+        return None
+    kw = float(max_discharge_w) / 1000.0
+    if kw <= 0.0:
+        return None
+    u = max(0.0, float(usable_kwh))
+    return int(round((u / kw) * 60.0))
+
+
 def decode_u16(raw: int) -> int:
     return raw & 0xFFFF
 

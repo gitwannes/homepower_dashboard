@@ -3,19 +3,24 @@
 /**
  * B1c Marstek status page (/marstek): live pack/flows/today + link health.
  * Optional collapsed 1 s graph from marstek_raw (2/5/10 min; Refresh + Live).
- * B2b: Force-charge pane (goal SOC + Start/Cancel) behind Settings admin unlock.
+ * B2b/B5: Force-charge pane (goal SOC + ±500 W Start/Cancel; live W re-apply).
+ * B4: lifetime round-trip loss (chg - dis - usable) + calculated RTE % on Pack pane.
+ * B5: Pack usable-SOC %/h + max-discharge endurance HH:MM @ 2500 W.
  */
 date_default_timezone_set('Europe/Brussels');
 require_once dirname(__DIR__) . '/site_settings.php';
 
-/** Same unlock window length as Settings (A20). */
-const HP_MARSTEK_UNLOCK_SECONDS = 300;
 const HP_FORCE_GOAL_SOC_MIN = 40.0;
 const HP_FORCE_GOAL_SOC_MAX = 95.0;
-const HP_FORCE_CHARGE_W = 2000;
+const HP_FORCE_CHARGE_W_DEFAULT = 2000;
+const HP_FORCE_CHARGE_W_MIN = 500;
+const HP_FORCE_CHARGE_W_MAX = 2500;
+const HP_FORCE_CHARGE_W_STEP = 500;
+const HP_FORCE_CHARGE_W = HP_FORCE_CHARGE_W_DEFAULT; // back-compat
+const HP_MAX_DISCHARGE_W = 2500;
 
 /**
- * Ensure marstek_intent exists (poller also creates it).
+ * Ensure marstek_intent exists (poller also creates it). B5: charge_w column.
  */
 function msk_ensure_intent_schema(PDO $pdo): void
 {
@@ -28,9 +33,68 @@ function msk_ensure_intent_schema(PDO $pdo): void
             duration_min INTEGER,
             status TEXT NOT NULL,
             created_at INTEGER NOT NULL,
-            applied_at INTEGER
+            applied_at INTEGER,
+            charge_w INTEGER
         )'
     );
+    $cols = [];
+    $info = $pdo->query('PRAGMA table_info(marstek_intent)');
+    if ($info) {
+        while ($r = $info->fetch(PDO::FETCH_ASSOC)) {
+            if (isset($r['name'])) {
+                $cols[(string)$r['name']] = true;
+            }
+        }
+    }
+    if (!isset($cols['charge_w'])) {
+        $pdo->exec('ALTER TABLE marstek_intent ADD COLUMN charge_w INTEGER');
+    }
+}
+
+/**
+ * Clamp/snap charge W to allowed 500 W steps (500..2500).
+ */
+function msk_normalize_charge_w($raw): int
+{
+    if (!is_numeric($raw)) {
+        return HP_FORCE_CHARGE_W_DEFAULT;
+    }
+    $w = (int)round(((float)$raw) / (float)HP_FORCE_CHARGE_W_STEP) * HP_FORCE_CHARGE_W_STEP;
+    if ($w < HP_FORCE_CHARGE_W_MIN) {
+        return HP_FORCE_CHARGE_W_MIN;
+    }
+    if ($w > HP_FORCE_CHARGE_W_MAX) {
+        return HP_FORCE_CHARGE_W_MAX;
+    }
+    return $w;
+}
+
+/**
+ * @return string|null error message
+ */
+function msk_validate_charge_w(int $w): ?string
+{
+    if ($w < HP_FORCE_CHARGE_W_MIN || $w > HP_FORCE_CHARGE_W_MAX) {
+        return 'Charge power must be between ' . HP_FORCE_CHARGE_W_MIN . ' and ' . HP_FORCE_CHARGE_W_MAX . ' W.';
+    }
+    if ($w % HP_FORCE_CHARGE_W_STEP !== 0) {
+        return 'Charge power must be a multiple of ' . HP_FORCE_CHARGE_W_STEP . ' W.';
+    }
+    return null;
+}
+
+/**
+ * Format minutes as HH:MM (hours may exceed 24).
+ */
+function msk_format_hhmm(?int $totalMinutes): ?string
+{
+    if ($totalMinutes === null) {
+        return null;
+    }
+    $mins = max(0, (int)$totalMinutes);
+    $h = intdiv($mins, 60);
+    $m = $mins % 60;
+    return sprintf('%02d:%02d', $h, $m);
 }
 
 /**
@@ -40,7 +104,7 @@ function msk_open_force_intent(PDO $pdo): ?array
 {
     msk_ensure_intent_schema($pdo);
     $stmt = $pdo->query(
-        "SELECT id, intent_type, target_soc_pct, status, created_at, applied_at
+        "SELECT id, intent_type, target_soc_pct, status, created_at, applied_at, charge_w
          FROM marstek_intent
          WHERE intent_type = 'force_charge'
            AND status IN ('pending', 'active', 'cancel_requested')
@@ -49,6 +113,11 @@ function msk_open_force_intent(PDO $pdo): ?array
     $row = $stmt ? $stmt->fetch(PDO::FETCH_ASSOC) : false;
     if ($row === false || !is_array($row)) {
         return null;
+    }
+    if (!isset($row['charge_w']) || $row['charge_w'] === null || $row['charge_w'] === '') {
+        $row['charge_w'] = HP_FORCE_CHARGE_W_DEFAULT;
+    } else {
+        $row['charge_w'] = msk_normalize_charge_w($row['charge_w']);
     }
     return $row;
 }
@@ -61,16 +130,11 @@ $pdo = $hp['pdo'];
 $pageTitle = trim((string)($settings['site_page_title'] ?? '')) ?: 'Energy Dashboard';
 $hpPalette = hp_chart_palette();
 
-// B2b AJAX: unlock check + force_charge intent start/cancel/status.
+// B2b AJAX: force_charge intent start/cancel/status (no admin password; UI confirmation modal).
 if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
     header('Content-Type: application/json; charset=utf-8');
     $action = isset($_POST['action']) ? (string)$_POST['action'] : '';
     try {
-        if ($action === 'unlock_check') {
-            $password = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
-            echo json_encode(['ok' => hp_admin_ok($pdo, $password)]);
-            exit;
-        }
         if ($action === 'intent_status') {
             $liveSoc = null;
             $liveJson = trim((string)($settings['marstek_live_json'] ?? ''));
@@ -84,19 +148,17 @@ if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
             echo json_encode([
                 'ok' => true,
                 'soc_pct' => $liveSoc,
-                'charge_w' => HP_FORCE_CHARGE_W,
+                'charge_w_default' => HP_FORCE_CHARGE_W_DEFAULT,
+                'charge_w_min' => HP_FORCE_CHARGE_W_MIN,
+                'charge_w_max' => HP_FORCE_CHARGE_W_MAX,
+                'charge_w_step' => HP_FORCE_CHARGE_W_STEP,
                 'goal_min' => HP_FORCE_GOAL_SOC_MIN,
                 'goal_max' => HP_FORCE_GOAL_SOC_MAX,
                 'intent' => $open,
             ]);
             exit;
         }
-        if ($action === 'intent_start' || $action === 'intent_cancel') {
-            $password = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
-            if (!hp_admin_ok($pdo, $password)) {
-                echo json_encode(['ok' => false, 'error' => 'Admin password incorrect.']);
-                exit;
-            }
+        if ($action === 'intent_start' || $action === 'intent_cancel' || $action === 'intent_set_power') {
             if (!hp_integration_filled($settings, 'marstek') || !hp_integration_active($settings, 'marstek', $stored)) {
                 echo json_encode(['ok' => false, 'error' => 'Marstek is not active.']);
                 exit;
@@ -115,6 +177,41 @@ if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
                 echo json_encode(['ok' => true, 'message' => 'Cancel requested.']);
                 exit;
             }
+            if ($action === 'intent_set_power') {
+                // B5.3: live W change while pending/active -> poller re-applies.
+                $open = msk_open_force_intent($pdo);
+                if ($open === null) {
+                    echo json_encode(['ok' => false, 'error' => 'No active force-charge to update.']);
+                    exit;
+                }
+                $st = (string)($open['status'] ?? '');
+                if ($st === 'cancel_requested') {
+                    echo json_encode(['ok' => false, 'error' => 'Cancel already requested.']);
+                    exit;
+                }
+                $wRaw = isset($_POST['charge_w']) ? (string)$_POST['charge_w'] : '';
+                if (!is_numeric($wRaw)) {
+                    echo json_encode(['ok' => false, 'error' => 'Charge power must be a number.']);
+                    exit;
+                }
+                $w = msk_normalize_charge_w($wRaw);
+                $wErr = msk_validate_charge_w($w);
+                if ($wErr !== null) {
+                    echo json_encode(['ok' => false, 'error' => $wErr]);
+                    exit;
+                }
+                $upd = $pdo->prepare(
+                    "UPDATE marstek_intent SET charge_w = ? WHERE id = ? AND status IN ('pending','active')"
+                );
+                $upd->execute([$w, (int)$open['id']]);
+                echo json_encode([
+                    'ok' => true,
+                    'message' => 'Charge power set to ' . $w . ' W.',
+                    'charge_w' => $w,
+                    'intent' => msk_open_force_intent($pdo),
+                ]);
+                exit;
+            }
             // intent_start
             $goalRaw = isset($_POST['goal_soc']) ? (string)$_POST['goal_soc'] : '';
             if (!is_numeric($goalRaw)) {
@@ -127,6 +224,17 @@ if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
                     'ok' => false,
                     'error' => 'Goal SOC must be between ' . HP_FORCE_GOAL_SOC_MIN . '% and ' . HP_FORCE_GOAL_SOC_MAX . '%.',
                 ]);
+                exit;
+            }
+            $wRaw = isset($_POST['charge_w']) ? (string)$_POST['charge_w'] : (string)HP_FORCE_CHARGE_W_DEFAULT;
+            if (!is_numeric($wRaw)) {
+                echo json_encode(['ok' => false, 'error' => 'Charge power must be a number.']);
+                exit;
+            }
+            $chargeW = msk_normalize_charge_w($wRaw);
+            $wErr = msk_validate_charge_w($chargeW);
+            if ($wErr !== null) {
+                echo json_encode(['ok' => false, 'error' => $wErr]);
                 exit;
             }
             $liveSoc = null;
@@ -159,14 +267,15 @@ if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
                 exit;
             }
             $ins = $pdo->prepare(
-                "INSERT INTO marstek_intent (intent_type, target_soc_pct, status, created_at)
-                 VALUES ('force_charge', ?, 'pending', ?)"
+                "INSERT INTO marstek_intent (intent_type, target_soc_pct, status, created_at, charge_w)
+                 VALUES ('force_charge', ?, 'pending', ?, ?)"
             );
-            $ins->execute([$goal, time()]);
+            $ins->execute([$goal, time(), $chargeW]);
             echo json_encode([
                 'ok' => true,
-                'message' => 'Force-charge started (goal ' . $goal . '% @ ' . HP_FORCE_CHARGE_W . ' W).',
+                'message' => 'Force-charge started (goal ' . $goal . '% @ ' . $chargeW . ' W).',
                 'intent_id' => (int)$pdo->lastInsertId(),
+                'charge_w' => $chargeW,
             ]);
             exit;
         }
@@ -306,6 +415,11 @@ $live = [
     'monthly_chg_kwh' => null,
     'monthly_dis_kwh' => null,
     'rte_pct' => null,
+    'roundtrip_lost_kwh' => null,
+    'soc_rate_pct_per_h' => null,
+    'max_discharge_w' => HP_MAX_DISCHARGE_W,
+    'endurance_minutes' => null,
+    'endurance_hhmm' => null,
     'work_mode' => null,
     'work_mode_label' => '',
     'inv_state' => null,
@@ -317,6 +431,65 @@ if ($liveRaw !== '') {
     if (is_array($decoded)) {
         $live = array_merge($live, $decoded);
     }
+}
+
+// B4: lost = lifetime chg - dis - usable (above 12% floor). Prefer poller field; recompute if missing.
+$mskLost = null;
+if (isset($live['roundtrip_lost_kwh']) && is_numeric($live['roundtrip_lost_kwh'])) {
+    $mskLost = (float)$live['roundtrip_lost_kwh'];
+} elseif (
+    isset($live['total_chg_kwh'], $live['total_dis_kwh'], $live['usable_kwh'])
+    && is_numeric($live['total_chg_kwh'])
+    && is_numeric($live['total_dis_kwh'])
+    && is_numeric($live['usable_kwh'])
+) {
+    $mskLost = (float)$live['total_chg_kwh'] - (float)$live['total_dis_kwh'] - (float)$live['usable_kwh'];
+    if ($mskLost < 0.0) {
+        $mskLost = 0.0;
+    }
+    $mskLost = round($mskLost, 3);
+}
+$live['roundtrip_lost_kwh'] = $mskLost;
+
+// B5: usable-SOC %/h from live Battery W; endurance HH:MM at max discharge.
+$deadbandEarly = isset($live['hold_deadband_w']) && is_numeric($live['hold_deadband_w'])
+    ? (int)$live['hold_deadband_w']
+    : 50;
+$floorPct = isset($live['soc_floor_pct']) && is_numeric($live['soc_floor_pct'])
+    ? (float)$live['soc_floor_pct']
+    : 12.0;
+$maxDisW = isset($live['max_discharge_w']) && is_numeric($live['max_discharge_w'])
+    ? (int)$live['max_discharge_w']
+    : HP_MAX_DISCHARGE_W;
+$live['max_discharge_w'] = $maxDisW;
+
+$socRate = null;
+if (isset($live['soc_rate_pct_per_h']) && is_numeric($live['soc_rate_pct_per_h'])) {
+    $socRate = (float)$live['soc_rate_pct_per_h'];
+} elseif (
+    isset($live['ac_power_w'], $live['capacity_kwh'])
+    && is_numeric($live['ac_power_w'])
+    && is_numeric($live['capacity_kwh'])
+) {
+    $acW = (float)$live['ac_power_w'];
+    if (abs($acW) > $deadbandEarly) {
+        $spanKwh = (float)$live['capacity_kwh'] * max(0.0, (100.0 - $floorPct) / 100.0);
+        if ($spanKwh > 0.0) {
+            $socRate = round(($acW / ($spanKwh * 1000.0)) * 100.0, 1);
+        }
+    }
+}
+$live['soc_rate_pct_per_h'] = $socRate;
+
+$enduranceMin = null;
+if (isset($live['endurance_minutes']) && is_numeric($live['endurance_minutes'])) {
+    $enduranceMin = (int)$live['endurance_minutes'];
+} elseif (isset($live['usable_kwh']) && is_numeric($live['usable_kwh']) && $maxDisW > 0) {
+    $enduranceMin = (int)round(((float)$live['usable_kwh'] / ($maxDisW / 1000.0)) * 60.0);
+}
+$live['endurance_minutes'] = $enduranceMin;
+if (!isset($live['endurance_hhmm']) || $live['endurance_hhmm'] === null || $live['endurance_hhmm'] === '') {
+    $live['endurance_hhmm'] = msk_format_hhmm($enduranceMin);
 }
 
 $sampleAge = null;
@@ -554,26 +727,38 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
 
         <?php if ($active): ?>
         <section id="mskForcePane" class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Force charge</h2>
-                <div class="flex flex-wrap items-center gap-2">
-                    <button type="button" id="mskForceUnlockBtn" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold">Unlock</button>
-                    <span id="mskForceUnlockCountdown" class="hidden text-xs font-semibold text-slate-600 tabular-nums" aria-live="polite"></span>
-                </div>
-            </div>
-            <p class="text-xs text-slate-500">Grid-charge the pack at a fixed <strong><?= (int)HP_FORCE_CHARGE_W ?> W</strong> to a goal SOC, then return to Self Consumption. Same admin password as Settings. Poller applies the write; keep the Marstek watchdog Task enabled.</p>
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Force charge</h2>
+            <p class="text-xs text-slate-500">Grid-charge the pack to a goal SOC, then return to Self Consumption. Charge power is selectable in <strong><?= (int)HP_FORCE_CHARGE_W_STEP ?> W</strong> steps (<?= (int)HP_FORCE_CHARGE_W_MIN ?>–<?= (int)HP_FORCE_CHARGE_W_MAX ?>). Poller applies the write; keep the Marstek watchdog Task enabled. Changing W while active re-applies on the next poller cycle. Confirm Start or Cancel in-page (no admin password).</p>
             <div class="flex flex-wrap items-end gap-3">
                 <label class="text-sm">
                     <span class="block text-xs text-slate-500 mb-1">Goal SOC (%)</span>
-                    <input type="number" id="mskForceGoal" min="<?= (int)HP_FORCE_GOAL_SOC_MIN ?>" max="<?= (int)HP_FORCE_GOAL_SOC_MAX ?>" step="1" value="80" disabled
+                    <input type="number" id="mskForceGoal" min="<?= (int)HP_FORCE_GOAL_SOC_MIN ?>" max="<?= (int)HP_FORCE_GOAL_SOC_MAX ?>" step="1" value="80"
                            class="w-28 border border-slate-200 rounded-xl px-3 py-2 font-mono text-sm disabled:bg-slate-50 disabled:text-slate-400">
                 </label>
-                <button type="button" id="mskForceStartBtn" disabled class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Start charging</button>
+                <div class="text-sm">
+                    <span class="block text-xs text-slate-500 mb-1">Charge power (W)</span>
+                    <div class="flex items-center gap-2">
+                        <button type="button" id="mskForceWMinus" class="px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700 disabled:opacity-40 disabled:cursor-not-allowed" aria-label="Decrease charge power by 500 W">−<?= (int)HP_FORCE_CHARGE_W_STEP ?></button>
+                        <span id="mskForceWLabel" class="font-mono font-semibold min-w-[4.5rem] text-center"><?= (int)HP_FORCE_CHARGE_W_DEFAULT ?></span>
+                        <button type="button" id="mskForceWPlus" class="px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700 disabled:opacity-40 disabled:cursor-not-allowed" aria-label="Increase charge power by 500 W">+<?= (int)HP_FORCE_CHARGE_W_STEP ?></button>
+                    </div>
+                </div>
+                <button type="button" id="mskForceStartBtn" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Start charging</button>
                 <button type="button" id="mskForceCancelBtn" disabled class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Cancel</button>
             </div>
-            <p id="mskForceStatus" class="text-sm text-slate-600">Locked. Unlock to start a force-charge.</p>
-            <p class="text-[10px] text-slate-400">Goal <?= (int)HP_FORCE_GOAL_SOC_MIN ?>–<?= (int)HP_FORCE_GOAL_SOC_MAX ?>%. Start is disabled when goal is below live SOC. Cancel returns to Self Consumption.</p>
+            <p id="mskForceStatus" class="text-sm text-slate-600">Loading status…</p>
+            <p class="text-[10px] text-slate-400">Goal <?= (int)HP_FORCE_GOAL_SOC_MIN ?>–<?= (int)HP_FORCE_GOAL_SOC_MAX ?>%. Default <?= (int)HP_FORCE_CHARGE_W_DEFAULT ?> W. Start is disabled when goal is below live SOC. Cancel returns to Self Consumption.</p>
         </section>
+        <div id="mskForceModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4" role="dialog" aria-modal="true" aria-labelledby="mskForceModalTitle">
+            <div class="bg-white rounded-2xl shadow-lg border border-slate-200 max-w-md w-full p-6 space-y-4">
+                <h3 id="mskForceModalTitle" class="text-lg font-bold text-slate-900">Confirm</h3>
+                <p id="mskForceModalBody" class="text-sm text-slate-600"></p>
+                <div class="flex flex-wrap justify-end gap-2">
+                    <button type="button" id="mskForceModalDismiss" class="px-4 py-2 rounded-xl border border-slate-300 text-sm font-semibold text-slate-700">Back</button>
+                    <button type="button" id="mskForceModalConfirm" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold">Confirm</button>
+                </div>
+            </div>
+        </div>
         <?php endif; ?>
 
         <section class="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
@@ -629,6 +814,29 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                     <p class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['dc_power_w']), ENT_QUOTES, 'UTF-8') ?><?= ($live['dc_power_w'] !== null && $live['dc_power_w'] !== '') ? ' W' : '' ?></p>
                 </div>
                 <div>
+                    <p class="text-xs text-slate-500" title="Usable-SOC percent per hour from live Battery W (+ charge / - discharge; blank when Hold)">Charge / discharge speed</p>
+                    <p class="font-mono font-semibold"><?php
+                        if ($live['soc_rate_pct_per_h'] === null || $live['soc_rate_pct_per_h'] === '') {
+                            echo '—';
+                        } else {
+                            $rate = (float)$live['soc_rate_pct_per_h'];
+                            echo htmlspecialchars(($rate > 0 ? '+' : '') . msk_num($rate, 1), ENT_QUOTES, 'UTF-8') . ' %/h';
+                        }
+                    ?></p>
+                    <p class="text-[10px] text-slate-400">usable span (<?= htmlspecialchars(msk_num($floorPct, 0), ENT_QUOTES, 'UTF-8') ?>→100%)</p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500" title="Time until usable empty at max discharge <?= (int)$maxDisW ?> W">Endurance @ max discharge</p>
+                    <p class="font-mono font-semibold"><?= htmlspecialchars(
+                        ($live['endurance_hhmm'] !== null && $live['endurance_hhmm'] !== '')
+                            ? (string)$live['endurance_hhmm']
+                            : '—',
+                        ENT_QUOTES,
+                        'UTF-8'
+                    ) ?></p>
+                    <p class="text-[10px] text-slate-400"><?= (int)$maxDisW ?> W · usable → floor</p>
+                </div>
+                <div>
                     <p class="text-xs text-slate-500">Cycles</p>
                     <p class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['cycles']), ENT_QUOTES, 'UTF-8') ?></p>
                 </div>
@@ -638,17 +846,24 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                     <p class="text-[10px] text-slate-400">Δ <?= htmlspecialchars(msk_num($live['cell_delta_v'], 3), ENT_QUOTES, 'UTF-8') ?> V</p>
                 </div>
                 <div>
-                    <p class="text-xs text-slate-500">Lifetime RTE</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['rte_pct'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['rte_pct'] !== null && $live['rte_pct'] !== '') ? '%' : '' ?></p>
-                    <p class="text-[10px] text-slate-400">dis / chg</p>
-                </div>
-                <div>
                     <p class="text-xs text-slate-500">Lifetime charge</p>
                     <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['total_chg_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['total_chg_kwh'] !== null && $live['total_chg_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p class="text-[10px] text-slate-400">Modbus lifetime</p>
                 </div>
                 <div>
                     <p class="text-xs text-slate-500">Lifetime discharge</p>
                     <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['total_dis_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['total_dis_kwh'] !== null && $live['total_dis_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p class="text-[10px] text-slate-400">Modbus lifetime</p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500" title="Charge in that did not come back out and is not still usable above the 12% floor">Lifetime lost</p>
+                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['roundtrip_lost_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['roundtrip_lost_kwh'] !== null && $live['roundtrip_lost_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p class="text-[10px] text-slate-400">chg − dis − usable</p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500" title="Calculated: 100 x lifetime discharge / lifetime charge">Lifetime RTE</p>
+                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['rte_pct'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['rte_pct'] !== null && $live['rte_pct'] !== '') ? '%' : '' ?></p>
+                    <p class="text-[10px] text-slate-400">calculated dis / chg</p>
                 </div>
                 <div>
                     <p class="text-xs text-slate-500">Month charge</p>
@@ -725,7 +940,7 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             <?php if ($live['rs485_control'] !== null && $live['rs485_control'] !== ''): ?>
                 <p>RS485 control raw: <span class="font-mono"><?= htmlspecialchars((string)$live['rs485_control'], ENT_QUOTES, 'UTF-8') ?></span></p>
             <?php endif; ?>
-            <p class="text-xs text-slate-500">Register map: <code>marstek/registers.py</code>. Force-charge writes go through the poller (B2b). Reload for status tiles; the 1 s graph has its own Refresh / Live. Change IP / unit ID under Settings.</p>
+            <p class="text-xs text-slate-500">Register map: <code>marstek/registers.py</code>. Force-charge writes go through the poller (B2b/B5). Reload for status tiles; the 1 s graph has its own Refresh / Live. Change IP / unit ID under Settings.</p>
         </section>
     <?php endif; ?>
 </main>
@@ -733,27 +948,58 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
 <script>
 (function () {
     'use strict';
-    var unlockSec = <?= (int)HP_MARSTEK_UNLOCK_SECONDS ?>;
     var goalMin = <?= json_encode(HP_FORCE_GOAL_SOC_MIN) ?>;
     var goalMax = <?= json_encode(HP_FORCE_GOAL_SOC_MAX) ?>;
-    var unlockBtn = document.getElementById('mskForceUnlockBtn');
-    var countdownEl = document.getElementById('mskForceUnlockCountdown');
+    var chargeWMin = <?= (int)HP_FORCE_CHARGE_W_MIN ?>;
+    var chargeWMax = <?= (int)HP_FORCE_CHARGE_W_MAX ?>;
+    var chargeWStep = <?= (int)HP_FORCE_CHARGE_W_STEP ?>;
+    var chargeW = <?= (int)HP_FORCE_CHARGE_W_DEFAULT ?>;
     var goalInput = document.getElementById('mskForceGoal');
     var startBtn = document.getElementById('mskForceStartBtn');
     var cancelBtn = document.getElementById('mskForceCancelBtn');
+    var wMinusBtn = document.getElementById('mskForceWMinus');
+    var wPlusBtn = document.getElementById('mskForceWPlus');
+    var wLabel = document.getElementById('mskForceWLabel');
     var statusEl = document.getElementById('mskForceStatus');
-    if (!unlockBtn || !goalInput || !startBtn || !cancelBtn || !statusEl) {
+    var modal = document.getElementById('mskForceModal');
+    var modalTitle = document.getElementById('mskForceModalTitle');
+    var modalBody = document.getElementById('mskForceModalBody');
+    var modalDismiss = document.getElementById('mskForceModalDismiss');
+    var modalConfirm = document.getElementById('mskForceModalConfirm');
+    if (!goalInput || !startBtn || !cancelBtn || !statusEl || !modal || !modalConfirm || !modalDismiss || !wMinusBtn || !wPlusBtn || !wLabel) {
         return;
     }
 
-    var unlocked = false;
-    var unlockPassword = '';
-    var unlockUntil = 0;
-    var unlockTimer = null;
-    var unlockTick = null;
     var pollTimer = null;
     var liveSoc = null;
     var openIntent = null;
+    /** True while intent_set_power AJAX is in flight. */
+    var powerRequestInFlight = false;
+    /** @type {null|function(): void} */
+    var pendingConfirm = null;
+
+    /**
+     * @param {number} w
+     * @return {number}
+     */
+    function clampChargeW(w) {
+        var stepped = Math.round(w / chargeWStep) * chargeWStep;
+        if (stepped < chargeWMin) {
+            return chargeWMin;
+        }
+        if (stepped > chargeWMax) {
+            return chargeWMax;
+        }
+        return stepped;
+    }
+
+    function syncWLabel() {
+        var cancelling = !!(openIntent && openIntent.status === 'cancel_requested');
+        var lockW = powerRequestInFlight || cancelling;
+        wLabel.textContent = String(chargeW);
+        wMinusBtn.disabled = lockW || chargeW <= chargeWMin;
+        wPlusBtn.disabled = lockW || chargeW >= chargeWMax;
+    }
 
     /**
      * @param {string} text
@@ -773,9 +1019,6 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         var body = new FormData();
         body.append('ajax', '1');
         body.append('action', action);
-        if (unlockPassword) {
-            body.append('admin_password', unlockPassword);
-        }
         if (extra) {
             Object.keys(extra).forEach(function (k) {
                 body.append(k, String(extra[k]));
@@ -785,52 +1028,23 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             .then(function (r) { return r.json(); });
     }
 
-    function formatRemain(ms) {
-        var s = Math.max(0, Math.ceil(ms / 1000));
-        var m = Math.floor(s / 60);
-        var r = s % 60;
-        return m + ':' + (r < 10 ? '0' : '') + r;
+    function hideModal() {
+        pendingConfirm = null;
+        modal.classList.add('hidden');
     }
 
-    function refreshCountdown() {
-        if (!countdownEl) {
-            return;
-        }
-        if (!unlocked || unlockUntil <= 0) {
-            countdownEl.classList.add('hidden');
-            countdownEl.textContent = '';
-            return;
-        }
-        var left = unlockUntil - Date.now();
-        if (left <= 0) {
-            lockControls('Unlock expired.');
-            return;
-        }
-        countdownEl.classList.remove('hidden');
-        countdownEl.textContent = 'Unlocked ' + formatRemain(left);
-    }
-
-    function lockControls(msg) {
-        unlocked = false;
-        unlockPassword = '';
-        unlockUntil = 0;
-        if (unlockTimer) {
-            clearTimeout(unlockTimer);
-            unlockTimer = null;
-        }
-        if (unlockTick) {
-            clearInterval(unlockTick);
-            unlockTick = null;
-        }
-        goalInput.disabled = true;
-        startBtn.disabled = true;
-        cancelBtn.disabled = true;
-        unlockBtn.textContent = 'Unlock';
-        unlockBtn.disabled = false;
-        refreshCountdown();
-        if (msg) {
-            setStatus(msg, false);
-        }
+    /**
+     * In-page confirm (no window.confirm / alert).
+     * @param {string} title
+     * @param {string} body
+     * @param {function(): void} onConfirm
+     */
+    function showConfirm(title, body, onConfirm) {
+        pendingConfirm = onConfirm;
+        modalTitle.textContent = title;
+        modalBody.textContent = body;
+        modal.classList.remove('hidden');
+        modalConfirm.focus();
     }
 
     function updateActionButtons() {
@@ -838,22 +1052,22 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         var goalOk = Number.isFinite(goal) && goal >= goalMin && goal <= goalMax;
         var belowSoc = (liveSoc !== null && Number.isFinite(goal) && goal < liveSoc);
         var busy = !!(openIntent && (openIntent.status === 'pending' || openIntent.status === 'active' || openIntent.status === 'cancel_requested'));
-        startBtn.disabled = !unlocked || !goalOk || belowSoc || busy || liveSoc === null;
-        cancelBtn.disabled = !unlocked || !busy;
-        goalInput.disabled = !unlocked || busy;
-        if (!unlocked) {
-            return;
-        }
+        startBtn.disabled = !goalOk || belowSoc || busy || liveSoc === null;
+        cancelBtn.disabled = !busy;
+        goalInput.disabled = busy;
+        // B5: W buttons stay usable while active (live re-apply); lock only during cancel / power AJAX.
+        syncWLabel();
         if (busy) {
             var st = String(openIntent.status || '');
             var tg = openIntent.target_soc_pct != null ? String(openIntent.target_soc_pct) : '?';
-            setStatus('Force-charge ' + st + ' -> goal ' + tg + '% @ <?= (int)HP_FORCE_CHARGE_W ?> W. Live SOC: ' + (liveSoc !== null ? liveSoc.toFixed(1) + '%' : '—'), false);
+            var iw = openIntent.charge_w != null ? Number(openIntent.charge_w) : chargeW;
+            setStatus('Force-charge ' + st + ' -> goal ' + tg + '% @ ' + iw + ' W. Live SOC: ' + (liveSoc !== null ? liveSoc.toFixed(1) + '%' : '-'), false);
         } else if (belowSoc) {
             setStatus('Goal is below live SOC (' + liveSoc.toFixed(1) + '%). Raise the goal or wait.', true);
         } else if (liveSoc === null) {
-            setStatus('Waiting for live SOC from the poller…', false);
+            setStatus('Waiting for live SOC from the poller...', false);
         } else {
-            setStatus('Ready. Live SOC ' + liveSoc.toFixed(1) + '%. Start charges at <?= (int)HP_FORCE_CHARGE_W ?> W until goal.', false);
+            setStatus('Ready. Live SOC ' + liveSoc.toFixed(1) + '%. Start charges at ' + chargeW + ' W until goal.', false);
         }
     }
 
@@ -864,93 +1078,78 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             }
             liveSoc = (data.soc_pct === null || data.soc_pct === undefined) ? null : Number(data.soc_pct);
             openIntent = data.intent || null;
+            if (openIntent && openIntent.charge_w != null && Number.isFinite(Number(openIntent.charge_w))) {
+                chargeW = clampChargeW(Number(openIntent.charge_w));
+            }
             updateActionButtons();
         }).catch(function () {
             /* ignore transient */
         });
     }
 
-    function startUnlockWindow(password) {
-        unlocked = true;
-        unlockPassword = password;
-        unlockUntil = Date.now() + unlockSec * 1000;
-        unlockBtn.textContent = 'Lock';
-        if (unlockTimer) {
-            clearTimeout(unlockTimer);
-        }
-        if (unlockTick) {
-            clearInterval(unlockTick);
-        }
-        unlockTimer = setTimeout(function () {
-            lockControls('Unlock expired.');
-        }, unlockSec * 1000);
-        unlockTick = setInterval(refreshCountdown, 500);
-        refreshCountdown();
-        updateActionButtons();
-        refreshIntent();
-    }
-
-    unlockBtn.addEventListener('click', function () {
-        if (unlocked) {
-            lockControls('Locked.');
+    /**
+     * @param {number} delta
+     */
+    function bumpChargeW(delta) {
+        var next = clampChargeW(chargeW + delta);
+        if (next === chargeW) {
+            syncWLabel();
             return;
         }
-        var password = window.prompt('Admin password (same as Settings)');
-        if (password === null || password === '') {
+        var busy = !!(openIntent && (openIntent.status === 'pending' || openIntent.status === 'active'));
+        if (!busy) {
+            chargeW = next;
+            updateActionButtons();
             return;
         }
-        unlockBtn.disabled = true;
-        var body = new FormData();
-        body.append('ajax', '1');
-        body.append('action', 'unlock_check');
-        body.append('admin_password', password);
-        fetch(window.location.pathname, { method: 'POST', body: body, credentials: 'same-origin' })
-            .then(function (r) { return r.json(); })
+        // Live intent: persist charge_w so poller re-applies (B5.3).
+        powerRequestInFlight = true;
+        syncWLabel();
+        postAction('intent_set_power', { charge_w: next })
             .then(function (data) {
-                unlockBtn.disabled = false;
+                powerRequestInFlight = false;
                 if (!data || !data.ok) {
-                    setStatus('Admin password incorrect.', true);
-                    return;
+                    setStatus((data && data.error) ? data.error : 'Power update failed.', true);
+                    return refreshIntent();
                 }
-                startUnlockWindow(password);
+                chargeW = clampChargeW(data.charge_w != null ? Number(data.charge_w) : next);
+                if (data.intent) {
+                    openIntent = data.intent;
+                } else if (openIntent) {
+                    openIntent.charge_w = chargeW;
+                }
+                setStatus(data.message || ('Charge power set to ' + chargeW + ' W.'), false);
+                updateActionButtons();
             })
             .catch(function () {
-                unlockBtn.disabled = false;
-                setStatus('Unlock request failed.', true);
+                powerRequestInFlight = false;
+                setStatus('Power update failed.', true);
+                return refreshIntent();
             });
-    });
+    }
 
-    goalInput.addEventListener('input', updateActionButtons);
-
-    startBtn.addEventListener('click', function () {
-        if (!unlocked || startBtn.disabled) {
-            return;
-        }
+    function doStart() {
         startBtn.disabled = true;
-        postAction('intent_start', { goal_soc: goalInput.value })
+        postAction('intent_start', { goal_soc: goalInput.value, charge_w: chargeW })
             .then(function (data) {
                 if (!data || !data.ok) {
                     setStatus((data && data.error) ? data.error : 'Start failed.', true);
                     updateActionButtons();
                     return;
                 }
-                if (data.already_at_goal) {
-                    setStatus(data.message || 'Already at goal.', false);
-                } else {
-                    setStatus(data.message || 'Started.', false);
+                if (data.charge_w != null) {
+                    chargeW = clampChargeW(Number(data.charge_w));
                 }
+                setStatus(data.message || (data.already_at_goal ? 'Already at goal.' : 'Started.'), false);
                 return refreshIntent();
             })
             .catch(function () {
                 setStatus('Start request failed.', true);
                 updateActionButtons();
             });
-    });
+    }
 
-    cancelBtn.addEventListener('click', function () {
-        if (!unlocked || cancelBtn.disabled) {
-            return;
-        }
+    function doCancel() {
         cancelBtn.disabled = true;
         postAction('intent_cancel')
             .then(function (data) {
@@ -965,8 +1164,66 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                 setStatus('Cancel request failed.', true);
                 updateActionButtons();
             });
+    }
+
+    modalDismiss.addEventListener('click', hideModal);
+    modal.addEventListener('click', function (ev) {
+        if (ev.target === modal) {
+            hideModal();
+        }
+    });
+    modalConfirm.addEventListener('click', function () {
+        var fn = pendingConfirm;
+        hideModal();
+        if (typeof fn === 'function') {
+            fn();
+        }
+    });
+    document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && !modal.classList.contains('hidden')) {
+            hideModal();
+        }
     });
 
+    goalInput.addEventListener('input', updateActionButtons);
+
+    wMinusBtn.addEventListener('click', function () {
+        if (wMinusBtn.disabled) {
+            return;
+        }
+        bumpChargeW(-chargeWStep);
+    });
+    wPlusBtn.addEventListener('click', function () {
+        if (wPlusBtn.disabled) {
+            return;
+        }
+        bumpChargeW(chargeWStep);
+    });
+
+    startBtn.addEventListener('click', function () {
+        if (startBtn.disabled) {
+            return;
+        }
+        var goal = parseFloat(String(goalInput.value));
+        showConfirm(
+            'Start force-charge?',
+            'Charge at ' + chargeW + ' W until about ' + goal + '% SOC, then return to Self Consumption.',
+            doStart
+        );
+    });
+
+    cancelBtn.addEventListener('click', function () {
+        if (cancelBtn.disabled) {
+            return;
+        }
+        showConfirm(
+            'Cancel force-charge?',
+            'Stop forced charging and return the Marstek to Self Consumption.',
+            doCancel
+        );
+    });
+
+    syncWLabel();
     pollTimer = setInterval(refreshIntent, 3000);
     refreshIntent();
 })();
