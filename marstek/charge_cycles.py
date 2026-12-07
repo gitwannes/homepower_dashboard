@@ -734,13 +734,16 @@ def reconstruct_cycles_from_samples(
 
 def insert_closed_cycle(
     conn: sqlite3.Connection, acc: CycleAccum, end_ts: int, end_cause: str
-) -> bool:
-    """Insert a finished cycle (migrator). Skips duration / Delta-SOC gates."""
+) -> str:
+    """
+    Insert a finished cycle (migrator).
+    Returns: 'ok' | 'short' | 'low_delta' (skipped under duration / Delta-SOC gates).
+    """
     if acc.duration_sec(end_ts) < MIN_DURATION_SEC:
-        return False
+        return "short"
     fields = acc.close_fields(end_ts, end_cause)
     if discard_for_soc_delta(fields.get("soc_delta")):
-        return False
+        return "low_delta"
     conn.execute(
         """
         INSERT INTO marstek_charge_cycles (
@@ -783,7 +786,7 @@ def insert_closed_cycle(
             fields["intent_id"],
         ),
     )
-    return True
+    return "ok"
 
 
 def purge_low_soc_delta_cycles(
@@ -820,10 +823,11 @@ def backfill_from_raw(
     raw_conn: sqlite3.Connection,
     *,
     replace_existing: bool = False,
-) -> int:
+) -> Dict[str, int]:
     """
     One-shot: scan marstek_samples_1s and insert closed cycles.
-    Returns number of cycles inserted.
+    Skips duration < MIN_DURATION_SEC and soc_delta < MIN_SOC_DELTA_PCT.
+    Returns counts: candidates, inserted, skipped_short, skipped_low_delta.
     """
     ensure_charge_cycles_schema(meter_conn)
     if replace_existing:
@@ -848,6 +852,8 @@ def backfill_from_raw(
     ).fetchall()
     cycles = reconstruct_cycles_from_samples(samples)
     inserted = 0
+    skipped_short = 0
+    skipped_low_delta = 0
     for acc in cycles:
         end_ts = int(getattr(acc, "_end_ts", acc.last_ts))
         end_cause = str(getattr(acc, "_end_cause", "Hold"))
@@ -858,6 +864,16 @@ def backfill_from_raw(
         acc.intent_id = intent_id
         acc.goal_soc_pct = goal
         acc.setpoint_w = setpoint
-        if insert_closed_cycle(meter_conn, acc, end_ts, end_cause):
+        result = insert_closed_cycle(meter_conn, acc, end_ts, end_cause)
+        if result == "ok":
             inserted += 1
-    return inserted
+        elif result == "short":
+            skipped_short += 1
+        elif result == "low_delta":
+            skipped_low_delta += 1
+    return {
+        "candidates": len(cycles),
+        "inserted": inserted,
+        "skipped_short": skipped_short,
+        "skipped_low_delta": skipped_low_delta,
+    }
