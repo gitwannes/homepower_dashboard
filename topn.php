@@ -811,7 +811,7 @@ if (file_exists($dbFile)) {
                 <i data-lucide="calendar-range" class="w-3.5 h-3.5 text-emerald-600"></i> Summary
             </a>
             <?= hp_nav_weather() ?>
-            <?= hp_nav_settings() ?>
+            <?= hp_nav_battery() ?>
         </div>
     </header>
 

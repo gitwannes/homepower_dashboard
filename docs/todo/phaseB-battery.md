@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1**–**B1d** / **B2a** / **B2b** / **B4**–**B6** Done. **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`). **B3+** queued.
+**Status:** **B1**–**B1d** / **B2a** / **B2b** / **B4**–**B6** / **B99** Done. **B2** design locked (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2`). **B3+** queued.
 
-**Last updated:** 2026-12-06 (**B6** close-out)
+**Last updated:** 2026-12-07 (**B99** close-out)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -28,12 +28,13 @@
 * [8. B4 — Pack round-trip loss / rendement (Done)](#8-b4--pack-round-trip-loss--rendement-done)
 * [9. B5 — Force-charge W steps + Pack rate / endurance (Done)](#9-b5--force-charge-w-steps--pack-rate--endurance-done)
 * [10. B6 — Live sliding “now” graph (Done)](#10-b6--live-sliding-now-graph-done)
+* [11. B99 — Nav: Battery link, Settings move, Poll now behind lock (Done)](#11-b99--nav-battery-link-settings-move-poll-now-behind-lock-done)
 
 ---
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a** / **B2b** / **B4**–**B6** (Done) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.
+**Global Pipeline:** `B1`–`B1d` / **B2a** / **B2b** / **B4**–**B6** / **B99** (Done) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -49,6 +50,7 @@
 | **B4** | **Done** 2026-12-06 | Pack lifetime lost + RTE on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
 | **B5** | **Done** 2026-12-06 | Force W ±500; Pack %/h + endurance. Product: [`architecture.md`](../architecture.md) § Marstek. |
 | **B6** | **Done** 2026-12-06 | Live sliding now on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
+| **B99** | **Done** 2026-12-07 | Battery header link; Settings to dashboard status bar; Poll now to Settings behind unlock. Product: [`architecture.md`](../architecture.md) (Poll now / Navigation rows). |
 
 ### Active Cross-Cutting Locks (Apply to B1 & B2+)
 
@@ -508,3 +510,48 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 * [x] Pipeline **Done**; Parallel band clear of **B6**.
 * [x] Phase section trimmed to delivery record + product pointer + restart caveat.
 * [x] Operator smoke accepted via `close phase`.
+
+---
+
+## 11. B99 — Nav: Battery link, Settings move, Poll now behind lock (Done)
+
+**Status:** **Done** **2026-12-07** (Last DoD; operator `close B99`). Triage ID **B99** per operator.  
+**Size:** not sized (never answered).  
+**Product home:** [`docs/architecture.md`](../architecture.md) (Settings table **Poll now (B99)** row; pages table **Navigation (B99)** row).
+
+### Shipped summary
+
+* **Battery** header pill (`hp_nav_battery()` → `marstek/`, lucide `battery`, always shown) on `index` / `analytics` / `summary` / `topn` / `weather`.
+* **Settings** removed from every header nav (also `import_dashboard.php`, `powertests.php`); plain link in the `index.php` status bar right of `DB:`.
+* **Poll now** moved from the dashboard header to the Settings header row (right of Live Dashboard): disabled until unlock, POST `poll_now` with server-side `hp_admin_ok()`, inline AJAX result (Settings stays unlocked). Shared runner `hp_run_logger_poll()` in `site_settings.php`.
+* Dashboard fatal card **Run Poller Now** unchanged (operator decision).
+
+### Verbatim (operator) — intake 2026-12-07
+
+> add 'Battery" as seperate top-page link, next to Analytics, Summary Top-N, Weather & Raw readings
+> - move Settings to bottom of page
+> - move Poll now to settings page and put behind existing password lock
+> triage & kickoff
+
+### Locked (operator answers 2026-12-07)
+
+| Item | Decision |
+| :--- | :--- |
+| Battery link | Header nav on every page that shows the header nav (`index`, `analytics`, `summary`, `topn`, `weather`). Label `Battery`, icon `battery` (lucide), target `marstek/`. Always visible (not gated on Marstek active). Sits with Analytics / Summary / Top-N / Weather / Raw readings. |
+| Settings | Removed from the header nav on all pages (including `import_dashboard.php`, `powertests.php`). Single link on `index.php` status bar, right of the `DB:` button, plain icon + text. |
+| Poll now | Removed from the `index.php` header. Moves to the Settings page top row, right of `Live Dashboard`. Works only inside the existing unlock window (`HP_SETTINGS_UNLOCK_SECONDS` = 300 s); disabled while Settings is locked (existing `js-lock-ctrl` pattern). Must be POST, not GET. |
+| Fatal card "Run Poller Now" (`index.php`, P1 unavailable) | Unchanged (operator decision). |
+
+### Delivery notes (record)
+
+* **Post-poll feedback** was never answered before `implement`. Shipped as an inline AJAX result: unlock state lives only in browser memory (`unlockPassword`), so a redirect would have re-locked Settings.
+* **Known risk (operator accepted):** the fatal-card `GET index.php?action=poll` stays an unauthenticated path that runs `logger.py`. Revisit if exposure matters.
+* **Navigation consequence:** with Settings gone from every header, other pages reach Settings only via the dashboard status bar.
+
+### DoD (Last)
+
+* [x] Kickoff answers locked in this section; `implement` done 2026-12-07.
+* [x] Product docs match shipped (`architecture.md` / `roadmap.md` / `pipeline.md`).
+* [x] Pipeline **Done**; Sequence clear of **B99**.
+* [x] Phase section trimmed to delivery record + product pointer.
+* [x] Operator smoke accepted via `close B99`.

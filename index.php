@@ -61,19 +61,16 @@ if (isset($_GET['action']) && $_GET['action'] === 'wanos_live') {
 }
 
 // 1. Action Handler: Force Poll
+// B99: the header "Poll now" moved to Settings (admin unlock). This GET stays only for the
+// "Run Poller Now" button on the P1-unavailable card below (operator decision).
 if (isset($_GET['action']) && $_GET['action'] === 'poll') {
-    $pyScript = __DIR__ . '/logger.py';
-    if (!file_exists($pyScript)) {
-        die("Error: logger.py not found at " . htmlspecialchars($pyScript));
+    $poll = hp_run_logger_poll();
+    if ($poll['code'] === -1) {
+        die("Error: " . htmlspecialchars($poll['error']));
     }
-
-    // Newest Package Center / versioned Python (hp_python_bin in site_settings.php).
-    $pyBin = hp_python_bin();
-
-    $output = [];
-    $returnCode = 0;
-    $cmd = "{$pyBin} " . escapeshellarg($pyScript) . " -poll -force 2>&1";
-    exec($cmd, $output, $returnCode);
+    $returnCode = $poll['code'];
+    $cmd = $poll['cmd'];
+    $output = $poll['output'] === '' ? [] : explode("\n", $poll['output']);
 
     if ($returnCode === 0) {
         header("Location: index.php");
@@ -122,6 +119,8 @@ $chartBattery = [];
 $chartSoc = [];
 $liveBatterySoc = null;
 $liveBatteryW = null;
+// Deadband (W) for Charge / Discharge / Hold; poller writes hold_deadband_w, fallback matches registers.HOLD_DEADBAND_W.
+$liveBatteryDeadbandW = 50;
 $chartBalance = [
     'production' => [],
     'consumption' => [],
@@ -228,6 +227,10 @@ if (!$fatalError) {
                         if (is_array($liveObj)) {
                             if (isset($liveObj['soc_pct']) && $liveObj['soc_pct'] !== null && $liveObj['soc_pct'] !== '') {
                                 $liveBatterySoc = (float)$liveObj['soc_pct'];
+                            }
+                            // Single source of truth: deadband comes from the poller, not a hardcoded value.
+                            if (isset($liveObj['hold_deadband_w']) && is_numeric($liveObj['hold_deadband_w'])) {
+                                $liveBatteryDeadbandW = (int)$liveObj['hold_deadband_w'];
                             }
                             if (isset($liveObj['ac_power_w']) && $liveObj['ac_power_w'] !== null && $liveObj['ac_power_w'] !== '') {
                                 $liveBatteryW = (int)$liveObj['ac_power_w'];
@@ -509,13 +512,10 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                 <i data-lucide="trophy" class="w-3.5 h-3.5 text-amber-500"></i> Top-N
             </a>
             <?= hp_nav_weather() ?>
-            <?= hp_nav_settings() ?>
+            <?= hp_nav_battery() ?>
             <button type="button" onclick="openRawModal()" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm transition-all cursor-pointer">
                 <i data-lucide="table-properties" class="w-3.5 h-3.5 text-blue-600"></i> Raw readings
             </button>
-            <a href="?action=poll" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-600 shadow-sm transition-all">
-                <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-slate-500"></i> Poll now
-            </a>
             <div class="flex items-center gap-2.5 bg-white border border-slate-200 px-3.5 py-1.5 rounded-full shadow-sm text-sm">
                 <label class="relative inline-flex items-center cursor-pointer">
                     <input type="checkbox" id="autoRefreshToggle" class="sr-only peer" checked>
@@ -561,7 +561,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     <?php if ($hasSolar): ?>
     <?php
         $isExporting = $p1['active_power_w'] < 0;
-        $battState = hp_battery_power_state($liveBatteryW, 50);
+        $battState = hp_battery_power_state($liveBatteryW, $liveBatteryDeadbandW);
         $battHeroColor = $hpPalette['battery'];
         if ($battState === 'Discharge') {
             $battHeroColor = $hpPalette['grid']; // red accent when discharging
@@ -647,10 +647,9 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     <?= $liveBatteryW !== null ? num($liveBatteryW, 0) : '—' ?>
                     <?php if ($liveBatteryW !== null): ?><span class="text-2xl font-normal text-slate-400">W</span><?php endif; ?>
                 </div>
-                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold" style="background:<?= htmlspecialchars($battHeroColor, ENT_QUOTES, 'UTF-8') ?>1a;color:<?= htmlspecialchars($battHeroColor, ENT_QUOTES, 'UTF-8') ?>">
+                <div class="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold" title="Hold = Battery W between -<?= (int)$liveBatteryDeadbandW ?> and +<?= (int)$liveBatteryDeadbandW ?> W. This is a deadband, not sensor accuracy. Small swings around zero are shown as Hold so the state does not flicker." style="background:<?= htmlspecialchars($battHeroColor, ENT_QUOTES, 'UTF-8') ?>1a;color:<?= htmlspecialchars($battHeroColor, ENT_QUOTES, 'UTF-8') ?>">
                     <i data-lucide="activity" class="w-3.5 h-3.5"></i>
                     <?= htmlspecialchars($battState, ENT_QUOTES, 'UTF-8') ?>
-                    <span class="font-normal opacity-80">±50 W</span>
                 </div>
             </div>
             <div class="pt-3 border-t border-slate-100 text-xs text-slate-500" title="State of Charge (%)">
@@ -1194,6 +1193,12 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     <span>DB:</span>
                     <code class="text-[10px] bg-slate-200/60 group-hover:bg-blue-100 group-hover:text-blue-700 px-1.5 py-0.5 rounded font-mono transition-colors"><?= htmlspecialchars($dbFile) ?></code>
                 </button>
+
+                <!-- B99: Settings link moved here from the header nav (plain icon + text, like the DB button). -->
+                <a href="settings.php" class="flex items-center gap-1.5 hover:text-blue-600 transition-colors group">
+                    <i data-lucide="settings" class="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600"></i>
+                    <span>Settings</span>
+                </a>
             </div>
         </div>
     </div>

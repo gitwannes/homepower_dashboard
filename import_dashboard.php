@@ -114,7 +114,6 @@ $queueSizeMb = round($queueBytes / (1024 * 1024), 1);
             </div>
         </div>
         <div class="flex items-center gap-3">
-            <?= hp_nav_settings() ?>
             <span class="text-xs font-mono bg-slate-100 text-slate-700 px-3 py-1.5 rounded-full border border-slate-200">
                 DB Size: <strong class="text-slate-900"><?= $stats['db_size'] ?></strong>
             </span>

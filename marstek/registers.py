@@ -63,7 +63,9 @@ SCALE_CELL_V = 0.001
 # Multiply device AC watts by this to get L6 (charge +, discharge -).
 DEVICE_AC_POWER_TO_L6 = -1
 
-# B1c: Hold when |Battery W L6| is inside this band (shown on /marstek).
+# Deadband: |Battery W L6| <= this value is classified as Hold (B1c).
+# Classification threshold only, not a measurement accuracy.
+# Also suppresses the usable-SOC %/h rate while in Hold (B5).
 HOLD_DEADBAND_W = 50
 
 # Pack defaults when REG_CAPACITY_KWH is missing or implausible.

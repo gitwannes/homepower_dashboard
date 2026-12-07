@@ -852,7 +852,7 @@ $recordUnits = [
                 <i data-lucide="trophy" class="w-3.5 h-3.5 text-amber-500"></i> Top-N
             </a>
             <?= hp_nav_weather(true) ?>
-            <?= hp_nav_settings() ?>
+            <?= hp_nav_battery() ?>
         </nav>
     </header>
 

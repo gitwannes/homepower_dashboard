@@ -693,7 +693,7 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                     <p class="text-[10px] text-slate-400">+ charge / - discharge</p>
                 </div>
                 <div>
-                    <p class="text-xs text-slate-500">State</p>
+                    <p class="text-xs text-slate-500" title="Hold = Battery W between -<?= (int)$deadband ?> and +<?= (int)$deadband ?> W. This is a deadband, not sensor accuracy. Small swings around zero are shown as Hold so the state does not flicker.">State</p>
                     <?php
                     $stateClass = 'text-slate-700';
                     if ($powerState === 'Charge') {
@@ -705,7 +705,6 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
                     }
                     ?>
                     <p class="text-xl font-semibold <?= $stateClass ?>"><?= htmlspecialchars($powerState !== '' ? $powerState : '—', ENT_QUOTES, 'UTF-8') ?></p>
-                    <p class="text-[10px] text-slate-400">Hold deadband ±<?= (int)$deadband ?> W</p>
                 </div>
                 <div>
                     <p class="text-xs text-slate-500">Remaining</p>

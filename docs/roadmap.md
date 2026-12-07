@@ -81,6 +81,7 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
       - **B4** Done: `/marstek` Pack lifetime charge / discharge / lost (`chg − dis − usable_kWh`) and calculated RTE % (EMS counters may show dis &gt; chg).
       - **B5** Done: Force-charge W ±500 (500–2500, default 2000; restart poller after sync); Pack usable-SOC %/h + endurance HH:MM @ 2500 W.
       - **B6** Done: `/marstek` Live now sliding graph (1/2/5 min; 1 s poll + RAF scroll; Grid+Battery default; Solar ~5 s continuous; smooth curve; 100 W Y; W counters).
+      - **B99** Done: header **Battery** link to `/marstek` on index/analytics/summary/topn/weather; Settings link moved to the dashboard status bar (out of every header); **Poll now** moved to Settings behind unlock (the P1-unavailable card keeps its Run Poller Now button).
       - **H2** Done: live ingest = two DSM minute Tasks only (`logger.py -poll` + `marstek/watchdog.sh ensure`); no boot `poller.py` Task; ensure exit `3` on recovery for DSM abnormal mail; `-v` timings. See [`deploy.md`](deploy.md).
       - **H3** Done: poller soft-fails SQLite locked/busy; health SoT `marstek/poller.heartbeat`; Ops5 **D**/**M** warehouse-only, **W** includes `marstek_raw`. See [`architecture.md`](architecture.md) · [`deploy.md`](deploy.md).
       - **H4** Done: `marstek_live_json` / `link_ok` at most every 20 s or on change; Ops5 begin/end/elapsed, 30 min warehouse `.backup` ceiling, `-v` step timings, `backup/power_db_backup.log`. See [`architecture.md`](architecture.md) · [`deploy.md`](deploy.md).

@@ -208,6 +208,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ]);
     }
 
+    // B99: Poll now (moved from the dashboard header). Unlock window client-side; admin password
+    // is re-checked here like the vm_* actions. JSON result so Settings stays unlocked.
+    if ($action === 'poll_now') {
+        $adminPassword = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
+        if ($boot['mode'] === 'need_admin') {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Set an admin password first.']);
+        }
+        if (!hp_admin_ok($pdo, $adminPassword)) {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Admin password is wrong.']);
+        }
+        if ($boot['mode'] !== 'ready') {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Save a P1 address before polling.']);
+        }
+        @set_time_limit(120);
+        $poll = hp_run_logger_poll();
+        if ($poll['ok']) {
+            hp_vm_json_exit(['ok' => true, 'message' => 'Poll finished (logger.py -poll -force).', 'error' => '']);
+        }
+        // Keep the tail of the output, printable ASCII only so json_encode cannot fail on a cut UTF-8 byte.
+        $tail = preg_replace('/[^\x20-\x7E\n]/', '?', substr($poll['output'], -600));
+        $detail = $poll['code'] === -1
+            ? $poll['error']
+            : ('Poller failed (exit code ' . $poll['code'] . '). ' . trim((string)$tail));
+        hp_vm_json_exit(['ok' => false, 'error' => $detail]);
+    }
+
     // A14: virtual kWh meter mutations (Unlock window client-side; admin password required).
     if (in_array($action, ['vm_create', 'vm_update', 'vm_delete', 'vm_rebias'], true)) {
         $adminPassword = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
@@ -864,10 +890,15 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
         <div class="flex flex-wrap items-center gap-2">
             <?php if ($boot['mode'] === 'ready'): ?>
                 <a href="index.php" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200">Live Dashboard</a>
+                <!-- B99: Poll now moved here from the dashboard header; disabled until Settings is unlocked. -->
+                <button type="button" id="pollNowBtn" disabled class="js-lock-ctrl inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 disabled:opacity-50 disabled:cursor-not-allowed">Poll now</button>
             <?php endif; ?>
             <button type="button" id="openAdminChange" disabled class="js-lock-ctrl inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 disabled:opacity-50 disabled:cursor-not-allowed">Change admin password</button>
         </div>
     </header>
+
+    <!-- B99: inline result of Poll now (filled by JS; Settings stays unlocked). -->
+    <p id="pollNowStatus" role="status" class="hidden text-sm border rounded-xl p-3"></p>
 
     <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-3 shadow-sm">
         <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Readings export</h2>
@@ -1122,7 +1153,7 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">Marstek (battery)
                 <?= hp_integration_chip_html($chipMarstek) ?>
             </h2>
-            <p class="text-xs text-slate-500">Optional Venus E observe (B1/B1c). Wired Ethernet Modbus TCP port 502. Register map lives in <code>marstek/registers.py</code>. Status page: <a class="text-indigo-600 hover:underline" href="marstek/">/marstek</a> (pack energy, Charge/Discharge/Hold ±50 W, flows, today). Site lat/lon are stored now; solar forecast uses them in B2 only.</p>
+            <p class="text-xs text-slate-500">Optional Venus E observe (B1/B1c). Wired Ethernet Modbus TCP port 502. Register map lives in <code>marstek/registers.py</code>. Status page: <a class="text-indigo-600 hover:underline" href="marstek/">/marstek</a> (pack energy, Charge / Discharge / Hold (Hold when |Battery W| &lt;= 50 W: a deadband, not sensor accuracy), flows, today). Site lat/lon are stored now; solar forecast uses them in B2 only.</p>
             <label class="block text-sm font-semibold">Marstek IP
                 <input name="marstek_ip" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_ip')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
             </label>
@@ -2103,6 +2134,52 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                     adminPasswordField.value = password;
                     closeGate();
                     thenFn();
+                });
+            });
+        }
+
+        // B99: Poll now (header button). Needs the unlock window; vmPost sends the admin password
+        // and the server re-checks it (action poll_now).
+        var pollNowBtn = document.getElementById('pollNowBtn');
+        var pollNowStatus = document.getElementById('pollNowStatus');
+
+        /**
+         * Show the Poll now result line under the header.
+         * @param {string} message
+         * @param {boolean|null} ok true = success, false = error, null = in progress
+         */
+        function showPollStatus(message, ok) {
+            if (!pollNowStatus) {
+                return;
+            }
+            pollNowStatus.textContent = message;
+            pollNowStatus.className = 'text-sm border rounded-xl p-3 ' + (ok === true
+                ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                : (ok === false
+                    ? 'text-rose-700 bg-rose-50 border-rose-200'
+                    : 'text-slate-700 bg-slate-100 border-slate-200'));
+        }
+
+        if (pollNowBtn) {
+            pollNowBtn.addEventListener('click', function () {
+                if (!unlocked) {
+                    return;
+                }
+                vmWithPassword(function () {
+                    pollNowBtn.disabled = true;
+                    showPollStatus('Polling...', null);
+                    vmPost('poll_now', {}).then(function (data) {
+                        if (data && data.ok) {
+                            showPollStatus(data.message || 'Poll finished.', true);
+                        } else {
+                            showPollStatus((data && data.error) || 'Poll failed.', false);
+                        }
+                    }).catch(function () {
+                        showPollStatus('Poll request failed (network or server error).', false);
+                    }).then(function () {
+                        // Re-enable only while Settings is still unlocked.
+                        pollNowBtn.disabled = !unlocked;
+                    });
                 });
             });
         }

@@ -448,10 +448,52 @@ function hp_resolve_password(
     return $posted;
 }
 
-function hp_nav_settings(): string
+/**
+ * B99: Battery header nav pill (links to /marstek). Always shown; not gated on Marstek active.
+ * Pages live in the app root, so the relative target is marstek/.
+ */
+function hp_nav_battery(): string
 {
-    return '<a href="settings.php" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm transition-all">'
-        . '<i data-lucide="settings" class="w-3.5 h-3.5 text-slate-500"></i> Settings</a>';
+    return '<a href="marstek/" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm transition-all">'
+        . '<i data-lucide="battery" class="w-3.5 h-3.5 text-orange-500"></i> Battery</a>';
+}
+
+/**
+ * B99: run `logger.py -poll -force` once (shared by the dashboard fatal-card GET
+ * and the Settings "Poll now" POST).
+ *
+ * code -1 means logger.py is missing; otherwise code is the process exit code.
+ *
+ * @return array{ok: bool, code: int, cmd: string, output: string, error: string}
+ */
+function hp_run_logger_poll(): array
+{
+    $pyScript = __DIR__ . '/logger.py';
+    if (!file_exists($pyScript)) {
+        return [
+            'ok' => false,
+            'code' => -1,
+            'cmd' => '',
+            'output' => '',
+            'error' => 'logger.py not found at ' . $pyScript,
+        ];
+    }
+
+    // Newest Package Center / versioned Python (hp_python_bin below).
+    $pyBin = hp_python_bin();
+
+    $lines = [];
+    $returnCode = 0;
+    $cmd = "{$pyBin} " . escapeshellarg($pyScript) . " -poll -force 2>&1";
+    exec($cmd, $lines, $returnCode);
+
+    return [
+        'ok' => $returnCode === 0,
+        'code' => (int)$returnCode,
+        'cmd' => $cmd,
+        'output' => implode("\n", $lines),
+        'error' => '',
+    ];
 }
 
 /**

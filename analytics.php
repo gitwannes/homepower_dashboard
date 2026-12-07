@@ -449,7 +449,7 @@ $defaultCompare2 = $twoDaysAgo;
                 <i data-lucide="trophy" class="w-3.5 h-3.5 text-amber-500"></i> Top-N
             </a>
             <?= hp_nav_weather() ?>
-            <?= hp_nav_settings() ?>
+            <?= hp_nav_battery() ?>
         </div>
     </header>
 
