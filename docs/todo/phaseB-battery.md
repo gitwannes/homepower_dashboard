@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1**–**B1d** / **B2a** / **B2b** / **B4**–**B6** / **B99** Done. **B2c** shipped (await smoke). **B2d** / **B2e** open (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2` still apply to **B2e**). **B3+** queued. **H5** Parallel.
+**Status:** **B1**–**B1d** / **B2a**–**B2c** / **B4**–**B6** / **B99** Done. **B2d** coding (Option D filters + ΔSOC&lt;1%). **B2e** open (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2` still apply). **B3+** queued. **H5** Parallel.
 
-**Last updated:** 2026-12-07 (**B2c** implement)
+**Last updated:** 2026-12-07 (**B2d** reopen implement)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -24,8 +24,8 @@
 * [6e. B1d — Warehouse SOC into analytics (Done)](#6e-b1d--warehouse-soc-into-analytics-done)
 * [6f. B2a — Modbus force-charge probe CLI (Done)](#6f-b2a--modbus-force-charge-probe-cli-done)
 * [6g. B2b — Manual Force-Charge product (Done)](#6g-b2b--manual-force-charge-product-done)
-* [6h. B2c — Mode switch + status pane (open)](#6h-b2c--mode-switch--status-pane-open)
-* [6i. B2d — Charge-cycle history table (open)](#6i-b2d--charge-cycle-history-table-open)
+* [6h. B2c — Mode switch + status pane (Done)](#6h-b2c--mode-switch--status-pane-done)
+* [6i. B2d — Charge-cycle history table (reopened)](#6i-b2d--charge-cycle-history-table-reopened)
 * [6j. B2e — Policy engine remainder (open)](#6j-b2e--policy-engine-remainder-open)
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
 * [8. B4 — Pack round-trip loss / rendement (Done)](#8-b4--pack-round-trip-loss--rendement-done)
@@ -37,7 +37,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a** / **B2b** / **B4**–**B6** / **B99** / **A30** (Done) → **B2c** (kickoff locked; ahead of W1) → `W1` → **B2d** → **B2e** → `B3+` → `Ops9` → `Ops7`. Parallel: **H5**.
+**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2c** / **B4**–**B6** / **B99** / **A30** (Done) → **B2d** (reopened; ahead of **W1**) → `W1` → **B2e** → `B3+` → `Ops9` → `Ops7`. Parallel: **H5**.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -48,8 +48,8 @@
 | **B1d** | **Done** 2026-12-03 | Logger snap upsert + analytics/index SOC paint. Product: [`architecture.md`](../architecture.md) § Marstek observe. |
 | **B2a** | **Done** 2026-12-06 | Probe CLI + dual capture; Q6.4 write map; Q1.3 stays charging. Ops: [`probe_control.md`](../../marstek/probe_control.md). |
 | **B2b** | **Done** 2026-12-06 | Force-charge product. Product: [`architecture.md`](../architecture.md) § Marstek · [`deploy.md`](../deploy.md). |
-| **B2c** | coding | `/marstek` mode UI + **B2c.13–15** shipped; **B2c.16** Work mode → Technical open. |
-| **B2d** | open | Charge-cycle history table (start/end, reason, SOC, other useful fields — kickoff). |
+| **B2c** | **Done** 2026-12-07 | `/marstek` mode switch + status/pack/technical restructure; RTE cap; open-day Homepower delta; Work mode in Technical. Product: [`architecture.md`](../architecture.md). |
+| **B2d** | coding | Reopen **B2d.15–17** (Option D filters; ΔSOC&lt;1% discard + cleanup). |
 | **B2e** | open | Prior **B2** body: Peak Guard / Heavy-Load / BMS cal + remaining Q4.2 states (design locks `Q1`–`Q5` / `Q6.1`–`Q6.2`). |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 | **B4** | **Done** 2026-12-06 | Pack lifetime lost + RTE on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
@@ -436,155 +436,61 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 
 ---
 
-## 6h. B2c — Mode switch + status pane (open)
+## 6h. B2c — Mode switch + status pane (Done)
 
-**Status:** coding 2026-12-07 — **B2c.13–16** shipped + 13–15 smoked; await **B2c.16** smoke / `close B2c`.  
+**Status:** **Done** **2026-12-07** (Last DoD; operator `close B2c`).  
 **Size:** M  
-**Id note:** Operator ordered expand slice “B2a”; Done **B2a** (probe CLI) keeps that id → this slice is **B2c**.
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek · UI map `marstek/index.php`.
 
-### Locked decisions (operator 2026-12-07)
+### Shipped summary
 
-| # | Topic | Lock |
-| :--- | :--- | :--- |
-| **B2c.1** | Sequence vs W1 | Implement **now** (ahead of **W1**). |
-| **B2c.2** | Default mode label | **`Native zero-sum`** |
-| **B2c.3** | Mode control | Segmented **4** buttons (top of `/marstek`). |
-| **B2c.4** | Peak shaving / Sauna prep | **Visible-disabled** placeholders (real behaviour → **B2e**). |
-| **B2c.5** | Force charge mode | Force-charge is **not** zero-sum. Relocate the **existing B2b/B5** Force-charge product (goal SOC, ±500 W, Start/Cancel, confirm modal, poller intent) as **mode 2** — same method, new chrome. Do not invent a second force path. |
-| **B2c.5b** | Leave Force → Native | Selecting **Native zero-sum** while a force intent is open = same action as **Cancel** (revert to Self Consumption), **with confirmation modal** before applying. |
-| **B2c.6** | Force UI visibility | Start / goal / W controls visible **only** when mode = Force charge. |
-| **B2c.7** | Status Live | Checkbox on main status; poll every **5 s**; **default off** (AJAX / `marstek_live_json` tiles only — not the Live now chart). |
-| **B2c.8** | Day / month chg–dis | Show **both** Marstek EMS and Homepower warehouse sources on the main status panel; **re-assess after smoke**. |
-| **B2c.9** | Today pane | **Remove** after metrics are **moved** into status (move = not copy). |
-| **B2c.10** | Unit ID + RS485 raw | **Move both** into Technical info (not Pack status). |
-| **B2c.11** | Battery W in Technical | **Both** AC (`ac_power_w` L6) and DC (`dc_power_w`). |
-| **B2c.12** | Auth | Mode switch + Force charge: **no** Settings password / unlock. |
+* **Mode** bar: **Native zero-sum** (default) / **Force charge** / Peak shaving & Sauna prep **visible-disabled** (→ **B2e**). No Settings password.
+* Force = relocated **B2b/B5** UI (only in Force mode); Native while force open = Cancel + confirm.
+* **Status:** Live (5 s) default off; SOC/state/remaining/usable/headroom/speed/endurance; lifetime RTE **capped 100%** + EMS inconsistency chip; loss `max(0, chg−dis−usable)`; day/month **EMS + Homepower** (open-day Homepower = live lifetime delta).
+* Removed Power flows + Today. **Pack status & statistics** (link/HB/sample age/restart/IP). **Technical info** (collapsed): AC+DC W, capacity, V/A, cycles, cells, unit ID, RS485, **Work mode (EMS) + inv_state** (bold red + tooltip if not Self consumption).
+* B4 RTE>100% follow-up closed here as **B2c.13**.
 
-**Also locked from triage (unchanged):**
+### Delivery locks (record)
 
-* Remove **Power flows** pane (already on dashboard).
-* **Pack status & statistics:** Modbus link, poller heartbeat, sample age, last poller start/restart, config IP. Drop `marstek/registers.py` link and that Config text line.
-* **Technical info** pane: default **collapsed**. Contents: AC + DC battery W, pack capacity, pack V/A, cycles, cell min/max, unit ID, RS485, **Work mode (EMS) + inv_state** (**B2c.16**).
-* Main status fields: SOC, battery state, remaining total, useful remaining, headroom, charge/discharge speed, Endurance, Lifetime RTE/loss/chg/dis, Month/day (both sources). No Work mode on Status.
+**B2c.1–B2c.16** (+ 5b, 13b, 16b–e) as kickoff-locked in this phase.
 
-**Leave-mode (B2c.5b):** stopping an active force-charge stays the existing **Cancel** path inside mode 2. Selecting **Native zero-sum** while a force intent is open = **Cancel** semantics + **confirmation modal** (no orphaned intent).
+### DoD (Last)
 
-### Verbatim (operator) — intake 2026-12-07
-
-> inside /marstek, but "mode" on top - default = "no control, sum-phase zeroing" (propose button label) - other mode: "force charge": already coded: change UI / 3rd mode "peak shaving" (to code, but placeholder) / 4th mode "sauna prep" (to code, but placeholder)
-> - main panel in /marstek status:
-> live checkbox (updates every 5s): default off
-> add: SOC, battery state, remaining total, usefull remaining, work mode, headroom to 100%, charge/discharge speed, Endurance @ max discharge, Lifetime RTE, 
-> 	lifetime los, Lifetime dis/charge, Month dis/charge, day dis/charge
-> remove power flows pane (this is already visivle on dashboard)
-> move to pack status & statistics pane
-> 	modbus link
-> 	poller heartbeat
-> 	sample age
-> 	last poller start/restart
-> 	config IP
-> 	is unit ID & RS485 control raw usefull?
-> 	remove link to marstek/registers.py and other info in that textline
-> move to technical info pane - default not visible (same as the "Live now" graph)
-> 	battery W
-> 	pack capacity
-> 	pack V/A
-> 	cycles
-> 	cell min/max
-
-### Kickoff answers (verbatim summary) — 2026-12-07
-
-> 1: now / 2: Native zero-sum / 3: segmented 4 buttons / 4: visible-disabled / 5: force-charge is NOT zero-sum: take current method and place it as this 2nd mode / 6: yes / 7: yes / 8: both, to re-assess after smoke / 9: remove after move (move = not copy!) / 10: move both to technical info pane / 11: both / 12: no password needed
-
-### Shipped summary (2026-12-07) — UI slice
-
-* `/marstek`: Mode bar (Native zero-sum default; Force charge; Peak/Sauna visible-disabled); Force pane only in Force mode; Native-while-force = Cancel + confirm (**B2c.5b**).
-* Status pane with Live (5 s) default off (`?ajax=status`); day/month chg–dis both EMS + Homepower.
-* Removed Power flows + Today (moved into Status). Pack status & statistics + collapsed Technical info (AC+DC W, unit ID, RS485).
-* Product docs: [`architecture.md`](../architecture.md) § Marstek / UI map (will revise again when RTE / day-month follow-ups ship).
-
-### Smoke follow-ups — kickoff 2026-12-07
-
-**Verbatim (operator):**
-
-> move that B4 item for RET>100% into this phase and kickoff: I need this to be a real valid value
-> Day Homepower 0.000: investigate
-> Month Homepower 4.03 / 4.44 vs EMS 5.32 / 5.48: investigate
-
-#### B2c.13 — Lifetime RTE must be a real valid value *(moved from B4 known limitation)* — **locked**
-
-* **B4 shipped:** `rte_pct = 100 × dis / chg` from EMS lifetime Modbus; when `dis > chg` UI could show **>100%** and lost clamps to 0.
-* **Operator requirement:** RTE on `/marstek` Status must be a **physically valid** value.
-
-| Id | Lock (operator accepted proposal 2026-12-07) |
-| :--- | :--- |
-| **B2c.13** | Display RTE = `min(100, 100 × dis / chg)` when `chg > 0`. Lifetime chg/dis tiles stay **raw EMS**. When `dis > chg`: show chip **EMS counters inconsistent**. |
-| **B2c.13b** | Lifetime loss stays `max(0, chg − dis − usable)` (12% floor usable). |
-| **B2c.14** | **Open local day Homepower:** live lifetime delta from `readings` (`MAX−MIN` of `battery_chg_kwh` / `battery_dis_kwh` since local midnight; same spirit as `apply_battery_day_volumes`). Finished days: `daily_history`. Do **not** prefer warehouse `0` over a live today delta. W-integral only if lifetime counters missing. |
-| **B2c.15** | **Keep** dual month tiles. Labels: **Month (EMS)** = device monthly registers; **Month (Homepower)** = warehouse sum (`monthly_history` / from daily_history) — tighten subtext so SoT is obvious. |
-
-#### Investigation record — Day Homepower 0.000 *[Certain]*
-
-Smoke: **Day EMS 1.43 / 1.04** vs **Day Homepower 0.000** (`daily_history`). Cause: Status preferred non-null warehouse **0** (stale post-`-daily` midnight delta) over live `readings` math. Fixed by **B2c.14**.
-
-#### Investigation record — Month EMS vs Homepower *[Likely]*
-
-Different SoTs (device month vs sum of warehouse days); gap from pre-observe NULLs + open-day 0. Keep both tiles (**B2c.15**); expect closer after **B2c.14**.
-
-**Kickoff answers (verbatim):** `all proposals ok` (2026-12-07).
-
-### Shipped — B2c.13–15 (2026-12-07)
-
-* **RTE:** `min(100, 100×dis/chg)`; chip when `dis > chg`; lifetime chg/dis stay raw EMS; loss unchanged.
-* **Open-day Homepower:** live `readings` lifetime counter delta (`live lifetime delta`); W-integral fallback; finished days still `daily_history`.
-* **Month labels:** EMS = device monthly register; Homepower = warehouse sum.
-* Poller also caps RTE + sets `ems_counters_inconsistent` (restart poller after sync). PHP recomputes capped RTE even on stale live JSON.
-
-**Operator:** sync → restart Marstek poller → smoke Status (RTE ≤100% + chip; Homepower day ≠ stale 0) → then **B2c.16** → `close B2c`.
-
-### B2c.16 — Work mode → Technical info — **shipped** 2026-12-07
-
-**Verbatim (operator):**
-
-> move work mode out of the status pane on top and move it to to Technical info - if it is anything other than "Self consumption": but put it bold and red and give tooltip that that should not be the case
-> assess
-> triage into B2c, then list open items if any
-> 1: I already asked to move it, what is this question?
-> other smokes done
-
-**Locks:**
-
-| Id | Lock |
-| :--- | :--- |
-| **B2c.16** | Remove **Work mode** from Status; place under **Technical info**. |
-| **B2c.16b** | **`inv_state`** moves **with** Work mode. |
-| **B2c.16c** | **Self consumption** → normal style; else **bold + red** + tooltip (expected Self consumption; Modbus overrides on top). |
-| **B2c.16d** | Status Live (5 s) refreshes Technical Work mode / inv_state. |
-| **B2c.16e** | **B2c.13–15** operator smoke **done** (2026-12-07). |
-
-**Shipped:** Status no longer shows Work mode; Technical info has Work mode (EMS) + inv_state; anomaly styling + Live update.
-
-**Operator:** smoke Technical info Work mode → `close B2c`.
+* [x] Product docs match shipped (`architecture.md` / `roadmap.md` / `pipeline.md`).
+* [x] Pipeline **Done**; Sequence clear of **B2c**.
+* [x] Phase section trimmed to delivery record + product pointer.
+* [x] Operator smoke accepted via `close B2c`.
 
 ---
 
-## 6i. B2d — Charge-cycle history table (open)
+## 6i. B2d — Charge-cycle history table (reopened)
 
-**Status:** open (Sequence after **B2c**)  
-**Size:** M (triage)  
-**Id note:** Operator ordered expand slice “B2b” for remaining triage items; Done **B2b** (Force-Charge) keeps that id → this slice is **B2d**. Settings LAN detect stayed **H5** (Parallel).
+**Status:** coding 2026-12-07 — reopen **B2d.15–17** implemented; await smoke / `close B2d`.  
+**Size:** M  
+**Product home:** [`docs/architecture.md`](../architecture.md) § Marstek · [`docs/deploy.md`](../deploy.md).
 
-### Scope (triage — locks at kickoff)
+### Shipped (initial 2026-12-07 + reopen)
 
-* Table of every charge-cycle: start–end + reason why.
-* Include: timestamp start/end + elapsed, SOC start/end, max net draw, plus other useful fields (kickoff).
-* Candidate columns (not locked): reason/source, ΔSOC, energy in/out kWh, avg/max charge W, peak 15-min contribution, mode/intent id, end cause (goal / cancel / fault / mode change).
+* Durable `marstek_charge_cycles`; poller open/close; &lt;60 s discard; **ΔSOC &lt;1% discard at close** (**B2d.17**); 1-year prune; page `max-w-6xl`.
+* `/marstek` Charge cycles: **Option D** filters (global search + typed column filters) + in-progress + 100/page.
+* Backfill: `helpers/migrate_b2d_charge_cycles.py`. Purge low ΔSOC: `helpers/migrate_b2d_purge_low_soc_delta_cycles.py` (`--apply` to delete; default dry-run).
+* Locks **B2d.1–B2d.17**.
 
-### Verbatim (operator) — intake 2026-12-07
+### Verbatim (operator) — reopen 2026-12-07
 
-> table with every charge-cycle start-end and the reason why, including timestamp start-end+elapsed time, SOC start-end, max net draw, etc which are other usefull fields?
+> reopen B2d: add:
+> - filter on all columns: give proposal
+> - give oneoff script to remove all entries with SOC &lt;1% and change code so that SOC &lt;1% is not logged
 
-No product code until `kickoff B2d` + `implement`.
+### Reopen locks (operator 2026-12-07)
+
+| Id | Lock |
+| :--- | :--- |
+| **B2d.15** | **Option D** = global search (**A**) **+** typed filters per column (**C**) on closed cycles. Typed: Start/End from–to; Elapsed min/max; Reason select; End cause select; SOC start/end/Δ min/max; Δ rem/Δ use min/max; max import min/max; avg + max charge W min/max; peak 15m min/max; Force goal/setpoint min/max + intent id. Global `q`: case-insensitive substring across displayed text fields. Server-side `ajax=cycles`; in-progress unfiltered; Clear filters; page reset to 0 on change; empty = no constraint; keep 100/page. |
+| **B2d.16** | One-shot cleanup script deletes rows with `soc_delta IS NOT NULL AND soc_delta &lt; 1`. Support `--dry-run`. NAS via `run_python.sh`. |
+| **B2d.17** | **ΔSOC &lt; 1% only** (not absolute SOC endpoints). At cycle **close** / backfill finalize: if `soc_delta &lt; 1`, **discard** the row like the &lt;60 s rule. Open may still create a transient open row; it must not become a kept closed cycle. |
+
+No product code until `implement`.
 
 ---
 
@@ -600,7 +506,7 @@ No product code until `kickoff B2d` + `implement`.
 * Fills the **B2c** peak-shaving and sauna-prep placeholders with real behaviour.
 * Was the single Sequence row **B2** before the 2026-12-07 expand.
 
-No product code until `kickoff B2e` + `implement` (after **B2c** / **B2d** unless operator reorders).
+No product code until `kickoff B2e` + `implement` (after **W1** unless operator reorders).
 
 ---
 
@@ -622,7 +528,7 @@ No product code until `kickoff B2e` + `implement` (after **B2c** / **B2d** unles
 
 * `/marstek` Pack: lifetime **charge**, **discharge**, **lost** (`chg − dis − usable_kWh`, 12% floor; clamp ≥ 0), **RTE %** = `100 × dis / chg` (calculated).
 * Poller live JSON includes `roundtrip_lost_kwh` / `rte_pct`.
-* **Known limitation (moved):** Venus EMS lifetime counters can show `dis > chg` (RTE &gt; 100%, lost clamped to 0). **Follow-up pulled into B2c.13** (operator 2026-12-07: RTE must be a real valid value).
+* **EMS counter quirk (display):** Venus lifetime counters can show `dis > chg`. **B2c.13** capped displayed RTE at 100% + inconsistency chip (closed with **B2c**).
 
 ### Delivery locks (record)
 

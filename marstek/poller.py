@@ -17,6 +17,7 @@ B1c: rich marstek_live_json for /marstek (pack energy, state, flows, daily count
 B2b/B5: consumes marstek_intent force_charge (PHP UI) via Modbus write path from B2a.
 B5: intent charge_w (500-2500); Pack %/h + max-discharge endurance in live JSON.
 B6: marstek_samples_1s.solar_w from readings (~5 s); /marstek Live sliding graph.
+B2d: charge-cycle open/close into marstek_charge_cycles (1 year retention).
 """
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import site_config  # noqa: E402
+from marstek import charge_cycles as msk_cycles  # noqa: E402
 from marstek import control as msk_control  # noqa: E402
 from marstek import registers  # noqa: E402
 from marstek.modbus_tcp import ModbusTcpClient, ModbusTcpError  # noqa: E402
@@ -608,6 +610,129 @@ def _fetch_open_intent(meter_db: str) -> Optional[Dict[str, Any]]:
     }
 
 
+def _fetch_intent_by_id(meter_db: str, intent_id: int) -> Optional[Dict[str, Any]]:
+    """Any force_charge row by id (for cycle end-cause after complete/cancel)."""
+    try:
+        conn = sqlite3.connect(meter_db, timeout=10)
+        try:
+            ensure_warehouse_battery_schema(conn)
+            row = conn.execute(
+                """
+                SELECT id, intent_type, target_soc_pct, status, created_at, applied_at, charge_w
+                FROM marstek_intent
+                WHERE id = ?
+                LIMIT 1
+                """,
+                (int(intent_id),),
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("fetch_intent_by_id", exc)
+            return None
+        raise
+    if row is None:
+        return None
+    return {
+        "id": int(row[0]),
+        "intent_type": str(row[1]),
+        "target_soc_pct": None if row[2] is None else float(row[2]),
+        "status": str(row[3]),
+        "created_at": int(row[4]) if row[4] is not None else 0,
+        "applied_at": None if row[5] is None else int(row[5]),
+        "charge_w": None if row[6] is None else int(row[6]),
+    }
+
+
+def _cycle_db_tick(
+    meter_db: str,
+    tracker: msk_cycles.CycleTracker,
+    ts: int,
+    sample: Dict[str, Any],
+    p1_grid_w: Optional[int],
+    force_ctx: Optional[Dict[str, Any]],
+) -> None:
+    """Advance B2d cycle state machine (soft-fail on warehouse lock)."""
+    try:
+        conn = sqlite3.connect(meter_db, timeout=10)
+        try:
+            ensure_warehouse_battery_schema(conn)
+            with conn:
+                tracker.on_sample(
+                    conn,
+                    ts=ts,
+                    power_state=str(sample.get("power_state") or "Unknown"),
+                    ac_power_w=(
+                        None
+                        if sample.get("ac_power_w") is None
+                        else int(sample["ac_power_w"])
+                    ),
+                    p1_grid_w=p1_grid_w,
+                    soc_pct=(
+                        None
+                        if sample.get("soc_pct") is None
+                        else float(sample["soc_pct"])
+                    ),
+                    remaining_kwh=(
+                        None
+                        if sample.get("remaining_kwh") is None
+                        else float(sample["remaining_kwh"])
+                    ),
+                    usable_kwh=(
+                        None
+                        if sample.get("usable_kwh") is None
+                        else float(sample["usable_kwh"])
+                    ),
+                    force_intent=force_ctx,
+                )
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("charge_cycle_tick", exc)
+            return
+        raise
+
+
+def _cycle_startup(meter_db: str) -> None:
+    """Abandon leftover open cycles + ensure schema (poller boot)."""
+    try:
+        conn = sqlite3.connect(meter_db, timeout=30)
+        try:
+            ensure_warehouse_battery_schema(conn)
+            with conn:
+                msk_cycles.abandon_open_cycles(conn, int(time.time()), "poller_restart")
+                deleted = msk_cycles.prune_old_cycles(conn)
+                if deleted:
+                    _log(f"charge_cycles pruned {deleted} rows older than 1 year")
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("charge_cycle_startup", exc)
+            return
+        raise
+
+
+def _cycle_daily_prune(meter_db: str) -> None:
+    try:
+        conn = sqlite3.connect(meter_db, timeout=30)
+        try:
+            ensure_warehouse_battery_schema(conn)
+            with conn:
+                deleted = msk_cycles.prune_old_cycles(conn)
+                if deleted:
+                    _log(f"charge_cycles pruned {deleted} rows older than 1 year")
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked("charge_cycle_prune", exc)
+            return
+        raise
+
+
 def _set_intent_status(
     meter_db: str, intent_id: int, status: str, set_applied: bool = False
 ) -> None:
@@ -799,6 +924,11 @@ def run_forever() -> None:
     # B2b/B5: which force_charge intent id + watts we have applied in this process.
     applied_force_intent_id: Optional[int] = None
     applied_force_charge_w: Optional[int] = None
+    # B2d: charge-cycle tracker (durable rows in meter_history).
+    cycle_tracker = msk_cycles.CycleTracker()
+    _cycle_startup(meter_db)
+    last_force_intent_id: Optional[int] = None
+    last_force_intent_status: Optional[str] = None
 
     try:
         while not stop:
@@ -984,6 +1114,11 @@ def run_forever() -> None:
                     _handle_probe_request(meter_db, client)
 
                     # B2b/B5: force_charge intent (PHP /marstek) - sole writer in this process.
+                    force_before = _fetch_open_intent(meter_db)
+                    if force_before is None and last_force_intent_id is not None:
+                        force_before = _fetch_intent_by_id(
+                            meter_db, last_force_intent_id
+                        )
                     try:
                         applied_force_intent_id, applied_force_charge_w = (
                             _handle_force_charge_intent(
@@ -1000,11 +1135,54 @@ def run_forever() -> None:
                         else:
                             _log(f"force_charge intent handler: {intent_exc}")
 
+                    force_after = _fetch_open_intent(meter_db)
+                    force_ctx: Optional[Dict[str, Any]] = None
+                    if force_after is not None:
+                        force_ctx = dict(force_after)
+                        last_force_intent_id = int(force_after["id"])
+                        last_force_intent_status = str(force_after["status"])
+                    elif force_before is not None and cycle_tracker.open is not None:
+                        # Intent just left open set while a charge cycle is still open:
+                        # keep terminal status only until this cycle closes (do not
+                        # poison later Native cycles with a stale goal/cancel hint).
+                        terminal = _fetch_intent_by_id(
+                            meter_db, int(force_before["id"])
+                        )
+                        force_ctx = dict(terminal) if terminal else dict(force_before)
+                        st = str((force_ctx or {}).get("status") or "")
+                        if st == "completed":
+                            force_ctx["cycle_end_hint"] = "goal"
+                        elif st == "cancelled":
+                            force_ctx["cycle_end_hint"] = "cancel"
+                        elif st == "failed":
+                            force_ctx["cycle_end_hint"] = "fault"
+                        last_force_intent_id = int(force_before["id"])
+                        last_force_intent_status = st
+                    else:
+                        last_force_intent_id = None
+                        last_force_intent_status = None
+
+                    try:
+                        _cycle_db_tick(
+                            meter_db,
+                            cycle_tracker,
+                            ts,
+                            sample,
+                            p1_cache,
+                            force_ctx,
+                        )
+                    except Exception as cycle_exc:
+                        if _is_db_locked(cycle_exc):
+                            _log_db_locked("charge_cycle", cycle_exc)
+                        else:
+                            _log(f"charge_cycle handler: {cycle_exc}")
+
                     day_key = datetime.now().strftime("%Y-%m-%d")
                     if day_key != last_retention_day:
                         if _flush_samples(raw_conn, pending):
                             pending = []
                         _retention(raw_conn, raw_path)
+                        _cycle_daily_prune(meter_db)
                         last_retention_day = day_key
 
                     # Aim for ~1 s tick

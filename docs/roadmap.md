@@ -78,7 +78,8 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
       - **B1** / **B1b** / **B1c** / **B1c2** / **B1d** Done: Marstek observe (`marstek_raw` + poller/watchdog), analytics/summary/top-n Battery, rich `/marstek` + collapsed 1 s graph, index hero equation + share bars + fixed palette, warehouse SOC/W snap upsert + index/analytics paint.
       - **B2a** Done: ops Modbus force-charge probe CLI + dual capture; Q6.4 write map; Q1.3 kill-test (stays charging). Guide: `marstek/probe_control.md`.
       - **B2b** Done: `/marstek` Force-charge product (goal SOC 40–95%; confirm modal; `marstek_intent` → poller; Cancel / goal → Self Consumption). Full policy → **B2e**.
-      - **B2c** shipped (awaiting operator smoke / `close B2c`): mode switch; status Live 5 s; Pack/Technical panes; RTE capped at 100% + EMS inconsistency chip; open-day Homepower = live lifetime delta; dual month SoT labels.
+      - **B2c** Done: `/marstek` mode switch; status Live 5 s; Pack/Technical panes; RTE capped at 100% + EMS inconsistency chip; open-day Homepower = live lifetime delta; Work mode in Technical (anomaly style if not Self consumption).
+      - **B2d** coding (reopen): charge-cycle history + Option D filters; discard ΔSOC &lt;1% (like &lt;60 s); purge script `helpers/migrate_b2d_purge_low_soc_delta_cycles.py`.
       - **B4** Done: `/marstek` Pack lifetime charge / discharge / lost (`chg − dis − usable_kWh`) and calculated RTE % (EMS counters may show dis &gt; chg).
       - **B5** Done: Force-charge W ±500 (500–2500, default 2000; restart poller after sync); Pack usable-SOC %/h + endurance HH:MM @ 2500 W.
       - **B6** Done: `/marstek` Live now sliding graph (1/2/5 min; 1 s poll + RAF scroll; Grid+Battery default; Solar ~5 s continuous; smooth curve; 100 W Y; W counters).

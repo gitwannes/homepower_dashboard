@@ -125,4 +125,9 @@ def ensure_warehouse_battery_schema(conn: sqlite3.Connection) -> None:
     intent_cols = _cols(conn, "marstek_intent")
     if "charge_w" not in intent_cols:
         conn.execute("ALTER TABLE marstek_intent ADD COLUMN charge_w INTEGER")
+
+    # B2d: durable charge-cycle history (poller + one-shot migrator).
+    from marstek.charge_cycles import ensure_charge_cycles_schema
+
+    ensure_charge_cycles_schema(conn)
     conn.commit()

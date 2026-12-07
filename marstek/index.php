@@ -7,6 +7,7 @@
  * B4: lifetime round-trip loss (chg - dis - usable) + calculated RTE %.
  * B5: usable-SOC %/h + max-discharge endurance HH:MM @ 2500 W.
  * B2c: mode switch (Native / Force / Peak+Sauna placeholders) + status pane restructure.
+ * B2d: charge-cycle history table (physical Charge segments).
  */
 date_default_timezone_set('Europe/Brussels');
 require_once dirname(__DIR__) . '/site_settings.php';
@@ -19,6 +20,7 @@ const HP_FORCE_CHARGE_W_MAX = 2500;
 const HP_FORCE_CHARGE_W_STEP = 500;
 const HP_FORCE_CHARGE_W = HP_FORCE_CHARGE_W_DEFAULT; // back-compat
 const HP_MAX_DISCHARGE_W = 2500;
+const HP_CYCLE_PAGE_SIZE = 100;
 
 /**
  * Ensure marstek_intent exists (poller also creates it). B5: charge_w column.
@@ -50,6 +52,386 @@ function msk_ensure_intent_schema(PDO $pdo): void
     if (!isset($cols['charge_w'])) {
         $pdo->exec('ALTER TABLE marstek_intent ADD COLUMN charge_w INTEGER');
     }
+}
+
+/**
+ * B2d: durable charge-cycle history (poller also creates it).
+ */
+function msk_ensure_cycles_schema(PDO $pdo): void
+{
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS marstek_charge_cycles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            start_ts INTEGER NOT NULL,
+            end_ts INTEGER,
+            elapsed_sec INTEGER,
+            reason TEXT,
+            end_cause TEXT,
+            soc_start REAL,
+            soc_end REAL,
+            soc_delta REAL,
+            remaining_kwh_start REAL,
+            remaining_kwh_end REAL,
+            remaining_kwh_delta REAL,
+            usable_kwh_start REAL,
+            usable_kwh_end REAL,
+            usable_kwh_delta REAL,
+            max_net_draw_w INTEGER,
+            avg_charge_w REAL,
+            max_charge_w INTEGER,
+            peak_15min_w REAL,
+            goal_soc_pct REAL,
+            setpoint_w INTEGER,
+            intent_id INTEGER,
+            status TEXT NOT NULL
+        )'
+    );
+    $pdo->exec(
+        'CREATE INDEX IF NOT EXISTS idx_msk_cycles_start ON marstek_charge_cycles(start_ts DESC)'
+    );
+    $pdo->exec(
+        'CREATE INDEX IF NOT EXISTS idx_msk_cycles_status ON marstek_charge_cycles(status, end_ts)'
+    );
+}
+
+/**
+ * Format unix ts for cycle table (local Europe/Brussels).
+ */
+function msk_cycle_ts_label($ts): string
+{
+    if ($ts === null || $ts === '' || !is_numeric($ts)) {
+        return '—';
+    }
+    return date('d/m/Y H:i:s', (int)$ts);
+}
+
+/**
+ * Format elapsed seconds as H:MM:SS or M:SS.
+ */
+function msk_cycle_elapsed_label($sec): string
+{
+    if ($sec === null || $sec === '' || !is_numeric($sec)) {
+        return '—';
+    }
+    $s = max(0, (int)$sec);
+    $h = intdiv($s, 3600);
+    $m = intdiv($s % 3600, 60);
+    $r = $s % 60;
+    if ($h > 0) {
+        return sprintf('%d:%02d:%02d', $h, $m, $r);
+    }
+    return sprintf('%d:%02d', $m, $r);
+}
+
+/**
+ * @param array<string, mixed> $row
+ * @return array<string, mixed>
+ */
+function msk_cycle_row_public(array $row): array
+{
+    $start = isset($row['start_ts']) && is_numeric($row['start_ts']) ? (int)$row['start_ts'] : null;
+    $end = isset($row['end_ts']) && is_numeric($row['end_ts']) ? (int)$row['end_ts'] : null;
+    $elapsed = null;
+    if (isset($row['elapsed_sec']) && is_numeric($row['elapsed_sec'])) {
+        $elapsed = (int)$row['elapsed_sec'];
+    } elseif ($start !== null && ($row['status'] ?? '') === 'open') {
+        $elapsed = max(0, time() - $start);
+    }
+    $socDelta = $row['soc_delta'] ?? null;
+    $remDelta = $row['remaining_kwh_delta'] ?? null;
+    $useDelta = $row['usable_kwh_delta'] ?? null;
+    // Open rows: derive live deltas from start/current end columns.
+    if (($row['status'] ?? '') === 'open') {
+        if (
+            ($socDelta === null || $socDelta === '')
+            && isset($row['soc_start'], $row['soc_end'])
+            && is_numeric($row['soc_start'])
+            && is_numeric($row['soc_end'])
+        ) {
+            $socDelta = (float)$row['soc_end'] - (float)$row['soc_start'];
+        }
+        if (
+            ($remDelta === null || $remDelta === '')
+            && isset($row['remaining_kwh_start'], $row['remaining_kwh_end'])
+            && is_numeric($row['remaining_kwh_start'])
+            && is_numeric($row['remaining_kwh_end'])
+        ) {
+            $remDelta = (float)$row['remaining_kwh_end'] - (float)$row['remaining_kwh_start'];
+        }
+        if (
+            ($useDelta === null || $useDelta === '')
+            && isset($row['usable_kwh_start'], $row['usable_kwh_end'])
+            && is_numeric($row['usable_kwh_start'])
+            && is_numeric($row['usable_kwh_end'])
+        ) {
+            $useDelta = (float)$row['usable_kwh_end'] - (float)$row['usable_kwh_start'];
+        }
+    }
+    return [
+        'id' => isset($row['id']) ? (int)$row['id'] : 0,
+        'status' => (string)($row['status'] ?? ''),
+        'start_ts' => $start,
+        'end_ts' => $end,
+        'start_s' => msk_cycle_ts_label($start),
+        'end_s' => $end === null ? '—' : msk_cycle_ts_label($end),
+        'elapsed_sec' => $elapsed,
+        'elapsed_s' => msk_cycle_elapsed_label($elapsed),
+        'reason' => (string)($row['reason'] ?? '—'),
+        'end_cause' => ($row['end_cause'] !== null && $row['end_cause'] !== '')
+            ? (string)$row['end_cause']
+            : '—',
+        'soc_start' => msk_num($row['soc_start'] ?? null, 1),
+        'soc_end' => msk_num($row['soc_end'] ?? null, 1),
+        'soc_delta' => msk_num($socDelta, 1),
+        'remaining_delta' => msk_num($remDelta, 3),
+        'usable_delta' => msk_num($useDelta, 3),
+        'max_net_draw_w' => msk_int($row['max_net_draw_w'] ?? null),
+        'avg_charge_w' => msk_num($row['avg_charge_w'] ?? null, 0),
+        'max_charge_w' => msk_int($row['max_charge_w'] ?? null),
+        'peak_15min_w' => msk_num($row['peak_15min_w'] ?? null, 0),
+        'goal_soc_pct' => msk_num($row['goal_soc_pct'] ?? null, 0),
+        'setpoint_w' => msk_int($row['setpoint_w'] ?? null),
+        'intent_id' => isset($row['intent_id']) && is_numeric($row['intent_id'])
+            ? (int)$row['intent_id']
+            : null,
+    ];
+}
+
+/**
+ * Optional float from request map.
+ *
+ * @param array<string, mixed> $src
+ */
+function msk_req_float(array $src, string $key): ?float
+{
+    if (!isset($src[$key]) || $src[$key] === '' || $src[$key] === null) {
+        return null;
+    }
+    if (!is_numeric($src[$key])) {
+        return null;
+    }
+    return (float)$src[$key];
+}
+
+/**
+ * Optional int from request map.
+ *
+ * @param array<string, mixed> $src
+ */
+function msk_req_int(array $src, string $key): ?int
+{
+    if (!isset($src[$key]) || $src[$key] === '' || $src[$key] === null) {
+        return null;
+    }
+    if (!is_numeric($src[$key])) {
+        return null;
+    }
+    return (int)$src[$key];
+}
+
+/**
+ * Parse local datetime-local (Europe/Brussels) to unix ts.
+ *
+ * @param array<string, mixed> $src
+ */
+function msk_req_local_ts(array $src, string $key): ?int
+{
+    if (!isset($src[$key]) || !is_string($src[$key])) {
+        return null;
+    }
+    $raw = trim($src[$key]);
+    if ($raw === '') {
+        return null;
+    }
+    // datetime-local: YYYY-MM-DDTHH:MM or with seconds
+    $raw = str_replace('T', ' ', $raw);
+    $ts = strtotime($raw);
+    if ($ts === false) {
+        return null;
+    }
+    return (int)$ts;
+}
+
+/**
+ * B2d.15 Option D: build WHERE for closed cycles from filter map.
+ *
+ * @param array<string, mixed> $f
+ * @return array{0:string,1:list<mixed>}
+ */
+function msk_cycles_filter_sql(array $f): array
+{
+    $where = ["status = 'closed'"];
+    $params = [];
+
+    $startFrom = msk_req_local_ts($f, 'start_from');
+    if ($startFrom !== null) {
+        $where[] = 'start_ts >= ?';
+        $params[] = $startFrom;
+    }
+    $startTo = msk_req_local_ts($f, 'start_to');
+    if ($startTo !== null) {
+        $where[] = 'start_ts <= ?';
+        $params[] = $startTo;
+    }
+    $endFrom = msk_req_local_ts($f, 'end_from');
+    if ($endFrom !== null) {
+        $where[] = 'end_ts IS NOT NULL AND end_ts >= ?';
+        $params[] = $endFrom;
+    }
+    $endTo = msk_req_local_ts($f, 'end_to');
+    if ($endTo !== null) {
+        $where[] = 'end_ts IS NOT NULL AND end_ts <= ?';
+        $params[] = $endTo;
+    }
+
+    $elapsedMin = msk_req_int($f, 'elapsed_min');
+    if ($elapsedMin !== null) {
+        $where[] = 'elapsed_sec IS NOT NULL AND elapsed_sec >= ?';
+        $params[] = $elapsedMin;
+    }
+    $elapsedMax = msk_req_int($f, 'elapsed_max');
+    if ($elapsedMax !== null) {
+        $where[] = 'elapsed_sec IS NOT NULL AND elapsed_sec <= ?';
+        $params[] = $elapsedMax;
+    }
+
+    $reason = isset($f['reason']) ? trim((string)$f['reason']) : '';
+    if ($reason === 'Force' || $reason === 'Native') {
+        $where[] = 'reason = ?';
+        $params[] = $reason;
+    }
+
+    $endCause = isset($f['end_cause']) ? trim((string)$f['end_cause']) : '';
+    if ($endCause !== '' && $endCause !== 'All') {
+        $where[] = 'end_cause = ?';
+        $params[] = $endCause;
+    }
+
+    $rangeSpecs = [
+        ['soc_start', 'soc_start_min', 'soc_start_max'],
+        ['soc_end', 'soc_end_min', 'soc_end_max'],
+        ['soc_delta', 'soc_delta_min', 'soc_delta_max'],
+        ['remaining_kwh_delta', 'rem_delta_min', 'rem_delta_max'],
+        ['usable_kwh_delta', 'use_delta_min', 'use_delta_max'],
+        ['max_net_draw_w', 'max_import_min', 'max_import_max'],
+        ['avg_charge_w', 'avg_chg_min', 'avg_chg_max'],
+        ['max_charge_w', 'max_chg_min', 'max_chg_max'],
+        ['peak_15min_w', 'peak15_min', 'peak15_max'],
+        ['goal_soc_pct', 'goal_min', 'goal_max'],
+        ['setpoint_w', 'setpoint_min', 'setpoint_max'],
+    ];
+    foreach ($rangeSpecs as $spec) {
+        $col = $spec[0];
+        $vmin = msk_req_float($f, $spec[1]);
+        $vmax = msk_req_float($f, $spec[2]);
+        if ($vmin !== null) {
+            $where[] = "$col IS NOT NULL AND $col >= ?";
+            $params[] = $vmin;
+        }
+        if ($vmax !== null) {
+            $where[] = "$col IS NOT NULL AND $col <= ?";
+            $params[] = $vmax;
+        }
+    }
+
+    $intentId = msk_req_int($f, 'intent_id');
+    if ($intentId !== null) {
+        $where[] = 'intent_id = ?';
+        $params[] = $intentId;
+    }
+
+    // Global search (Option A): substring across text-ish columns.
+    $q = isset($f['q']) ? trim((string)$f['q']) : '';
+    if ($q !== '') {
+        $like = '%' . $q . '%';
+        $where[] = '(
+            IFNULL(reason, \'\') LIKE ?
+            OR IFNULL(end_cause, \'\') LIKE ?
+            OR CAST(IFNULL(soc_start, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(soc_end, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(soc_delta, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(remaining_kwh_delta, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(usable_kwh_delta, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(max_net_draw_w, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(avg_charge_w, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(max_charge_w, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(peak_15min_w, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(goal_soc_pct, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(setpoint_w, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(intent_id, \'\') AS TEXT) LIKE ?
+            OR CAST(IFNULL(elapsed_sec, \'\') AS TEXT) LIKE ?
+        )';
+        for ($i = 0; $i < 15; $i++) {
+            $params[] = $like;
+        }
+    }
+
+    return [implode(' AND ', $where), $params];
+}
+
+/**
+ * @param array<string, mixed> $filters
+ * @return array{ok:bool, open:?array, rows:list<array>, page:int, page_size:int, total_closed:int, has_prev:bool, has_next:bool, filters:array}
+ */
+function msk_cycles_page(PDO $pdo, int $page, array $filters = []): array
+{
+    msk_ensure_cycles_schema($pdo);
+    $pageSize = HP_CYCLE_PAGE_SIZE;
+    if ($page < 0) {
+        $page = 0;
+    }
+    $openRow = null;
+    $openStmt = $pdo->query(
+        "SELECT * FROM marstek_charge_cycles WHERE status = 'open' ORDER BY id DESC LIMIT 1"
+    );
+    if ($openStmt) {
+        $o = $openStmt->fetch(PDO::FETCH_ASSOC);
+        if (is_array($o)) {
+            $openRow = msk_cycle_row_public($o);
+        }
+    }
+
+    list($whereSql, $params) = msk_cycles_filter_sql($filters);
+    $totalClosed = 0;
+    $cntStmt = $pdo->prepare(
+        "SELECT COUNT(*) AS c FROM marstek_charge_cycles WHERE $whereSql"
+    );
+    $cntStmt->execute($params);
+    $cr = $cntStmt->fetch(PDO::FETCH_ASSOC);
+    if (is_array($cr) && isset($cr['c'])) {
+        $totalClosed = (int)$cr['c'];
+    }
+
+    $offset = $page * $pageSize;
+    $stmt = $pdo->prepare(
+        "SELECT * FROM marstek_charge_cycles
+         WHERE $whereSql
+         ORDER BY start_ts DESC, id DESC
+         LIMIT ? OFFSET ?"
+    );
+    $bind = $params;
+    $bind[] = $pageSize;
+    $bind[] = $offset;
+    $stmt->execute($bind);
+    $rows = [];
+    while ($r = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        if (is_array($r)) {
+            $rows[] = msk_cycle_row_public($r);
+        }
+    }
+    $hasPrev = $page > 0;
+    $hasNext = ($offset + $pageSize) < $totalClosed;
+    return [
+        'ok' => true,
+        'open' => $openRow,
+        'rows' => $rows,
+        'page' => $page,
+        'page_size' => $pageSize,
+        'total_closed' => $totalClosed,
+        'has_prev' => $hasPrev,
+        'has_next' => $hasNext,
+        'filters' => $filters,
+    ];
 }
 
 /**
@@ -796,6 +1178,17 @@ if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'status') {
     exit;
 }
 
+if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'cycles') {
+    header('Content-Type: application/json; charset=utf-8');
+    $page = isset($_GET['page']) && is_numeric($_GET['page']) ? (int)$_GET['page'] : 0;
+    try {
+        echo json_encode(msk_cycles_page($pdo, $page, $_GET));
+    } catch (Throwable $e) {
+        echo json_encode(['ok' => false, 'error' => 'Charge-cycle list failed.']);
+    }
+    exit;
+}
+
 $configured = hp_integration_filled($settings, 'marstek');
 $active = hp_integration_active($settings, 'marstek', $stored);
 
@@ -1064,7 +1457,7 @@ if ($restartLabel !== '') {
     <script src="../chart_yaxis.js?v=a30l"></script>
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
-<main class="max-w-3xl mx-auto px-4 py-8 space-y-6">
+<main class="max-w-6xl mx-auto px-4 py-8 space-y-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
             <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Battery</p>
@@ -1395,6 +1788,111 @@ if ($restartLabel !== '') {
                     </div>
                 </div>
             </details>
+        </section>
+
+        <section class="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4" aria-label="Charge cycles">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Charge cycles</h2>
+                <div class="flex flex-wrap gap-2">
+                    <button type="button" id="mskCyclesClear" class="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50">Clear filters</button>
+                    <button type="button" id="mskCyclesRefresh" class="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50">Refresh</button>
+                </div>
+            </div>
+            <p class="text-[11px] text-slate-500">Physical Charge segments (from Hold/Discharge, &ge;60 s, &Delta;SOC &ge;1%). Max net draw = max grid import. Peak 15-min = max clock-aligned quarter mean grid import. Retention 1 year.</p>
+            <div id="mskCycleOpenWrap" class="hidden rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm space-y-2">
+                <p class="text-xs font-bold uppercase tracking-wider text-sky-800">In progress</p>
+                <div id="mskCycleOpenBody" class="font-mono text-xs text-slate-800 space-y-1"></div>
+            </div>
+            <form id="mskCyclesFilters" class="space-y-3 rounded-xl border border-slate-100 bg-slate-50/80 p-3" onsubmit="return false;">
+                <label class="block text-xs text-slate-600">
+                    <span class="font-semibold text-slate-500 uppercase tracking-wider">Search</span>
+                    <input type="search" name="q" id="mskCfQ" placeholder="Substring across reason, cause, numbers…"
+                           class="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-sm bg-white">
+                </label>
+                <details class="group">
+                    <summary class="cursor-pointer list-none text-xs font-semibold uppercase tracking-wider text-slate-500">Column filters</summary>
+                    <div class="mt-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 text-xs">
+                        <label class="block">Start from<input type="datetime-local" name="start_from" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Start to<input type="datetime-local" name="start_to" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">End from<input type="datetime-local" name="end_from" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">End to<input type="datetime-local" name="end_to" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Elapsed min (s)<input type="number" name="elapsed_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Elapsed max (s)<input type="number" name="elapsed_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Reason
+                            <select name="reason" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white">
+                                <option value="">All</option>
+                                <option value="Force">Force</option>
+                                <option value="Native">Native</option>
+                            </select>
+                        </label>
+                        <label class="block">End cause
+                            <select name="end_cause" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white">
+                                <option value="">All</option>
+                                <option value="Hold">Hold</option>
+                                <option value="Discharge">Discharge</option>
+                                <option value="goal">goal</option>
+                                <option value="cancel">cancel</option>
+                                <option value="fault">fault</option>
+                                <option value="poller_restart">poller_restart</option>
+                                <option value="mode_change">mode_change</option>
+                            </select>
+                        </label>
+                        <label class="block">SOC start min<input type="number" step="0.1" name="soc_start_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">SOC start max<input type="number" step="0.1" name="soc_start_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">SOC end min<input type="number" step="0.1" name="soc_end_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">SOC end max<input type="number" step="0.1" name="soc_end_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">&Delta;SOC min<input type="number" step="0.1" name="soc_delta_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">&Delta;SOC max<input type="number" step="0.1" name="soc_delta_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">&Delta;rem min<input type="number" step="0.001" name="rem_delta_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">&Delta;rem max<input type="number" step="0.001" name="rem_delta_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">&Delta;use min<input type="number" step="0.001" name="use_delta_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">&Delta;use max<input type="number" step="0.001" name="use_delta_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Max import min<input type="number" name="max_import_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Max import max<input type="number" name="max_import_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Avg chg min<input type="number" name="avg_chg_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Avg chg max<input type="number" name="avg_chg_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Max chg min<input type="number" name="max_chg_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Max chg max<input type="number" name="max_chg_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Peak 15m min<input type="number" name="peak15_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Peak 15m max<input type="number" name="peak15_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Goal min %<input type="number" name="goal_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Goal max %<input type="number" name="goal_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Setpoint min W<input type="number" name="setpoint_min" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Setpoint max W<input type="number" name="setpoint_max" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                        <label class="block">Intent id<input type="number" name="intent_id" class="msk-cf mt-1 w-full border border-slate-200 rounded-lg px-2 py-1 bg-white"></label>
+                    </div>
+                </details>
+            </form>
+            <div class="overflow-x-auto border border-slate-100 rounded-xl">
+                <table class="min-w-[64rem] w-full text-left text-xs">
+                    <thead class="bg-slate-50 text-slate-500 uppercase tracking-wider">
+                        <tr>
+                            <th class="px-2 py-2 font-semibold">Start</th>
+                            <th class="px-2 py-2 font-semibold">End</th>
+                            <th class="px-2 py-2 font-semibold">Elapsed</th>
+                            <th class="px-2 py-2 font-semibold">Reason</th>
+                            <th class="px-2 py-2 font-semibold">End cause</th>
+                            <th class="px-2 py-2 font-semibold">SOC</th>
+                            <th class="px-2 py-2 font-semibold">&Delta;rem / &Delta;use</th>
+                            <th class="px-2 py-2 font-semibold">Max import</th>
+                            <th class="px-2 py-2 font-semibold">Avg/max chg</th>
+                            <th class="px-2 py-2 font-semibold">Peak 15m</th>
+                            <th class="px-2 py-2 font-semibold">Force</th>
+                        </tr>
+                    </thead>
+                    <tbody id="mskCyclesBody" class="divide-y divide-slate-100 text-slate-800">
+                        <tr><td colspan="11" class="px-2 py-4 text-slate-500">Loading…</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <span id="mskCyclesMeta">—</span>
+                <div class="flex items-center gap-2">
+                    <button type="button" id="mskCyclesPrev" class="hidden px-3 py-1.5 rounded-lg border border-slate-300 font-semibold text-slate-700 hover:bg-slate-50" aria-label="Previous page">Previous</button>
+                    <button type="button" id="mskCyclesNext" class="hidden px-3 py-1.5 rounded-lg border border-slate-300 font-semibold text-slate-700 hover:bg-slate-50" aria-label="Next page">Next</button>
+                </div>
+            </div>
+            <p id="mskCyclesMsg" class="text-xs text-slate-500"></p>
         </section>
     <?php endif; ?>
 </main>
@@ -2540,6 +3038,186 @@ if ($restartLabel !== '') {
     }
 
     paintWinButtons();
+})();
+</script>
+<script>
+(function () {
+  'use strict';
+  var body = document.getElementById('mskCyclesBody');
+  var openWrap = document.getElementById('mskCycleOpenWrap');
+  var openBody = document.getElementById('mskCycleOpenBody');
+  var meta = document.getElementById('mskCyclesMeta');
+  var msg = document.getElementById('mskCyclesMsg');
+  var prevBtn = document.getElementById('mskCyclesPrev');
+  var nextBtn = document.getElementById('mskCyclesNext');
+  var refreshBtn = document.getElementById('mskCyclesRefresh');
+  var clearBtn = document.getElementById('mskCyclesClear');
+  var filterForm = document.getElementById('mskCyclesFilters');
+  if (!body || !openWrap || !openBody || !meta || !prevBtn || !nextBtn || !filterForm) {
+    return;
+  }
+  var page = 0;
+  var busy = false;
+  var filterTimer = null;
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function dash(v) {
+    if (v === null || v === undefined || v === '') {
+      return '—';
+    }
+    return String(v);
+  }
+
+  function filterQuery() {
+    var fd = new FormData(filterForm);
+    var parts = [];
+    fd.forEach(function (val, key) {
+      var s = String(val == null ? '' : val).trim();
+      if (s !== '') {
+        parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(s));
+      }
+    });
+    return parts.join('&');
+  }
+
+  function rowHtml(r) {
+    var soc = dash(r.soc_start) + ' → ' + dash(r.soc_end);
+    if (r.soc_delta !== null && r.soc_delta !== undefined && r.soc_delta !== '' && r.soc_delta !== '—') {
+      soc += ' (' + (String(r.soc_delta).charAt(0) === '-' ? '' : '+') + dash(r.soc_delta) + ')';
+    }
+    var energy = dash(r.remaining_delta) + ' / ' + dash(r.usable_delta) + ' kWh';
+    var chg = dash(r.avg_charge_w) + ' / ' + dash(r.max_charge_w) + ' W';
+    var force = '—';
+    if (r.reason === 'Force' || (r.goal_soc_pct && r.goal_soc_pct !== '—') || (r.setpoint_w && r.setpoint_w !== '—')) {
+      force = 'goal ' + dash(r.goal_soc_pct) + '% @ ' + dash(r.setpoint_w) + ' W';
+      if (r.intent_id) {
+        force += ' #' + r.intent_id;
+      }
+    }
+    return '<tr>'
+      + '<td class="px-2 py-1.5 whitespace-nowrap font-mono">' + esc(r.start_s) + '</td>'
+      + '<td class="px-2 py-1.5 whitespace-nowrap font-mono">' + esc(r.end_s) + '</td>'
+      + '<td class="px-2 py-1.5 font-mono">' + esc(r.elapsed_s) + '</td>'
+      + '<td class="px-2 py-1.5">' + esc(r.reason) + '</td>'
+      + '<td class="px-2 py-1.5">' + esc(r.end_cause) + '</td>'
+      + '<td class="px-2 py-1.5 font-mono">' + esc(soc) + '</td>'
+      + '<td class="px-2 py-1.5 font-mono">' + esc(energy) + '</td>'
+      + '<td class="px-2 py-1.5 font-mono">' + esc(dash(r.max_net_draw_w)) + ' W</td>'
+      + '<td class="px-2 py-1.5 font-mono">' + esc(chg) + '</td>'
+      + '<td class="px-2 py-1.5 font-mono">' + esc(dash(r.peak_15min_w)) + ' W</td>'
+      + '<td class="px-2 py-1.5 font-mono">' + esc(force) + '</td>'
+      + '</tr>';
+  }
+
+  function paintOpen(o) {
+    if (!o) {
+      openWrap.classList.add('hidden');
+      openBody.innerHTML = '';
+      return;
+    }
+    openWrap.classList.remove('hidden');
+    openBody.innerHTML =
+      '<div>Started ' + esc(o.start_s) + ' · elapsed ' + esc(o.elapsed_s) + ' · ' + esc(o.reason) + '</div>'
+      + '<div>SOC ' + esc(dash(o.soc_start)) + ' → ' + esc(dash(o.soc_end))
+      + ' · max import ' + esc(dash(o.max_net_draw_w)) + ' W'
+      + ' · avg/max chg ' + esc(dash(o.avg_charge_w)) + '/' + esc(dash(o.max_charge_w)) + ' W'
+      + ' · peak 15m ' + esc(dash(o.peak_15min_w)) + ' W</div>';
+  }
+
+  function loadCycles() {
+    if (busy) {
+      return;
+    }
+    busy = true;
+    if (msg) {
+      msg.textContent = '';
+    }
+    var fq = filterQuery();
+    var url = 'index.php?ajax=cycles&page=' + encodeURIComponent(String(page))
+      + (fq ? '&' + fq : '');
+    fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        busy = false;
+        if (!data || !data.ok) {
+          body.innerHTML = '<tr><td colspan="11" class="px-2 py-4 text-rose-700">Failed to load cycles.</td></tr>';
+          if (msg) {
+            msg.textContent = (data && data.error) ? data.error : 'Load failed';
+          }
+          return;
+        }
+        page = data.page || 0;
+        paintOpen(data.open || null);
+        var rows = data.rows || [];
+        if (!rows.length) {
+          body.innerHTML = '<tr><td colspan="11" class="px-2 py-4 text-slate-500">No closed charge cycles match.</td></tr>';
+        } else {
+          body.innerHTML = rows.map(rowHtml).join('');
+        }
+        var total = data.total_closed || 0;
+        var size = data.page_size || 100;
+        var from = total === 0 ? 0 : (page * size) + 1;
+        var to = Math.min(total, (page + 1) * size);
+        meta.textContent = total === 0
+          ? '0 closed cycles (filtered)'
+          : ('Showing ' + from + '-' + to + ' of ' + total + ' closed');
+        if (data.has_prev) {
+          prevBtn.classList.remove('hidden');
+        } else {
+          prevBtn.classList.add('hidden');
+        }
+        if (data.has_next) {
+          nextBtn.classList.remove('hidden');
+        } else {
+          nextBtn.classList.add('hidden');
+        }
+      })
+      .catch(function () {
+        busy = false;
+        body.innerHTML = '<tr><td colspan="11" class="px-2 py-4 text-rose-700">Failed to load cycles.</td></tr>';
+      });
+  }
+
+  function onFilterChange() {
+    page = 0;
+    if (filterTimer) {
+      clearTimeout(filterTimer);
+    }
+    filterTimer = setTimeout(loadCycles, 300);
+  }
+
+  filterForm.addEventListener('input', onFilterChange);
+  filterForm.addEventListener('change', onFilterChange);
+
+  prevBtn.addEventListener('click', function () {
+    if (page > 0) {
+      page -= 1;
+      loadCycles();
+    }
+  });
+  nextBtn.addEventListener('click', function () {
+    page += 1;
+    loadCycles();
+  });
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', function () { loadCycles(); });
+  }
+  if (clearBtn) {
+    clearBtn.addEventListener('click', function () {
+      filterForm.reset();
+      page = 0;
+      loadCycles();
+    });
+  }
+  loadCycles();
+  setInterval(loadCycles, 15000);
 })();
 </script>
 <?php endif; ?>
