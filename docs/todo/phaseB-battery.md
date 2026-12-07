@@ -34,7 +34,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a** / **B2b** / **B4**–**B6** / **B99** (Done) → `A30` → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.
+**Global Pipeline:** `B1`–`B1d` / **B2a** / **B2b** / **B4**–**B6** / **B99** / **A30** (Done) → `W1` → `B2` → `B3+` → `Ops9` → `Ops7`.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |

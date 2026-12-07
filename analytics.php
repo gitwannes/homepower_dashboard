@@ -359,7 +359,7 @@ $defaultCompare2 = $twoDaysAgo;
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
-    <script src="chart_yaxis.js?v=a30j"></script>
+    <script src="chart_yaxis.js?v=a30l"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -739,6 +739,10 @@ $defaultCompare2 = $twoDaysAgo;
     let utilityChart = null;
     /** @type {{min: string|null, max: string|null}} */
     let explorerDayBounds = { min: null, max: null };
+    // A30: Y snap + arrows. Refit only when the time window changes (not on mode switch).
+    const explorerYScale = typeof hpCreateYScaleState === 'function' ? hpCreateYScaleState() : { windowKey: null, fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+    const utilityYScale = typeof hpCreateYScaleState === 'function' ? hpCreateYScaleState() : { windowKey: null, fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+    const compareYScale = typeof hpCreateYScaleState === 'function' ? hpCreateYScaleState() : { windowKey: null, fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
 
     function chartQueryTime(sec) {
         const d = new Date(sec * 1000);
@@ -1697,7 +1701,7 @@ $defaultCompare2 = $twoDaysAgo;
             };
         }
         appendBatterySocSeries(options, data);
-        // A30/B1d: left W domain; dual-axis via one yaxis per series + fixed min/max.
+        // A30: snap W (+ SOC); reuse fitted domain across Exchange/Balance/Classic/Phases.
         if (typeof hpApplyExplorerPowerYAxis === 'function') {
             let hasBattOverlay = false;
             if (Array.isArray(options.series)) {
@@ -1708,13 +1712,22 @@ $defaultCompare2 = $twoDaysAgo;
                     }
                 }
             }
+            const windowKey = String(explorerStart) + '-' + String(explorerEnd);
+            explorerYScale.beginPaint(windowKey);
             // Balance/Classic bands stay >=0 as data; open left axis below 0 when Battery L6 is present.
+            // forceZero / nonNegative only apply on a fresh fit (mode switch keeps fitted).
             const nonNeg = (dayChartView === 'balance' || dayChartView === 'classic') && !hasBattOverlay;
-            hpApplyExplorerPowerYAxis(options, {
+            const applied = hpApplyExplorerPowerYAxis(options, {
                 stacked: dayChartView === 'balance',
                 nonNegative: nonNeg,
-                forceZero: !nonNeg
+                forceZero: !nonNeg,
+                fitted: explorerYScale.fitted,
+                offset: explorerYScale.offset
             });
+            if (applied && applied.fitted) {
+                explorerYScale.setFitted(applied.fitted);
+                explorerYScale.offset = applied.offset;
+            }
         }
         if (chartIntraday) {
             chartIntraday.destroy();
@@ -1731,6 +1744,12 @@ $defaultCompare2 = $twoDaysAgo;
                     chartIntraday.windowResize();
                 }
                 tagSocAxisTitle(host);
+                if (typeof hpMountYScaleButtons === 'function') {
+                    hpMountYScaleButtons(host, {
+                        onUp: function () { nudgeExplorerY(1); },
+                        onDown: function () { nudgeExplorerY(-1); }
+                    }, chartIntraday);
+                }
                 syncExplorerUrl();
             });
         } catch (err) {
@@ -1739,6 +1758,19 @@ $defaultCompare2 = $twoDaysAgo;
             syncExplorerUrl();
             return Promise.resolve();
         }
+    }
+
+    /**
+     * A30 L3: widen / tighten every Y axis on the power explorer by one unit step.
+     *
+     * @param {number} dir +1 up / -1 down
+     * @returns {void}
+     */
+    function nudgeExplorerY(dir) {
+        if (!explorerYScale.nudge(dir)) {
+            return;
+        }
+        renderExplorerChart();
     }
 
     async function loadExplorer() {
@@ -1750,6 +1782,9 @@ $defaultCompare2 = $twoDaysAgo;
         params.set('view', dayChartView === 'classic' || dayChartView === 'balance' || dayChartView === 'phases'
             ? dayChartView
             : 'exchange');
+        // A30 L8: a rolling / Today preset click must keep its pill lit. from/to alone
+        // make the server return custom:true + preset:"" — preserve the local choice.
+        const lockedPreset = (!explorerCustom && explorerPreset) ? explorerPreset : null;
         try {
             const res = await fetch('analytics.php?' + params.toString());
             const data = await res.json();
@@ -1763,11 +1798,16 @@ $defaultCompare2 = $twoDaysAgo;
             if (typeof data.day_mode === 'boolean') {
                 explorerDayMode = data.day_mode;
             }
-            if (typeof data.custom === 'boolean') {
-                explorerCustom = data.custom;
-            }
-            if (typeof data.preset === 'string') {
-                explorerPreset = data.preset;
+            if (lockedPreset) {
+                explorerCustom = false;
+                explorerPreset = lockedPreset;
+            } else {
+                if (typeof data.custom === 'boolean') {
+                    explorerCustom = data.custom;
+                }
+                if (typeof data.preset === 'string') {
+                    explorerPreset = data.preset;
+                }
             }
             explorerPayload = data;
             if (dayChartView === 'phases' && !explorerHasPhaseData(data)) {
@@ -1881,7 +1921,35 @@ $defaultCompare2 = $twoDaysAgo;
         }
         const color = isGas ? '#d97706' : '#06b6d4';
         const name = isGas ? 'Gas (m3/h)' : 'Water (m3/h)';
-        utilityChart = new ApexCharts(host, {
+        // A30: m3/h snap (step 1); refit when window or gas/water metric changes.
+        const utilKey = String(explorerStart) + '-' + String(explorerEnd) + '-' + utilityMetric;
+        utilityYScale.beginPaint(utilKey);
+        let utilDomain = utilityYScale.fitted && utilityYScale.fitted.rate
+            ? utilityYScale.fitted.rate
+            : null;
+        if (!utilDomain && typeof hpSnapDomain === 'function') {
+            const ext = typeof hpExtentPoints === 'function' ? hpExtentPoints(points) : null;
+            utilDomain = hpSnapDomain(
+                ext ? ext.min : 0,
+                ext ? ext.max : 1,
+                { kind: 'm3h', minZero: true }
+            );
+            utilityYScale.setFitted({ rate: utilDomain });
+        }
+        if (!utilDomain) {
+            utilDomain = { min: 0, max: 1, step: 1, kind: 'm3h' };
+            utilityYScale.setFitted({ rate: utilDomain });
+        }
+        let utilApplied = utilDomain;
+        if (typeof hpApplyYOffset === 'function') {
+            const shifted = hpApplyYOffset(utilDomain, utilityYScale.offset);
+            if (shifted) {
+                utilApplied = shifted;
+            } else {
+                utilityYScale.offset = 0;
+            }
+        }
+        const options = {
             series: [{ name: name, data: points }],
             chart: {
                 type: 'area',
@@ -1901,9 +1969,7 @@ $defaultCompare2 = $twoDaysAgo;
                 labels: { datetimeUTC: false, format: 'HH:mm', style: { fontSize: '11px', colors: '#94a3b8' } }
             },
             yaxis: {
-                min: 0,
-                title: { text: 'm3/h', style: { color: '#94a3b8', fontSize: '10px' } },
-                labels: { formatter: (v) => Number(v).toFixed(2) }
+                title: { text: 'm3/h', style: { color: '#94a3b8', fontSize: '10px' } }
             },
             grid: { borderColor: '#f1f5f9' },
             tooltip: {
@@ -1911,8 +1977,34 @@ $defaultCompare2 = $twoDaysAgo;
                 y: { formatter: (v) => (v == null || Number.isNaN(Number(v)) ? '-' : (Number(v).toFixed(3) + ' m3/h')) }
             },
             legend: { show: false }
+        };
+        if (typeof hpApplySingleYAxis === 'function') {
+            hpApplySingleYAxis(options, utilApplied, {
+                suffix: '',
+                decimals: 2,
+                title: { text: 'm3/h', style: { color: '#94a3b8', fontSize: '10px' } }
+            });
+        } else {
+            options.yaxis.min = utilApplied.min;
+            options.yaxis.max = utilApplied.max;
+        }
+        utilityChart = new ApexCharts(host, options);
+        utilityChart.render().then(function () {
+            if (typeof hpMountYScaleButtons === 'function') {
+                hpMountYScaleButtons(host, {
+                    onUp: function () {
+                        if (utilityYScale.nudge(1)) {
+                            renderUtilityExplorer();
+                        }
+                    },
+                    onDown: function () {
+                        if (utilityYScale.nudge(-1)) {
+                            renderUtilityExplorer();
+                        }
+                    }
+                }, utilityChart);
+            }
         });
-        utilityChart.render();
     }
 
     let compareLoadTimer = null;
@@ -1962,6 +2054,51 @@ $defaultCompare2 = $twoDaysAgo;
                     }
                 }
             };
+            // A30: compare is W; refit when either date changes.
+            if (typeof hpSnapDomain === 'function' && typeof hpExtentPoints === 'function') {
+                const cmpKey = d1 + '|' + d2;
+                compareYScale.beginPaint(cmpKey);
+                let cmpDomain = compareYScale.fitted && compareYScale.fitted.watt
+                    ? compareYScale.fitted.watt
+                    : null;
+                if (!cmpDomain) {
+                    const acc = { min: Infinity, max: -Infinity };
+                    const e1 = hpExtentPoints(data.series1);
+                    const e2 = hpExtentPoints(data.series2);
+                    if (e1) {
+                        acc.min = Math.min(acc.min, e1.min);
+                        acc.max = Math.max(acc.max, e1.max);
+                    }
+                    if (e2) {
+                        acc.min = Math.min(acc.min, e2.min);
+                        acc.max = Math.max(acc.max, e2.max);
+                    }
+                    cmpDomain = hpSnapDomain(
+                        Number.isFinite(acc.min) ? acc.min : 0,
+                        Number.isFinite(acc.max) ? acc.max : 1000,
+                        { kind: 'W', forceZero: true }
+                    );
+                    compareYScale.setFitted({ watt: cmpDomain });
+                }
+                let cmpApplied = cmpDomain;
+                if (typeof hpApplyYOffset === 'function') {
+                    const shifted = hpApplyYOffset(cmpDomain, compareYScale.offset);
+                    if (shifted) {
+                        cmpApplied = shifted;
+                    } else {
+                        compareYScale.offset = 0;
+                    }
+                }
+                if (typeof hpApplySingleYAxis === 'function') {
+                    hpApplySingleYAxis(options, cmpApplied, { suffix: ' W', decimals: 0 });
+                } else {
+                    options.yaxis = Object.assign({}, options.yaxis || {}, {
+                        min: cmpApplied.min,
+                        max: cmpApplied.max,
+                        forceNiceScale: false
+                    });
+                }
+            }
             if (chartCompare) {
                 chartCompare.destroy();
                 chartCompare = null;
@@ -1973,6 +2110,20 @@ $defaultCompare2 = $twoDaysAgo;
             await chartCompare.render();
             if (chartCompare && typeof chartCompare.windowResize === 'function') {
                 chartCompare.windowResize();
+            }
+            if (host && typeof hpMountYScaleButtons === 'function') {
+                hpMountYScaleButtons(host, {
+                    onUp: function () {
+                        if (compareYScale.nudge(1)) {
+                            loadComparison();
+                        }
+                    },
+                    onDown: function () {
+                        if (compareYScale.nudge(-1)) {
+                            loadComparison();
+                        }
+                    }
+                });
             }
         } catch (err) {
             console.error('compare load failed', err);

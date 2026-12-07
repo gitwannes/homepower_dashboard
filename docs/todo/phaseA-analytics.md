@@ -1,8 +1,8 @@
 # --- file: docs/todo/phaseA-analytics.md ---
 # Phase A (continued) â Analytics UI + plant config
 
-**Status:** **A4**-**A29** Done. **A30** reopened 2026-12-03. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-03 (**A30** kickoff locked L1–L10; no code until `implement`. Docs: `generate docs`. Close-out: `close phase`. See [`../cursor-authorize-commands.md`](../cursor-authorize-commands.md))  
+**Status:** **A4**-**A30** Done. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
+**Last updated:** 2026-12-07 (**A30** Done / Last DoD — file ready to move offline)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) - `chart_yaxis.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
@@ -11,7 +11,7 @@
 
 | Id | Status | What |
 |---|---|---|
-| **A30** | open | Chart window pill + Y-axis snap and arrows. Replaces the 2026-12-01 view-switch 1-2-5 refit (still what the product does until kickoff + `implement`). |
+| **A30** | Done | Chart window pill + Y-axis snap and arrows. Product: [`docs/architecture.md`](../architecture.md) |
 | **A29** | Done | bugfix: analytics.php graph load (P0/1/2/3/6). Product: [`docs/architecture.md`](../architecture.md) |
 | **A28** | Done | Raw Meter Registers: header timestamp badge. Product: [`docs/architecture.md`](../architecture.md) |
 | **A4** | Done | Top-N tables (days / months / years) + graphs |
@@ -40,13 +40,35 @@
 | **A26** | Done | bugfix: purge WebBox +4h :00 clones; Virtual best-day yield + integer Y |
 | **A27** | Done | weather period avgs + Records (wind/module/rad) |
 
-**Parallel:** **A14**-**A29** + **A11** + **A23** Done. **A30** reopened.
+**Parallel:** **A14**-**A30** + **A11** + **A23** all Done.
 
-**Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** reopened 2026-12-03 (window pill + Y-axis snap; the 2026-12-01 view-switch refit is superseded).
+**Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** unit-snap Y + arrows (Done 2026-12-07).
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-07 - close A30
+
+> close
+
+A30 closed. Last DoD docs audit: `architecture.md`, `README.md`, `roadmap.md`, `pipeline.md`, this file, `phaseB-battery.md` pointer. Track A (A4–A30) fully Done — **manually move** `phaseA-analytics.md` to offline archive when ready (agent will not move it).
+
+### 2026-12-07 - A30 smoke fixes (labels + arrows)
+
+> right Y-axis: in this case I want per-percent labels: two is too less
+> left Y-axis: only 1 label: -2300
+> gas rate: only 2 labels
+> when I select part of a graph, the up/down arrows disappear
+> check
+
+Root cause: formatter blanked Apex ticks that missed the snap grid; buttons lived inside the Apex host (wiped on zoom). Fix: `tickAmount` on the label grid + always-print formatter; SOC label base 1% (coarsen ≤10); buttons on outer wrap (`?v=a30l`).
+
+### 2026-12-07 - implement A30
+
+> implement
+
+Shipped L1–L8: unit-snap Y domains + up/down arrows across locked surfaces; mode-switch freeze; window-pill keep; SOC % snap; peak 0.1 kW; weather radiation left autoscaled. Cache-bust `chart_yaxis.js?v=a30k` (then `a30l` after smoke fixes). Awaiting operator smoke / `close phase`.
 
 ### 2026-12-03 - kickoff A30 answers
 
@@ -73,7 +95,7 @@ Reopen **A30** (no new id). Sequence #1, ahead of H2. No `bugfix:` prefix. The 2
 
 A30 closed. Last DoD docs audit: `architecture.md`, `README.md`, `roadmap.md`, `pipeline.md`, this file. Track A (A4–A30) fully Done — **manually move** `phaseA-analytics.md` to offline archive when ready (agent will not move it).
 
-**Superseded 2026-12-03:** A30 reopened. Do not archive this file.
+**Note:** A30 reopened 2026-12-03 and closed again 2026-12-07 — archive is OK now (track A fully Done).
 
 ### 2026-12-01 - A30 revised implement
 
@@ -1631,54 +1653,29 @@ See Verbatim inbox **2026-11-18 - triage + kickoff A28**, **2026-11-19 - impleme
 
 ## A30 — Chart window pill + Y-axis snap and arrows
 
-**Status:** Reopened 2026-12-03. Was Done 2026-12-01.  
+**Status:** Done 2026-12-07 (reopened 2026-12-03 after 2026-12-01 ship).  
 **Size:** M  
-**Product (still the 2026-12-01 ship):** [`docs/architecture.md`](../architecture.md) — `chart_yaxis.js` · `analytics.php` · `index.php`
+**Product:** [`docs/architecture.md`](../architecture.md) — `chart_yaxis.js` · `analytics.php` · `index.php` · `summary.php` · `topn.php` · `weather.php` · `marstek/index.php`
 
-### Previous ship (2026-12-01) — lock superseded, code still live
+### Shipped summary
 
-Exchange→Phases (and other view paints) clipped L1/L3 when Apex dual-Y (Battery/SOC) autoscaled from **Sum**. First helper with `tickAmount` caused plot/label shift and was reverted. Final: `chart_yaxis.js` sets nice 1-2-5 **min/max only** from all power series; with SOC, one left W axis + SOC 0–100 opposite via `yaxisIndex` (per-power `seriesName` clones blanked line overlays — removed). Wired on analytics explorer + index pulse.
+Replaced the 2026-12-01 view-switch 1-2-5 refit. Unit-snap Y domains + up/down arrows across analytics explorer/utility/compare, index pulse + gas/water, Summary/Top-N, weather wind/temp (radiation autoscaled), `/marstek` W. Refit on window change only (not Exchange/Balance/Classic/Phases). Preset pills stay lit after `from`/`to` fetch. SOC domain snaps by 10%; labels from 1% coarsened to ≤10. Smoke fix: label grid via `tickAmount` + always-print formatter; arrows on outer wrap (`?v=a30l`).
 
-That view-switch refit is **no longer the spec**. It remains what the product does until kickoff locks the replacement and `implement` lands.
-
-### Superseded lock (2026-12-01)
+### Locked (record)
 
 | # | Lock |
 |---|---|
-| L1–L7 | Both picker pages; all view paints; Sum in Phases domain; SOC 0–100; Balance/Classic `min: 0`; UI/JS; nice 1-2-5 **without** tickAmount / failed helper design. **Superseded 2026-12-03.** |
+| L1–L8 | Surfaces / refit / arrows / W force-0 snap / unit steps / ≤10 labels / horizontal zoom as-is / window pill — as kickoff 2026-12-03. Smoke amendment: label placement uses `tickAmount` on the coarsened grid (blanking Apex ticks failed); SOC label base 1%. |
 
-### DoD (2026-12-01 ship)
+### DoD
 
-- [x] Left W fits all power series on view switch (analytics + index)
-- [x] SOC secondary 0–100; no tickAmount shift
+- [x] Kickoff locks + implement + smoke fixes
 - [x] Product docs (`architecture.md` / `README.md` / `roadmap.md`)
-- [x] Operator close / Last DoD docs audit 2026-12-01
-
-### Kickoff 2026-12-03 — locked
-
-Operator selections this turn. Not implemented. **B1d** may proceed in parallel (same chart files; no Depends).
-
-| # | Lock |
-|---|---|
-| L1 | Surfaces: analytics power explorer + SOC, gas/water rate, 2-day compare; index pulse + gas/water strip; Summary + Top-N (kWh, gas/water m³, capacity peak, virtual best-day W); weather wind and temp; `/marstek` W + SOC. Weather **radiation stays autoscaled**. |
-| L2 | Refit on first load and when the user changes the time window (preset, pan, calendar day, marstek 2/5/10). A live refresh inside the selected window does not refit. Exchange / Balance / Classic / Phases does not refit. |
-| L3 | One up and one down control per chart. One click steps **every** vertical axis on that chart, both ends, by that axis’s unit. Up adds one unit at both ends (−200/+500 W → −300/+600). Down removes one unit at both ends and **may clip**. Ignore a down click that would make min ≥ max. Arrow offset clears on refit. |
-| L4 | On a **W** fit, include 0, then snap. No extra pad step (474 W and −160 W → −200..+500, not −300..+600). After an arrow, 0 need not stay inside. Battery may open Balance/Classic below 0 because the samples are negative; the fit still includes 0. |
-| L5 | Unit steps, floor the min and ceil the max, no pad: **W** 100; **peak** 0.1 kW (same 100 W); **%** 10 (15%..48% → 10%..50%); **kWh** 10 if data max &lt; 100, 100 if data max &lt; 1000, **1000 if data max ≥ 1000**; **gas and water rate** 1 m³/h; **gas and water volume** 0.05 m³; **wind** 1 m/s; **temp** 1 °C. Gas/water min stays 0. % does not force 0. |
-| L6 | At most 10 labels per vertical axis. Keep the domain. Coarsen the label step ×2, ×5, ×10 of the unit until ≤ 10 labels. Do **not** use `tickAmount` (A30 plot shift). Arrows still move by the unit step, not the coarsened label step. |
-| L7 | Horizontal +/− stay as they are. No new zoom clamp. Loaded series are the window only. |
-| L8 | Window pill: after a preset click, that preset stays selected with a readable label (white on dark). A `from`/`to` fetch must not clear it. Today already stays lit. Pan off a preset still clears the pill. |
-
-### DoD (reopen)
-
-- [x] Kickoff locks L1–L8 plus percent (floor/ceil, line inside) and peak 0.1 kW
-- [ ] `implement`
-- [ ] Product docs updated for the shipped behavior
-- [ ] Operator smoke + Last DoD
+- [x] Operator close / Last DoD docs audit 2026-12-07
 
 ### Verbatim
 
-See Verbatim inbox **2026-12-03 - kickoff A30 answers**, **2026-12-03 - triage reopen A30**, and **2026-12-01 triage/kickoff/implement/revert/revised implement/close A30**.
+See Verbatim inbox **2026-12-07 close / smoke fixes / implement A30**, **2026-12-03 kickoff/triage**, and **2026-12-01** history.
 
 ---
 

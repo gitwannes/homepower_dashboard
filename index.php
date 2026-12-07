@@ -419,7 +419,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
-    <script src="chart_yaxis.js?v=a30j"></script>
+    <script src="chart_yaxis.js?v=a30l"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col; }
@@ -1568,6 +1568,9 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     // Timeline chart. Straight segments so a null gap is not curved across.
     const hasSolar = <?= json_encode($hasSolar) ?>;
     const chartStartMs = <?= (int)$chartWindow['start'] * 1000 ?>;
+    // A30: Y snap + arrows. Pulse window is fixed 2 h; mode switch must not refit.
+    const liveYScale = typeof hpCreateYScaleState === 'function' ? hpCreateYScaleState() : { windowKey: null, fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+    const indexUtilYScales = {};
     const chartEndMs = <?= (int)$chartWindow['end'] * 1000 ?>;
     const minZoomMs = 15 * 60 * 1000;
     const maxZoomMs = 7 * 24 * 60 * 60 * 1000;
@@ -2238,7 +2241,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
         options.stacked = !!cfg.stacked;
         options.chartType = cfg.chartType || 'area';
         appendLiveBatterySoc(options);
-        // A30 / B1d: fit left W axis; SOC opposite via per-series yaxis index match.
+        // A30: snap W (+ SOC); reuse fitted domain across Exchange/Balance/Classic/Phases.
         if (typeof hpApplyExplorerPowerYAxis === 'function') {
             let hasBattOverlay = false;
             if (Array.isArray(options.series)) {
@@ -2249,15 +2252,22 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     }
                 }
             }
+            liveYScale.beginPaint('pulse-2h');
             const nonNeg = !hasBattOverlay && (
                 (cfg.yMin === 0) || (liveChartView === 'balance')
                 || (liveChartView === 'classic' && hasSolar)
             );
-            hpApplyExplorerPowerYAxis(options, {
+            const applied = hpApplyExplorerPowerYAxis(options, {
                 stacked: !!cfg.stacked,
                 nonNegative: nonNeg,
-                forceZero: !nonNeg
+                forceZero: !nonNeg,
+                fitted: liveYScale.fitted,
+                offset: liveYScale.offset
             });
+            if (applied && applied.fitted) {
+                liveYScale.setFitted(applied.fitted);
+                liveYScale.offset = applied.offset;
+            }
         }
         const host = document.querySelector('#historyTimelineChart');
         if (!host) {
@@ -2270,7 +2280,22 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
         host.innerHTML = '';
         try {
             historyChart = new ApexCharts(host, options);
-            historyChart.render();
+            historyChart.render().then(function () {
+                if (typeof hpMountYScaleButtons === 'function') {
+                    hpMountYScaleButtons(host, {
+                        onUp: function () {
+                            if (liveYScale.nudge(1)) {
+                                renderLiveHistoryChart();
+                            }
+                        },
+                        onDown: function () {
+                            if (liveYScale.nudge(-1)) {
+                                renderLiveHistoryChart();
+                            }
+                        }
+                    }, historyChart);
+                }
+            });
         } catch (err) {
             console.error('live chart render failed', err);
             host.innerHTML = '<p class="text-sm text-rose-600 p-4">Chart failed to render. See console.</p>';
@@ -2308,7 +2333,42 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
         if (!host || !Array.isArray(seriesData) || seriesData.length === 0) {
             return;
         }
-        new ApexCharts(host, {
+        if (!indexUtilYScales[hostSel] && typeof hpCreateYScaleState === 'function') {
+            indexUtilYScales[hostSel] = hpCreateYScaleState();
+        }
+        const yState = indexUtilYScales[hostSel] || {
+            fitted: null,
+            offset: 0,
+            beginPaint: function () { return true; },
+            setFitted: function (f) { this.fitted = f; },
+            nudge: function () { return false; }
+        };
+        yState.beginPaint(hostSel + '-pulse');
+        let domain = yState.fitted && yState.fitted.rate ? yState.fitted.rate : null;
+        if (!domain && typeof hpSnapDomain === 'function') {
+            const ext = typeof hpExtentPoints === 'function' ? hpExtentPoints(seriesData) : null;
+            domain = hpSnapDomain(
+                ext ? ext.min : 0,
+                ext ? ext.max : 1,
+                { kind: 'm3h', minZero: true }
+            );
+            yState.setFitted({ rate: domain });
+        }
+        if (!domain) {
+            domain = { min: 0, max: 1, step: 1, kind: 'm3h' };
+            yState.setFitted({ rate: domain });
+        }
+        let applied = domain;
+        if (typeof hpApplyYOffset === 'function') {
+            const shifted = hpApplyYOffset(domain, yState.offset);
+            if (shifted) {
+                applied = shifted;
+            } else {
+                yState.offset = 0;
+            }
+        }
+        host.innerHTML = '';
+        const options = {
             series: [{ name: name, data: seriesData }],
             chart: {
                 type: 'area',
@@ -2328,9 +2388,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                 labels: { datetimeUTC: false, format: 'HH:mm', style: { fontSize: '11px', colors: '#94a3b8' } }
             },
             yaxis: {
-                min: 0,
-                title: { text: 'm3/h', style: { color: '#94a3b8', fontSize: '10px' } },
-                labels: { formatter: (v) => Number(v).toFixed(2) }
+                title: { text: 'm3/h', style: { color: '#94a3b8', fontSize: '10px' } }
             },
             grid: { borderColor: '#f1f5f9' },
             tooltip: {
@@ -2338,7 +2396,34 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                 y: { formatter: (v) => (v == null || Number.isNaN(Number(v)) ? '-' : (Number(v).toFixed(3) + ' m3/h')) }
             },
             legend: { show: false }
-        }).render();
+        };
+        if (typeof hpApplySingleYAxis === 'function') {
+            hpApplySingleYAxis(options, applied, {
+                suffix: '',
+                decimals: 2,
+                title: { text: 'm3/h', style: { color: '#94a3b8', fontSize: '10px' } }
+            });
+        } else {
+            options.yaxis.min = applied.min;
+            options.yaxis.max = applied.max;
+        }
+        const utilChart = new ApexCharts(host, options);
+        utilChart.render().then(function () {
+            if (typeof hpMountYScaleButtons === 'function') {
+                hpMountYScaleButtons(host, {
+                    onUp: function () {
+                        if (yState.nudge(1)) {
+                            renderUtilityRateChart(hostSel, seriesData, name, color);
+                        }
+                    },
+                    onDown: function () {
+                        if (yState.nudge(-1)) {
+                            renderUtilityRateChart(hostSel, seriesData, name, color);
+                        }
+                    }
+                }, utilChart);
+            }
+        });
     }
 
     <?php if ($showGasPulse): ?>

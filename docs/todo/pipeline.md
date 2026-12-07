@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-07 (**B99** Done)
+**Last updated:** 2026-12-07 (**A30** closed; Sequence **W1** → **B2** → **Ops9** → **Ops7**)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -85,8 +85,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **B5** | Force-charge W ±500 (500–2500) + Pack %/h + endurance @ 2500 W HH:MM on `/marstek` — **2026-12-06** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
 | **B6** | `/marstek` Live sliding now (1/2/5; Grid+Battery; Solar ~5 s; smooth scroll/curve; no SOC/phases) — **2026-12-06** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
 | **B99** | Nav: Battery header link; Settings → dashboard status bar; Poll now → Settings behind unlock (inline AJAX; fatal-card poll button kept) — **2026-12-07** — [`phaseB-battery.md`](phaseB-battery.md) § 11 · [`architecture.md`](../architecture.md) |
-
-**A30** shipped 2026-12-01 (view-switch 1-2-5 refit) and was **reopened** 2026-12-03. It is in **Sequence**, not Done. The first-ship record stays in [`phaseA-analytics.md`](phaseA-analytics.md).
+| **A30** | Chart window pill + Y-axis snap and arrows (`chart_yaxis.js?v=a30l`; mode-switch freeze; preset pill; label grid) — **2026-12-07** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 
 ---
 
@@ -94,11 +93,10 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | # | Status | Size | Id | What | Detail |
 |---|---|---|---|---|---|
-| 1 | open | M | **A30** | Chart window pill + Y-axis snap and arrows (reopen; replaces the view-switch 1-2-5 refit) | [`phaseA-analytics.md`](phaseA-analytics.md) |
-| 2 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| 3 | open | L | **B2** | Battery policy engine (own UI) + Modbus control + homepower contract (after B2b) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 4 | open | M | **Ops9** | Setup Ops5 `power_db_backup` on Synology **Sofie** | [`roadmap.md`](../roadmap.md) § Ops9 · [`deploy.md`](../deploy.md) |
-| 5 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
+| 1 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
+| 2 | open | L | **B2** | Battery policy engine (own UI) + Modbus control + homepower contract (after B2b) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 3 | open | M | **Ops9** | Setup Ops5 `power_db_backup` on Synology **Sofie** | [`roadmap.md`](../roadmap.md) § Ops9 · [`deploy.md`](../deploy.md) |
+| 4 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
 **Queued in letter B (after B2):** **B3+** arbitrage / sauna / euro — [`phaseB-battery.md`](phaseB-battery.md).
 
 ---
@@ -125,7 +123,7 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 | Letter | Affinity | File |
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
-| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A29** Done; **A30** reopened) |
+| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A30** Done — move file offline when convenient) |
 | **B** | Marstek battery: B1–B1d / **B2a** / **B2b** / **B4**–**B6** / **B99** Done; B2 / B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |

@@ -750,6 +750,7 @@ if (file_exists($dbFile)) {
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+    <script src="chart_yaxis.js?v=a30l"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -949,6 +950,58 @@ if (file_exists($dbFile)) {
     let metric = 'solar';
     /** @type {'all'|'registers'|'net'} */
     let bars = 'all';
+    /** @type {Object<string, object>} */
+    const topnYScales = {};
+    const bestDayYScale = typeof hpCreateYScaleState === 'function'
+        ? hpCreateYScaleState()
+        : { fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+
+    /**
+     * @param {string} key
+     * @returns {object}
+     */
+    function topnYState(key) {
+        if (!topnYScales[key]) {
+            topnYScales[key] = typeof hpCreateYScaleState === 'function'
+                ? hpCreateYScaleState()
+                : { fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+        }
+        return topnYScales[key];
+    }
+
+    /**
+     * Top-N rank charts are horizontal bars: numeric domain is xaxis min/max.
+     *
+     * @param {object} options
+     * @param {object} state
+     * @param {string} windowKey
+     * @param {string} kind
+     * @param {Array<*>|Array<Array<*>>} points
+     * @param {{minZero?: boolean, forceZero?: boolean}} [snapOpts]
+     * @returns {void}
+     */
+    function topnApplyValueAxis(options, state, windowKey, kind, points, snapOpts) {
+        if (typeof hpPrepareSingleAxis !== 'function') {
+            return;
+        }
+        const probe = { yaxis: {} };
+        hpPrepareSingleAxis(probe, state, windowKey, kind, points, snapOpts || {});
+        const axis = Array.isArray(probe.yaxis) ? probe.yaxis[0] : probe.yaxis;
+        if (!axis) {
+            return;
+        }
+        options.xaxis = Object.assign({}, options.xaxis || {}, {
+            min: axis.min,
+            max: axis.max,
+            tickAmount: axis.tickAmount,
+            forceNiceScale: false,
+            labels: Object.assign({}, (options.xaxis && options.xaxis.labels) || {}, {
+                formatter: axis.labels && axis.labels.formatter
+                    ? axis.labels.formatter
+                    : (options.xaxis && options.xaxis.labels && options.xaxis.labels.formatter)
+            })
+        });
+    }
 
     const bestDayAxisLabels = {
         rotate: 0,
@@ -1103,6 +1156,15 @@ if (file_exists($dbFile)) {
                 }
             }
         };
+        if (typeof hpPrepareSingleAxis === 'function') {
+            const monthKey = String(data.month != null ? data.month : 'all');
+            hpPrepareSingleAxis(options, bestDayYScale, 'bestday|' + monthKey, 'W', data.max_pac_w, {
+                minZero: true,
+                suffix: '',
+                decimals: 0,
+                title: { text: 'PAC (W)', style: { color: '#94a3b8', fontSize: '10px' } }
+            });
+        }
         if (chartBestDay) {
             chartBestDay.destroy();
             chartBestDay = null;
@@ -1112,6 +1174,20 @@ if (file_exists($dbFile)) {
         await chartBestDay.render();
         if (chartBestDay && typeof chartBestDay.windowResize === 'function') {
             chartBestDay.windowResize();
+        }
+        if (typeof hpMountYScaleButtons === 'function') {
+            hpMountYScaleButtons(host, {
+                onUp: function () {
+                    if (bestDayYScale.nudge(1)) {
+                        loadBestDay();
+                    }
+                },
+                onDown: function () {
+                    if (bestDayYScale.nudge(-1)) {
+                        loadBestDay();
+                    }
+                }
+            });
         }
     }
 
@@ -1346,8 +1422,9 @@ if (file_exists($dbFile)) {
         const categories = rows.map((r) => r.period_key);
         const data = rowValues(rows);
         const keys = rows.map((r) => r.period_key);
-
-        charts[hostId] = new ApexCharts(host, {
+        const kind = metric === 'peak' ? 'kW' : ((metric === 'gas' || metric === 'water') ? 'm3' : 'kWh');
+        const state = topnYState(hostId);
+        const options = {
             chart: {
                 type: 'bar',
                 height: grain === 'day' ? 360 : (grain === 'year' ? 280 : 320),
@@ -1388,8 +1465,28 @@ if (file_exists($dbFile)) {
                             : `${Number(v).toLocaleString(undefined, { maximumFractionDigits: 3 })} kWh`)
                 }
             }
+        };
+        topnApplyValueAxis(options, state, hostId + '|' + metric + '|' + direction + '|' + categories.join(','), kind, data, {
+            minZero: metric !== 'grid' && metric !== 'battery',
+            forceZero: metric === 'grid' || metric === 'battery'
         });
-        charts[hostId].render();
+        charts[hostId] = new ApexCharts(host, options);
+        charts[hostId].render().then(function () {
+            if (typeof hpMountYScaleButtons === 'function') {
+                hpMountYScaleButtons(host, {
+                    onUp: function () {
+                        if (state.nudge(1)) {
+                            renderRankChart(hostId, grain, direction, rows, color, seriesName);
+                        }
+                    },
+                    onDown: function () {
+                        if (state.nudge(-1)) {
+                            renderRankChart(hostId, grain, direction, rows, color, seriesName);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /**
@@ -1432,7 +1529,8 @@ if (file_exists($dbFile)) {
         const keys = rows.map((r) => r.period_key);
         const height = grain === 'day' ? 720 : (grain === 'year' ? 420 : 520);
         const picked = gridRankSeries(rows);
-        charts[hostId] = new ApexCharts(host, {
+        const state = topnYState(hostId);
+        const options = {
             chart: {
                 type: 'bar',
                 height: height,
@@ -1466,8 +1564,32 @@ if (file_exists($dbFile)) {
                 intersect: false,
                 y: { formatter: (v) => (v == null || Number.isNaN(Number(v)) ? '-' : `${Number(v).toLocaleString(undefined, { maximumFractionDigits: 3 })} kWh`) }
             }
+        };
+        topnApplyValueAxis(
+            options,
+            state,
+            hostId + '|' + metric + '|' + bars + '|' + keys.join(','),
+            'kWh',
+            picked.series.map(function (s) { return s.data; }),
+            { forceZero: true }
+        );
+        charts[hostId] = new ApexCharts(host, options);
+        charts[hostId].render().then(function () {
+            if (typeof hpMountYScaleButtons === 'function') {
+                hpMountYScaleButtons(host, {
+                    onUp: function () {
+                        if (state.nudge(1)) {
+                            renderGridRankChart(hostId, grain, rows);
+                        }
+                    },
+                    onDown: function () {
+                        if (state.nudge(-1)) {
+                            renderGridRankChart(hostId, grain, rows);
+                        }
+                    }
+                });
+            }
         });
-        charts[hostId].render();
     }
 
     function paintPeakCards() {

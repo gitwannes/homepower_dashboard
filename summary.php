@@ -846,6 +846,7 @@ if (isset($_GET['ajax'])) {
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+    <script src="chart_yaxis.js?v=a30l"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -1054,6 +1055,8 @@ if (isset($_GET['ajax'])) {
     /** @type {'max'|'avg'} */
     let peakAgg = 'max';
     let loadGen = 0;
+    /** @type {Object<string, object>} */
+    const summaryYScales = {};
 
     const baseChartOptions = {
         chart: { toolbar: { show: true }, zoom: { enabled: false }, animations: { enabled: false } },
@@ -1062,6 +1065,73 @@ if (isset($_GET['ajax'])) {
         xaxis: { labels: { style: { colors: '#94a3b8', fontSize: '10px' } } },
         yaxis: { labels: { style: { colors: '#94a3b8', fontSize: '10px' } } }
     };
+
+    /**
+     * A30: per-chart Y snap state (refit when metric / period / data key changes).
+     *
+     * @param {string} chartKey
+     * @returns {object}
+     */
+    function summaryYState(chartKey) {
+        if (!summaryYScales[chartKey]) {
+            summaryYScales[chartKey] = typeof hpCreateYScaleState === 'function'
+                ? hpCreateYScaleState()
+                : { fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+        }
+        return summaryYScales[chartKey];
+    }
+
+    /**
+     * @param {string} chartKey
+     * @param {HTMLElement|null} host
+     * @param {object} options
+     * @param {string} kind
+     * @param {Array<*>|Array<Array<*>>} points
+     * @param {{forceZero?: boolean, minZero?: boolean, suffix?: string, decimals?: number, title?: object, windowKey?: string}} extra
+     * @param {function(): void} remount
+     * @returns {void}
+     */
+    function summaryApplyY(chartKey, host, options, kind, points, extra, remount) {
+        const e = extra || {};
+        const state = summaryYState(chartKey);
+        const windowKey = e.windowKey || (chartKey + '|' + metric + '|' + bars + '|' + peakAgg);
+        if (typeof hpPrepareSingleAxis === 'function') {
+            hpPrepareSingleAxis(options, state, windowKey, kind, points, e);
+        }
+        const prevRender = options._hpAfterRender;
+        options._hpAfterRender = function () {
+            if (typeof prevRender === 'function') {
+                prevRender();
+            }
+            if (host && typeof hpMountYScaleButtons === 'function') {
+                hpMountYScaleButtons(host, {
+                    onUp: function () {
+                        if (state.nudge(1) && typeof remount === 'function') {
+                            remount();
+                        }
+                    },
+                    onDown: function () {
+                        if (state.nudge(-1) && typeof remount === 'function') {
+                            remount();
+                        }
+                    }
+                });
+            }
+        };
+    }
+
+    /**
+     * @param {object} chart
+     * @param {object} options
+     * @returns {void}
+     */
+    function summaryRender(chart, options) {
+        chart.render().then(function () {
+            if (typeof options._hpAfterRender === 'function') {
+                options._hpAfterRender();
+            }
+        });
+    }
 
     function keysFor(mode) {
         if (mode === 'day') return (periods.dates || []).map(String);
@@ -1260,7 +1330,7 @@ if (isset($_GET['ajax'])) {
         if (hasExpected) {
             series.push({ name: 'PVGIS expected', type: 'line', data: exp });
         }
-        charts[mode] = new ApexCharts(host, {
+        const options = {
             ...baseChartOptions,
             series: series,
             chart: { type: 'line', height: 320, toolbar: { show: false }, animations: { enabled: false } },
@@ -1275,8 +1345,20 @@ if (isset($_GET['ajax'])) {
                 intersect: false,
                 y: { formatter: (v) => (v == null || Number.isNaN(Number(v)) ? '-' : `${Number(v).toFixed(2)} kWh`) }
             }
-        });
-        charts[mode].render();
+        };
+        const lists = [seriesData];
+        if (hasExpected) {
+            lists.push(exp);
+        }
+        summaryApplyY(mode, host, options, 'kWh', lists, {
+            minZero: true,
+            suffix: '',
+            decimals: 0,
+            title: { text: 'Yield (kWh)', style: { color: '#94a3b8', fontSize: '10px' } },
+            windowKey: mode + '|solar|' + categories.join(',')
+        }, function () { setBarChart(mode, categories, seriesData, name, expected); });
+        charts[mode] = new ApexCharts(host, options);
+        summaryRender(charts[mode], options);
     }
 
     function setYearStyleChart(chartKey, hostSel, data, expectedName) {
@@ -1289,7 +1371,7 @@ if (isset($_GET['ajax'])) {
         if (hasExpected) {
             series.push({ name: expectedName, type: 'line', data: expected });
         }
-        charts[chartKey] = new ApexCharts(host, {
+        const options = {
             ...baseChartOptions,
             series: series,
             chart: { type: 'line', height: 320, toolbar: { show: false }, animations: { enabled: false } },
@@ -1307,8 +1389,20 @@ if (isset($_GET['ajax'])) {
                 intersect: false,
                 y: { formatter: (val) => `${Number(val).toLocaleString()} kWh` }
             }
-        });
-        charts[chartKey].render();
+        };
+        const lists = [data.actuals];
+        if (hasExpected) {
+            lists.push(expected);
+        }
+        summaryApplyY(chartKey, host, options, 'kWh', lists, {
+            minZero: true,
+            suffix: '',
+            decimals: 0,
+            title: { text: 'Yield (kWh)', style: { color: '#94a3b8', fontSize: '10px' } },
+            windowKey: chartKey + '|solar|' + (data.categories || []).join(',')
+        }, function () { setYearStyleChart(chartKey, hostSel, data, expectedName); });
+        charts[chartKey] = new ApexCharts(host, options);
+        summaryRender(charts[chartKey], options);
     }
 
     function setYearChart(data) {
@@ -1466,7 +1560,7 @@ if (isset($_GET['ajax'])) {
         if (charts[chartKey]) { charts[chartKey].destroy(); charts[chartKey] = null; }
         const label = metric === 'gas' ? 'Gas' : 'Water';
         const color = metric === 'gas' ? '#d97706' : '#06b6d4';
-        charts[chartKey] = new ApexCharts(host, {
+        const options = {
             ...baseChartOptions,
             series: [{ name: label + ' (m3)', data: values }],
             chart: { ...baseChartOptions.chart, type: 'bar', height: 320, toolbar: { show: false } },
@@ -1475,8 +1569,16 @@ if (isset($_GET['ajax'])) {
             xaxis: { ...baseChartOptions.xaxis, categories: categories },
             yaxis: { ...baseChartOptions.yaxis, min: 0, title: { text: 'm3' } },
             tooltip: { y: { formatter: (v) => fmtM3(v) } }
-        });
-        charts[chartKey].render();
+        };
+        summaryApplyY(chartKey, host, options, 'm3', values, {
+            minZero: true,
+            suffix: '',
+            decimals: 2,
+            title: { text: 'm3', style: { color: '#94a3b8', fontSize: '10px' } },
+            windowKey: chartKey + '|' + metric + '|' + categories.join(',')
+        }, function () { setVolumeBars(chartKey, hostSel, categories, values); });
+        charts[chartKey] = new ApexCharts(host, options);
+        summaryRender(charts[chartKey], options);
     }
 
     /**
@@ -1487,7 +1589,7 @@ if (isset($_GET['ajax'])) {
     function setGasDayArea(points) {
         const host = document.querySelector('#chart-day');
         if (charts.day) { charts.day.destroy(); charts.day = null; }
-        charts.day = new ApexCharts(host, {
+        const options = {
             ...baseChartOptions,
             series: [{ name: 'Gas interval (m3)', data: points }],
             chart: { ...baseChartOptions.chart, type: 'area', height: 320, toolbar: { show: false } },
@@ -1497,8 +1599,16 @@ if (isset($_GET['ajax'])) {
             xaxis: { type: 'datetime', labels: { datetimeUTC: false } },
             yaxis: { ...baseChartOptions.yaxis, min: 0, title: { text: 'm3' } },
             tooltip: { x: { format: 'HH:mm' }, y: { formatter: (v) => fmtM3(v) } }
-        });
-        charts.day.render();
+        };
+        summaryApplyY('day', host, options, 'm3', points, {
+            minZero: true,
+            suffix: '',
+            decimals: 2,
+            title: { text: 'm3', style: { color: '#94a3b8', fontSize: '10px' } },
+            windowKey: 'day|gas|' + String((points[0] && points[0][0]) || '') + '-' + String(points.length)
+        }, function () { setGasDayArea(points); });
+        charts.day = new ApexCharts(host, options);
+        summaryRender(charts.day, options);
     }
 
     /**
@@ -1543,7 +1653,7 @@ if (isset($_GET['ajax'])) {
         const host = document.querySelector(hostSel);
         if (charts[chartKey]) { charts[chartKey].destroy(); charts[chartKey] = null; }
         const picked = gridSeries(importData, exportData);
-        charts[chartKey] = new ApexCharts(host, {
+        const options = {
             ...baseChartOptions,
             series: picked.series,
             chart: { ...baseChartOptions.chart, type: 'bar', height: 320, toolbar: { show: false } },
@@ -1561,8 +1671,17 @@ if (isset($_GET['ajax'])) {
                     formatter: (val) => (val == null || Number.isNaN(Number(val)) ? '-' : fmtKwh(val))
                 }
             }
-        });
-        charts[chartKey].render();
+        };
+        const lists = picked.series.map(function (s) { return s.data; });
+        summaryApplyY(chartKey, host, options, 'kWh', lists, {
+            forceZero: true,
+            suffix: '',
+            decimals: 0,
+            title: { text: 'kWh', style: { color: '#94a3b8', fontSize: '10px' } },
+            windowKey: chartKey + '|' + metric + '|' + bars + '|' + categories.join(',')
+        }, function () { setGridBars(chartKey, hostSel, categories, importData, exportData); });
+        charts[chartKey] = new ApexCharts(host, options);
+        summaryRender(charts[chartKey], options);
     }
 
     /**
@@ -1578,30 +1697,38 @@ if (isset($_GET['ajax'])) {
     function setPeakBars(chartKey, hostSel, categories, peakData, yMaxKw) {
         const host = document.querySelector(hostSel);
         if (charts[chartKey]) { charts[chartKey].destroy(); charts[chartKey] = null; }
-        /** @type {Record<string, unknown>} */
-        const yaxis = {
-            ...baseChartOptions.yaxis,
-            min: 0,
-            title: { text: 'kW', style: { color: '#94a3b8', fontSize: '10px' } }
-        };
-        if (yMaxKw != null && Number(yMaxKw) > 0) {
-            yaxis.max = Number(yMaxKw);
-        }
-        charts[chartKey] = new ApexCharts(host, {
+        const options = {
             ...baseChartOptions,
             series: [{ name: 'Capacity peak (kW)', data: peakData }],
             chart: { ...baseChartOptions.chart, type: 'bar', height: 320, toolbar: { show: false } },
             colors: ['#d97706'],
             plotOptions: { bar: { borderRadius: 3, columnWidth: '72%' } },
             xaxis: { ...baseChartOptions.xaxis, categories: categories },
-            yaxis: yaxis,
+            yaxis: {
+                ...baseChartOptions.yaxis,
+                min: 0,
+                title: { text: 'kW', style: { color: '#94a3b8', fontSize: '10px' } }
+            },
             tooltip: {
                 y: {
                     formatter: (val) => (val == null || Number.isNaN(Number(val)) ? '-' : fmtKw(val))
                 }
             }
-        });
-        charts[chartKey].render();
+        };
+        // Shared Max ceiling across All-years Max/Average: seed the fit with yMaxKw when given.
+        const seed = (yMaxKw != null && Number(yMaxKw) > 0)
+            ? peakData.concat([Number(yMaxKw)])
+            : peakData;
+        summaryApplyY(chartKey, host, options, 'kW', seed, {
+            minZero: true,
+            suffix: '',
+            decimals: 1,
+            title: { text: 'kW', style: { color: '#94a3b8', fontSize: '10px' } },
+            windowKey: chartKey + '|peak|' + peakAgg + '|' + categories.join(',')
+                + (yMaxKw != null ? '|cap' + String(yMaxKw) : '')
+        }, function () { setPeakBars(chartKey, hostSel, categories, peakData, yMaxKw); });
+        charts[chartKey] = new ApexCharts(host, options);
+        summaryRender(charts[chartKey], options);
     }
 
     function clearChart(chartKey) {

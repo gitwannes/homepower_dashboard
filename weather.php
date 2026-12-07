@@ -785,6 +785,7 @@ $recordUnits = [
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+    <script src="chart_yaxis.js?v=a30l"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -1033,6 +1034,93 @@ $recordUnits = [
     let active = new Set(<?= json_encode(array_values($defaultActive), JSON_UNESCAPED_SLASHES) ?>);
     let currentWindow = { ...initialWindow };
     let explorerChart = null;
+    const weatherExplorerY = typeof hpCreateYScaleState === 'function'
+        ? hpCreateYScaleState()
+        : { fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+    /** @type {Object<string, object>} */
+    const weatherPeriodY = {};
+
+    /**
+     * A30: snap wind (m/s) and temp (C); leave radiation autoscaled.
+     *
+     * @param {object[]} yaxis
+     * @param {string[]} enabledOrDefs scale keys parallel to yaxis
+     * @param {object[]} series
+     * @param {object} state
+     * @param {string} windowKey
+     * @returns {void}
+     */
+    function applyWeatherSnap(yaxis, scalePerAxis, series, state, windowKey) {
+        if (!Array.isArray(yaxis) || typeof hpSnapDomain !== 'function') {
+            return;
+        }
+        state.beginPaint(windowKey);
+        let fitted = state.fitted;
+        if (!fitted) {
+            fitted = { wind: null, temp: null };
+            const acc = { wind: { min: Infinity, max: -Infinity }, temp: { min: Infinity, max: -Infinity } };
+            for (let i = 0; i < series.length; i++) {
+                const scale = scalePerAxis[i];
+                if (scale !== 'wind' && scale !== 'temp') {
+                    continue;
+                }
+                const pts = series[i] && series[i].data;
+                if (typeof hpExtentPoints === 'function') {
+                    const ext = hpExtentPoints(pts);
+                    if (ext) {
+                        acc[scale].min = Math.min(acc[scale].min, ext.min);
+                        acc[scale].max = Math.max(acc[scale].max, ext.max);
+                    }
+                }
+            }
+            if (Number.isFinite(acc.wind.min)) {
+                fitted.wind = hpSnapDomain(acc.wind.min, acc.wind.max, { kind: 'ms' });
+            }
+            if (Number.isFinite(acc.temp.min)) {
+                fitted.temp = hpSnapDomain(acc.temp.min, acc.temp.max, { kind: 'C' });
+            }
+            state.setFitted(fitted);
+        }
+        const windDom = fitted.wind && typeof hpApplyYOffset === 'function'
+            ? (hpApplyYOffset(fitted.wind, state.offset) || fitted.wind)
+            : fitted.wind;
+        const tempDom = fitted.temp && typeof hpApplyYOffset === 'function'
+            ? (hpApplyYOffset(fitted.temp, state.offset) || fitted.temp)
+            : fitted.temp;
+        if (fitted.wind && !windDom) {
+            state.offset = 0;
+        }
+        if (fitted.temp && !tempDom) {
+            state.offset = 0;
+        }
+        const wUse = windDom || fitted.wind;
+        const tUse = tempDom || fitted.temp;
+        for (let i = 0; i < yaxis.length; i++) {
+            const scale = scalePerAxis[i];
+            if (scale === 'wind' && wUse && yaxis[i].show !== false && typeof hpBuildYAxis === 'function') {
+                const built = hpBuildYAxis(wUse, {
+                    show: true,
+                    suffix: '',
+                    decimals: 1,
+                    title: yaxis[i].title,
+                    seriesName: yaxis[i].seriesName,
+                    opposite: !!yaxis[i].opposite
+                });
+                yaxis[i] = Object.assign({}, yaxis[i], built);
+            } else if (scale === 'temp' && tUse && yaxis[i].show !== false && typeof hpBuildYAxis === 'function') {
+                const built = hpBuildYAxis(tUse, {
+                    show: true,
+                    suffix: '',
+                    decimals: 1,
+                    title: yaxis[i].title,
+                    seriesName: yaxis[i].seriesName,
+                    opposite: !!yaxis[i].opposite
+                });
+                yaxis[i] = Object.assign({}, yaxis[i], built);
+            }
+            // radiation: leave autoscaled
+        }
+    }
 
     /** @param {number} seconds @returns {string} */
     function sqlDateTime(seconds) {
@@ -1100,6 +1188,9 @@ $recordUnits = [
         built.series.forEach((s, i) => {
             s.data = payload.series[enabled[i]] || [];
         });
+        const scalePerAxis = enabled.map((key) => seriesMeta[key].scale);
+        const windowKey = String(payload.start) + '-' + String(payload.end) + '|' + enabled.join(',');
+        applyWeatherSnap(built.yaxis, scalePerAxis, built.series, weatherExplorerY, windowKey);
         const options = {
             chart: { type: 'line', height: 390, toolbar: { show: true }, animations: { enabled: false }, zoom: { enabled: true } },
             series: built.series,
@@ -1120,8 +1211,25 @@ $recordUnits = [
         if (explorerChart) {
             explorerChart.destroy();
         }
-        explorerChart = new ApexCharts(document.querySelector('#weatherExplorer'), options);
-        explorerChart.render();
+        const host = document.querySelector('#weatherExplorer');
+        host.innerHTML = '';
+        explorerChart = new ApexCharts(host, options);
+        explorerChart.render().then(function () {
+            if (typeof hpMountYScaleButtons === 'function') {
+                hpMountYScaleButtons(host, {
+                    onUp: function () {
+                        if (weatherExplorerY.nudge(1)) {
+                            renderExplorer(payload);
+                        }
+                    },
+                    onDown: function () {
+                        if (weatherExplorerY.nudge(-1)) {
+                            renderExplorer(payload);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /** @returns {Promise<void>} */
@@ -1221,6 +1329,7 @@ $recordUnits = [
         const yaxis = [];
         const series = [];
         const colors = [];
+        const scalePerAxis = [];
         definitions.forEach((def) => {
             if (!lead[def.scale]) {
                 lead[def.scale] = def.name;
@@ -1234,9 +1343,17 @@ $recordUnits = [
             } else {
                 yaxis.push({ seriesName: lead[def.scale], show: false });
             }
+            scalePerAxis.push(def.scale);
             series.push({ name: def.name, data: rows.map((row) => row[def.key]) });
             colors.push(def.color);
         });
+        if (!weatherPeriodY[mode]) {
+            weatherPeriodY[mode] = typeof hpCreateYScaleState === 'function'
+                ? hpCreateYScaleState()
+                : { fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+        }
+        const periodKey = mode + '|' + rows.map((r) => r.date).join(',');
+        applyWeatherSnap(yaxis, scalePerAxis, series, weatherPeriodY[mode], periodKey);
         // Week/month: YYYY-MM-DD -> MM-DD; year: YYYY-MM -> MM; allyears: keep YYYY.
         const categories = rows.map((row) => {
             const d = String(row.date);
@@ -1258,7 +1375,22 @@ $recordUnits = [
                 y: { formatter: (v, ctx) => v === null ? '-' : Number(v).toFixed(1) + ' ' + definitions[ctx.seriesIndex].unit }
             }
         });
-        periodCharts[mode].render();
+        periodCharts[mode].render().then(function () {
+            if (typeof hpMountYScaleButtons === 'function') {
+                hpMountYScaleButtons(host, {
+                    onUp: function () {
+                        if (weatherPeriodY[mode].nudge(1)) {
+                            renderPeriodChart(mode, rows);
+                        }
+                    },
+                    onDown: function () {
+                        if (weatherPeriodY[mode].nudge(-1)) {
+                            renderPeriodChart(mode, rows);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     /** @param {'week'|'month'|'year'} mode @param {boolean} atCurrent @returns {void} */

@@ -655,6 +655,7 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Marstek - <?= htmlspecialchars($pageTitle, ENT_QUOTES, 'UTF-8') ?></title>
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="../chart_yaxis.js?v=a30l"></script>
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
 <main class="max-w-3xl mx-auto px-4 py-8 space-y-6">
@@ -1334,6 +1335,66 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
     const LIVE_MS = 1000;
     const LIVE_MAX_MS = 10 * 60 * 1000;
     const PAINT_MIN_MS = 33; // ~30 fps smooth scroll
+    const marstekYScale = typeof hpCreateYScaleState === 'function'
+        ? hpCreateYScaleState()
+        : { fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+
+    /**
+     * @returns {string}
+     */
+    function marstekWindowKey() {
+        return String(windowSec)
+            + '|g' + (wantGrid() ? '1' : '0')
+            + '|b' + (wantBatt() ? '1' : '0')
+            + '|s' + (wantSolar() ? '1' : '0');
+    }
+
+    /**
+     * A30: snap W domain (force 0); reuse across live paints until window/series key changes.
+     *
+     * @param {Array<Array<{x:number,y:number}>>} seriesList
+     * @returns {{min:number,max:number,step?:number}}
+     */
+    function marstekDomain(seriesList) {
+        marstekYScale.beginPaint(marstekWindowKey());
+        if (!marstekYScale.fitted || !marstekYScale.fitted.watt) {
+            let domain;
+            if (typeof hpSnapDomain === 'function') {
+                const acc = { min: Infinity, max: -Infinity };
+                for (let s = 0; s < seriesList.length; s++) {
+                    const pts = seriesList[s];
+                    for (let i = 0; i < pts.length; i++) {
+                        const y = pts[i] && pts[i].y;
+                        if (y === null || y === undefined || !Number.isFinite(Number(y))) {
+                            continue;
+                        }
+                        const n = Number(y);
+                        if (n < acc.min) acc.min = n;
+                        if (n > acc.max) acc.max = n;
+                    }
+                }
+                domain = hpSnapDomain(
+                    Number.isFinite(acc.min) ? acc.min : 0,
+                    Number.isFinite(acc.max) ? acc.max : 1000,
+                    { kind: 'W', forceZero: true }
+                );
+            } else {
+                domain = wattExtent100(seriesList);
+                domain.step = 100;
+            }
+            marstekYScale.setFitted({ watt: domain });
+        }
+        let applied = marstekYScale.fitted.watt;
+        if (typeof hpApplyYOffset === 'function') {
+            const shifted = hpApplyYOffset(applied, marstekYScale.offset);
+            if (shifted) {
+                applied = shifted;
+            } else {
+                marstekYScale.offset = 0;
+            }
+        }
+        return applied;
+    }
 
     function setMsg(text, isErr) {
         if (!msg) {
@@ -1523,30 +1584,46 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
     }
 
     function yAxesFor(seriesNames, domain) {
-        const wattLabels = {
-            formatter: function (v) {
-                return (v === null || v === undefined || !Number.isFinite(Number(v))) ? '' : (Math.round(Number(v)) + ' W');
-            },
-            style: { fontSize: '10px', colors: '#94a3b8' }
-        };
-        const span = Math.max(100, domain.max - domain.min);
-        const ticks = Math.max(1, Math.round(span / 100));
         const yaxes = [];
         for (let i = 0; i < seriesNames.length; i++) {
-            yaxes.push({
-                seriesName: seriesNames[i],
-                min: domain.min,
-                max: domain.max,
-                tickAmount: ticks,
-                forceNiceScale: false,
-                show: i === 0,
-                title: i === 0
-                    ? { text: 'W', style: { color: '#64748b', fontSize: '11px' } }
-                    : undefined,
-                labels: i === 0 ? wattLabels : { show: false },
-                axisBorder: { show: i === 0 },
-                axisTicks: { show: i === 0 }
-            });
+            if (typeof hpBuildYAxis === 'function') {
+                yaxes.push(hpBuildYAxis(
+                    { min: domain.min, max: domain.max, step: domain.step || 100, kind: 'W' },
+                    {
+                        show: i === 0,
+                        suffix: i === 0 ? ' W' : '',
+                        decimals: 0,
+                        seriesName: seriesNames[i],
+                        title: i === 0
+                            ? { text: 'W', style: { color: '#64748b', fontSize: '11px' } }
+                            : undefined,
+                        labels: i === 0 ? undefined : { show: false }
+                    }
+                ));
+            } else {
+                yaxes.push({
+                    seriesName: seriesNames[i],
+                    min: domain.min,
+                    max: domain.max,
+                    forceNiceScale: false,
+                    show: i === 0,
+                    title: i === 0
+                        ? { text: 'W', style: { color: '#64748b', fontSize: '11px' } }
+                        : undefined,
+                    labels: i === 0
+                        ? {
+                            formatter: function (v) {
+                                return (v === null || v === undefined || !Number.isFinite(Number(v)))
+                                    ? ''
+                                    : (Math.round(Number(v)) + ' W');
+                            },
+                            style: { fontSize: '10px', colors: '#94a3b8' }
+                        }
+                        : { show: false },
+                    axisBorder: { show: i === 0 },
+                    axisTicks: { show: i === 0 }
+                });
+            }
         }
         return yaxes.length === 1 ? yaxes[0] : yaxes;
     }
@@ -1616,7 +1693,8 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         if (!framed) {
             return;
         }
-        const domain = wattExtent100(framed.lists);
+        // A30 L2: live paint does not refit Y; reuse snapped domain for this window.
+        const domain = marstekDomain(framed.lists);
         // No Apex animation on axis: RAF already provides continuous 1:1 time scroll.
         chart.updateOptions({
             colors: framed.colors,
@@ -1654,7 +1732,7 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             startSmooth();
             return;
         }
-        const domain = wattExtent100(framed.lists);
+        const domain = marstekDomain(framed.lists);
         const tipTitle = {
             formatter: function (seriesName) {
                 if (seriesName === 'Grid') {
@@ -1708,6 +1786,30 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         chart.render().then(function () {
             startSmooth();
             paintLiveCounters();
+            if (typeof hpMountYScaleButtons === 'function') {
+                hpMountYScaleButtons(host, {
+                    onUp: function () {
+                        if (marstekYScale.nudge(1) && chart) {
+                            const framed2 = frameSeries();
+                            if (framed2) {
+                                chart.updateOptions({
+                                    yaxis: yAxesFor(framed2.names, marstekDomain(framed2.lists))
+                                }, false, false);
+                            }
+                        }
+                    },
+                    onDown: function () {
+                        if (marstekYScale.nudge(-1) && chart) {
+                            const framed2 = frameSeries();
+                            if (framed2) {
+                                chart.updateOptions({
+                                    yaxis: yAxesFor(framed2.names, marstekDomain(framed2.lists))
+                                }, false, false);
+                            }
+                        }
+                    }
+                });
+            }
             setMsg('Live · ' + (windowSec / 60) + ' min window · smooth scroll', false);
         });
     }
