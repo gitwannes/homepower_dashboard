@@ -1,9 +1,9 @@
 <!-- --- file: docs/todo/phaseH-hardening.md --- -->
 # Phase H — Operational & Settings Hardening
 
-**Status:** **H1** / **H2** / **H3** / **H4** Done (2026-12-04) — move this file offline when convenient  
-**Last updated:** 2026-12-04 (**H4** close-out / Last DoD)  
-**Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/power-notes.md`](../power-notes.md) · `marstek/poller.py` · `marstek/watchdog.sh` · `backup/power_db_backup.sh`
+**Status:** **H1**–**H4** Done; **H5** open (Parallel)  
+**Last updated:** 2026-12-07 (**H5** triage)  
+**Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/power-notes.md`](../power-notes.md) · `marstek/poller.py` · `marstek/watchdog.sh` · `backup/power_db_backup.sh` · `settings.php`
 
 ---
 
@@ -21,10 +21,18 @@ Operational reliability, configuration/probe boundary safety, error diagnostics,
 | **H2** | Done 2026-12-03 | M | Two DSM minute Tasks: logger `-poll` + `watchdog.sh ensure` (no boot poller; exit 3 / `-v`) |
 | **H3** | Done 2026-12-04 | M | bugfix: poller survive SQLite lock + file heartbeat; Ops5 weekly `marstek_raw` |
 | **H4** | Done 2026-12-04 | M | bugfix: throttle live_json 20s + Ops5 30min ceiling + timings/`-v`/log |
+| **H5** | open (Parallel) | M | Settings: LAN detect P1 / Marstek / WebBox when offline; allow applying found IP |
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-07 — H5 triage (device LAN detect)
+
+> when P1 meter is offline, in settings: run P1 detection and when found: allow P1 IP to be changed to this
+> 	also detection like P1 for marstek & webbox?
+
+**Placement:** **H5** (Settings / probe affinity). Parallel — independent of **W1** / **B2**. Kickoff locks discovery method, UX (detect button vs auto), and apply-IP confirm flow. No product code until `kickoff H5` + `implement`.
 
 ### 2026-12-04 — close H4
 

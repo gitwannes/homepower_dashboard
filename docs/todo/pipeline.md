@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-07 (**A30** closed; Sequence **W1** → **B2** → **Ops9** → **Ops7**)
+**Last updated:** 2026-12-07 (**B2c** coding — **B2c.16** Work mode triage; Sequence **B2c** → **W1** → **B2d** → **B2e** → **Ops9** → **Ops7**; **H5** Parallel)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -93,17 +93,22 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | # | Status | Size | Id | What | Detail |
 |---|---|---|---|---|---|
-| 1 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| 2 | open | L | **B2** | Battery policy engine (own UI) + Modbus control + homepower contract (after B2b) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 3 | open | M | **Ops9** | Setup Ops5 `power_db_backup` on Synology **Sofie** | [`roadmap.md`](../roadmap.md) § Ops9 · [`deploy.md`](../deploy.md) |
-| 4 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
-**Queued in letter B (after B2):** **B3+** arbitrage / sauna / euro — [`phaseB-battery.md`](phaseB-battery.md).
+| 1 | coding | M | **B2c** | `/marstek`; **B2c.16** Work mode → Technical shipped; await smoke / `close B2c` | [`phaseB-battery.md`](phaseB-battery.md) |
+| 2 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
+| 3 | open | M | **B2d** | Charge-cycle history table (start/end, reason, SOC, useful fields) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 4 | open | L | **B2e** | Battery policy engine remainder (Peak Guard / Heavy-Load / BMS cal; prior **B2** body) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 5 | open | M | **Ops9** | Setup Ops5 `power_db_backup` on Synology **Sofie** | [`roadmap.md`](../roadmap.md) § Ops9 · [`deploy.md`](../deploy.md) |
+| 6 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
+**Queued in letter B (after B2e):** **B3+** euro / dry-run — [`phaseB-battery.md`](phaseB-battery.md).  
+**Note:** Done **B2a** / **B2b** keep probe CLI / Force-Charge. Operator ordered B2 expand as a→b→c; free ids are **B2c** / **B2d** / **B2e**.
 
 ---
 
 ## Parallel
 
-*(none open)*
+| Status | Size | Id | What | Detail |
+|---|---|---|---|---|
+| open | M | **H5** | Settings: LAN detect P1 / Marstek / WebBox when offline; apply found IP | [`phaseH-hardening.md`](phaseH-hardening.md) |
 
 ---
 
@@ -124,7 +129,7 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
 | **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A30** Done — move file offline when convenient) |
-| **B** | Marstek battery: B1–B1d / **B2a** / **B2b** / **B4**–**B6** / **B99** Done; B2 / B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
+| **B** | Marstek battery: B1–B1d / **B2a** / **B2b** / **B4**–**B6** / **B99** Done; **B2c**–**B2e** open; B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| **H** | Operational & Settings hardening (**H1**–**H4** Done — move file offline when convenient) | [`phaseH-hardening.md`](phaseH-hardening.md) |
+| **H** | Operational & Settings hardening (**H1**–**H4** Done; **H5** Parallel open) | [`phaseH-hardening.md`](phaseH-hardening.md) |

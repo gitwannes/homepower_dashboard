@@ -331,11 +331,15 @@ def _read_sample(client: ModbusTcpClient) -> Dict[str, Any]:
     monthly_chg = _u32_energy(bucket, registers.REG_MONTHLY_CHG_KWH)
     monthly_dis = _u32_energy(bucket, registers.REG_MONTHLY_DIS_KWH)
 
+    # B2c.13: display RTE capped at 100%; flag when EMS lifetime counters invert.
+    ems_counters_inconsistent = (
+        chg is not None and dis is not None and float(dis) > float(chg)
+    )
     rte_pct: Optional[float] = None
     if chg is not None and dis is not None and chg > 0:
-        rte_pct = round(100.0 * dis / chg, 1)
+        rte_pct = round(min(100.0, 100.0 * float(dis) / float(chg)), 1)
 
-    # B4: lifetime round-trip loss (not still stored as usable above 12% floor).
+    # B4 / B2c.13b: lifetime round-trip loss (not still stored as usable above 12% floor).
     roundtrip_lost_kwh: Optional[float] = None
     usable_for_loss = energy.get("usable_kwh")
     if chg is not None and dis is not None and usable_for_loss is not None:
@@ -389,6 +393,7 @@ def _read_sample(client: ModbusTcpClient) -> Dict[str, Any]:
         "monthly_chg_kwh": monthly_chg,
         "monthly_dis_kwh": monthly_dis,
         "rte_pct": rte_pct,
+        "ems_counters_inconsistent": ems_counters_inconsistent,
         "roundtrip_lost_kwh": roundtrip_lost_kwh,
         "soc_rate_pct_per_h": soc_rate,
         "max_discharge_w": 2500,

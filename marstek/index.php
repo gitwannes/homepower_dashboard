@@ -1,11 +1,12 @@
 <?php
 # --- file: marstek/index.php ---
 /**
- * B1c Marstek status page (/marstek): live pack/flows/today + link health.
+ * B1c Marstek status page (/marstek): live pack + link health.
  * B6: Live sliding graph from marstek_raw (1/2/5 min; 1 s poll; Grid+Battery+Solar).
- * B2b/B5: Force-charge pane (goal SOC + ±500 W Start/Cancel; live W re-apply).
- * B4: lifetime round-trip loss (chg - dis - usable) + calculated RTE % on Pack pane.
- * B5: Pack usable-SOC %/h + max-discharge endurance HH:MM @ 2500 W.
+ * B2b/B5: Force-charge (goal SOC + ±500 W Start/Cancel; live W re-apply).
+ * B4: lifetime round-trip loss (chg - dis - usable) + calculated RTE %.
+ * B5: usable-SOC %/h + max-discharge endurance HH:MM @ 2500 W.
+ * B2c: mode switch (Native / Force / Peak+Sauna placeholders) + status pane restructure.
  */
 date_default_timezone_set('Europe/Brussels');
 require_once dirname(__DIR__) . '/site_settings.php';
@@ -95,6 +96,129 @@ function msk_format_hhmm(?int $totalMinutes): ?string
     $h = intdiv($mins, 60);
     $m = $mins % 60;
     return sprintf('%02d:%02d', $h, $m);
+}
+
+/**
+ * B2c.13: lifetime RTE display (cap 100%) + EMS counter inconsistency flag.
+ *
+ * @param mixed $chg
+ * @param mixed $dis
+ * @return array{rte_pct: ?float, inconsistent: bool}
+ */
+function msk_rte_from_lifetime($chg, $dis): array
+{
+    $out = ['rte_pct' => null, 'inconsistent' => false];
+    if (!is_numeric($chg) || !is_numeric($dis)) {
+        return $out;
+    }
+    $c = (float)$chg;
+    $d = (float)$dis;
+    $out['inconsistent'] = ($d > $c);
+    if ($c > 0.0) {
+        $out['rte_pct'] = round(min(100.0, 100.0 * $d / $c), 1);
+    }
+    return $out;
+}
+
+/**
+ * B2c.14: Homepower day charge/discharge kWh.
+ * Open local day = live lifetime counter delta on readings; finished days = daily_history.
+ * W-integral fallback only when lifetime counters are missing.
+ *
+ * @return array{chg: ?float, dis: ?float, src: string}
+ */
+function msk_homepower_day_kwh(PDO $pdo, string $day): array
+{
+    $today = date('Y-m-d');
+    $dayStart = $day . ' 00:00:00';
+    $nextDay = date('Y-m-d', strtotime($day . ' +1 day')) . ' 00:00:00';
+
+    if ($day === $today) {
+        try {
+            $stmt = $pdo->prepare(
+                "SELECT MIN(battery_chg_kwh) AS chg_min, MAX(battery_chg_kwh) AS chg_max,
+                        MIN(battery_dis_kwh) AS dis_min, MAX(battery_dis_kwh) AS dis_max,
+                        COUNT(battery_chg_kwh) AS n_chg, COUNT(battery_dis_kwh) AS n_dis
+                 FROM readings
+                 WHERE timestamp >= ? AND timestamp < ?
+                   AND battery_chg_kwh IS NOT NULL"
+            );
+            $stmt->execute([$dayStart, $nextDay]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (is_array($row) && (int)($row['n_chg'] ?? 0) >= 2) {
+                $chgDelta = null;
+                $disDelta = null;
+                if ($row['chg_min'] !== null && $row['chg_max'] !== null) {
+                    $delta = (float)$row['chg_max'] - (float)$row['chg_min'];
+                    if ($delta >= -0.01) {
+                        $chgDelta = round(max(0.0, $delta), 3);
+                    }
+                }
+                if ($row['dis_min'] !== null && $row['dis_max'] !== null && (int)($row['n_dis'] ?? 0) >= 2) {
+                    $delta = (float)$row['dis_max'] - (float)$row['dis_min'];
+                    if ($delta >= -0.01) {
+                        $disDelta = round(max(0.0, $delta), 3);
+                    }
+                }
+                if ($chgDelta !== null || $disDelta !== null) {
+                    return [
+                        'chg' => $chgDelta,
+                        'dis' => $disDelta,
+                        'src' => 'live lifetime delta',
+                    ];
+                }
+            }
+        } catch (Throwable $e) {
+            // fall through to W-integral
+        }
+        try {
+            $stmt = $pdo->prepare(
+                "SELECT
+                    SUM(CASE WHEN battery_power_w > 0 THEN battery_power_w ELSE 0 END) AS chg_w_sum,
+                    SUM(CASE WHEN battery_power_w < 0 THEN -battery_power_w ELSE 0 END) AS dis_w_sum,
+                    COUNT(battery_power_w) AS n
+                 FROM readings
+                 WHERE timestamp >= ? AND timestamp < ? AND battery_power_w IS NOT NULL"
+            );
+            $stmt->execute([$dayStart, $nextDay]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (is_array($row) && (int)($row['n'] ?? 0) > 0) {
+                return [
+                    'chg' => round(((float)$row['chg_w_sum']) / 60.0 / 1000.0, 3),
+                    'dis' => round(((float)$row['dis_w_sum']) / 60.0 / 1000.0, 3),
+                    'src' => 'readings integral',
+                ];
+            }
+        } catch (Throwable $e) {
+            // ignore
+        }
+        return ['chg' => null, 'dis' => null, 'src' => ''];
+    }
+
+    // Finished calendar day: warehouse daily_history.
+    try {
+        $stmt = $pdo->prepare(
+            'SELECT battery_charge_kwh, battery_discharge_kwh FROM daily_history WHERE date = ? LIMIT 1'
+        );
+        $stmt->execute([$day]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (is_array($row)) {
+            $chg = null;
+            $dis = null;
+            if ($row['battery_charge_kwh'] !== null && $row['battery_charge_kwh'] !== '') {
+                $chg = (float)$row['battery_charge_kwh'];
+            }
+            if ($row['battery_discharge_kwh'] !== null && $row['battery_discharge_kwh'] !== '') {
+                $dis = (float)$row['battery_discharge_kwh'];
+            }
+            if ($chg !== null || $dis !== null) {
+                return ['chg' => $chg, 'dis' => $dis, 'src' => 'daily_history'];
+            }
+        }
+    } catch (Throwable $e) {
+        // older schema
+    }
+    return ['chg' => null, 'dis' => null, 'src' => ''];
 }
 
 /**
@@ -401,6 +525,277 @@ if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'chart') {
     exit;
 }
 
+/**
+ * B2c: refresh status tiles from live JSON + warehouse (5 s Live checkbox).
+ *
+ * @return array<string, mixed>
+ */
+function msk_status_snapshot(PDO $pdo, array $settings): array
+{
+    $storedFresh = hp_load_stored($pdo);
+    $settingsFresh = hp_merge_settings($storedFresh);
+
+    $live = [
+        'soc_pct' => null,
+        'ac_power_w' => null,
+        'dc_power_w' => null,
+        'fault_code' => null,
+        'fault_label' => '',
+        'ts' => null,
+        'power_state' => null,
+        'hold_deadband_w' => 50,
+        'capacity_kwh' => null,
+        'capacity_source' => null,
+        'remaining_kwh' => null,
+        'usable_kwh' => null,
+        'usable_pct' => null,
+        'headroom_kwh' => null,
+        'soc_floor_pct' => 12.0,
+        'batt_v' => null,
+        'batt_a' => null,
+        'cycles' => null,
+        'cell_min_v' => null,
+        'cell_max_v' => null,
+        'cell_delta_v' => null,
+        'total_chg_kwh' => null,
+        'total_dis_kwh' => null,
+        'daily_chg_kwh' => null,
+        'daily_dis_kwh' => null,
+        'monthly_chg_kwh' => null,
+        'monthly_dis_kwh' => null,
+        'rte_pct' => null,
+        'roundtrip_lost_kwh' => null,
+        'soc_rate_pct_per_h' => null,
+        'max_discharge_w' => HP_MAX_DISCHARGE_W,
+        'endurance_minutes' => null,
+        'endurance_hhmm' => null,
+        'work_mode' => null,
+        'work_mode_label' => '',
+        'inv_state' => null,
+        'rs485_control' => null,
+    ];
+    $liveRaw = trim((string)($settingsFresh['marstek_live_json'] ?? ''));
+    if ($liveRaw !== '') {
+        $decoded = json_decode($liveRaw, true);
+        if (is_array($decoded)) {
+            $live = array_merge($live, $decoded);
+        }
+    }
+
+    $mskLost = null;
+    if (
+        isset($live['total_chg_kwh'], $live['total_dis_kwh'], $live['usable_kwh'])
+        && is_numeric($live['total_chg_kwh'])
+        && is_numeric($live['total_dis_kwh'])
+        && is_numeric($live['usable_kwh'])
+    ) {
+        $mskLost = (float)$live['total_chg_kwh'] - (float)$live['total_dis_kwh'] - (float)$live['usable_kwh'];
+    } elseif (isset($live['roundtrip_lost_kwh']) && is_numeric($live['roundtrip_lost_kwh'])) {
+        $mskLost = (float)$live['roundtrip_lost_kwh'];
+    }
+    if ($mskLost !== null && $mskLost < 0) {
+        $mskLost = 0.0;
+    }
+    $live['roundtrip_lost_kwh'] = $mskLost;
+
+    // B2c.13: always recompute capped RTE from lifetime EMS (survives stale poller JSON).
+    $rteInfo = msk_rte_from_lifetime($live['total_chg_kwh'] ?? null, $live['total_dis_kwh'] ?? null);
+    $live['rte_pct'] = $rteInfo['rte_pct'];
+    $live['ems_counters_inconsistent'] = $rteInfo['inconsistent'];
+
+    $deadband = isset($live['hold_deadband_w']) && is_numeric($live['hold_deadband_w'])
+        ? (int)$live['hold_deadband_w']
+        : 50;
+    $floorPct = isset($live['soc_floor_pct']) && is_numeric($live['soc_floor_pct'])
+        ? (float)$live['soc_floor_pct']
+        : 12.0;
+    $maxDisW = isset($live['max_discharge_w']) && is_numeric($live['max_discharge_w'])
+        ? (int)$live['max_discharge_w']
+        : HP_MAX_DISCHARGE_W;
+    $live['max_discharge_w'] = $maxDisW;
+
+    $socRate = null;
+    if (isset($live['soc_rate_pct_per_h']) && is_numeric($live['soc_rate_pct_per_h'])) {
+        $socRate = (float)$live['soc_rate_pct_per_h'];
+    } elseif (
+        isset($live['ac_power_w'], $live['capacity_kwh'])
+        && is_numeric($live['ac_power_w'])
+        && is_numeric($live['capacity_kwh'])
+    ) {
+        $acW = (float)$live['ac_power_w'];
+        if (abs($acW) > $deadband) {
+            $spanKwh = (float)$live['capacity_kwh'] * max(0.0, (100.0 - $floorPct) / 100.0);
+            if ($spanKwh > 0) {
+                $socRate = round(($acW / ($spanKwh * 1000.0)) * 100.0, 1);
+            }
+        }
+    }
+    $live['soc_rate_pct_per_h'] = $socRate;
+
+    $enduranceMin = null;
+    if (isset($live['endurance_minutes']) && is_numeric($live['endurance_minutes'])) {
+        $enduranceMin = (int)$live['endurance_minutes'];
+    } elseif (isset($live['usable_kwh']) && is_numeric($live['usable_kwh']) && $maxDisW > 0) {
+        $enduranceMin = (int)round(((float)$live['usable_kwh'] / ($maxDisW / 1000.0)) * 60.0);
+    }
+    $live['endurance_minutes'] = $enduranceMin;
+    if (!isset($live['endurance_hhmm']) || $live['endurance_hhmm'] === null || $live['endurance_hhmm'] === '') {
+        $live['endurance_hhmm'] = msk_format_hhmm($enduranceMin);
+    }
+
+    $sampleAge = null;
+    if (isset($live['ts']) && is_numeric($live['ts']) && (int)$live['ts'] > 0) {
+        $sampleAge = time() - (int)$live['ts'];
+    }
+
+    $powerState = trim((string)($live['power_state'] ?? ''));
+    if ($powerState === '' && isset($live['ac_power_w']) && $live['ac_power_w'] !== null && $live['ac_power_w'] !== '') {
+        $w = (float)$live['ac_power_w'];
+        if ($w > $deadband) {
+            $powerState = 'Charge';
+        } elseif ($w < -$deadband) {
+            $powerState = 'Discharge';
+        } else {
+            $powerState = 'Hold';
+        }
+    }
+
+    $hbTs = 0;
+    $hbFile = __DIR__ . DIRECTORY_SEPARATOR . 'poller.heartbeat';
+    if (is_readable($hbFile)) {
+        $hbRawFile = trim((string)@file_get_contents($hbFile));
+        if (is_numeric($hbRawFile)) {
+            $hbTs = (int)$hbRawFile;
+        } else {
+            $hbMtime = @filemtime($hbFile);
+            if ($hbMtime !== false) {
+                $hbTs = (int)$hbMtime;
+            }
+        }
+    }
+    if ($hbTs <= 0) {
+        $hbRaw = trim((string)($settingsFresh['marstek_poller_heartbeat_ts'] ?? ''));
+        $hbTs = is_numeric($hbRaw) ? (int)$hbRaw : 0;
+    }
+    $hbAge = $hbTs > 0 ? (time() - $hbTs) : null;
+    $hbStale = ($hbAge === null || $hbAge > 10);
+    $linkOk = trim((string)($settingsFresh['marstek_link_ok'] ?? '')) === '1';
+
+    $restartRaw = trim((string)($settingsFresh['marstek_poller_last_restart_ts'] ?? ''));
+    $restartTs = is_numeric($restartRaw) ? (int)$restartRaw : 0;
+    $restartReason = trim((string)($settingsFresh['marstek_poller_last_restart_reason'] ?? ''));
+    $restartLabel = $restartTs > 0 ? date('Y-m-d H:i:s', $restartTs) : '';
+
+    $wm = trim((string)($live['work_mode_label'] ?? ''));
+    if ($wm === '' && $live['work_mode'] !== null && $live['work_mode'] !== '') {
+        $wm = 'raw ' . (string)$live['work_mode'];
+    }
+
+    $today = date('Y-m-d');
+    $monthKey = date('Y-m');
+    $whMonthChg = null;
+    $whMonthDis = null;
+    $hpDay = msk_homepower_day_kwh($pdo, $today);
+    $hpDayChg = $hpDay['chg'];
+    $hpDayDis = $hpDay['dis'];
+    $hpDaySrc = $hpDay['src'];
+    try {
+        $stmt = $pdo->prepare(
+            'SELECT battery_charge_kwh, battery_discharge_kwh FROM monthly_history WHERE year_month = ? LIMIT 1'
+        );
+        $stmt->execute([$monthKey]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (is_array($row)) {
+            if ($row['battery_charge_kwh'] !== null && $row['battery_charge_kwh'] !== '') {
+                $whMonthChg = (float)$row['battery_charge_kwh'];
+            }
+            if ($row['battery_discharge_kwh'] !== null && $row['battery_discharge_kwh'] !== '') {
+                $whMonthDis = (float)$row['battery_discharge_kwh'];
+            }
+        }
+    } catch (Throwable $e) {
+        // older schema
+    }
+
+    $rateStr = '—';
+    if ($live['soc_rate_pct_per_h'] !== null && $live['soc_rate_pct_per_h'] !== '') {
+        $rate = (float)$live['soc_rate_pct_per_h'];
+        $rateStr = ($rate > 0 ? '+' : '') . number_format($rate, 1, '.', '') . ' %/h';
+    }
+
+    $hbText = 'No heartbeat';
+    if ($hbAge !== null) {
+        $hbText = ($hbStale ? 'Stale' : 'Fresh') . ' (' . (int)$hbAge . ' s)';
+    }
+
+    return [
+        'ok' => true,
+        'soc_pct' => $live['soc_pct'],
+        'soc_pct_s' => msk_num($live['soc_pct'], 1) . (($live['soc_pct'] !== null && $live['soc_pct'] !== '') ? '%' : ''),
+        'power_state' => $powerState !== '' ? $powerState : '—',
+        'remaining_kwh_s' => msk_num($live['remaining_kwh'], 2) . (($live['remaining_kwh'] !== null && $live['remaining_kwh'] !== '') ? ' kWh' : ''),
+        'usable_kwh_s' => msk_num($live['usable_kwh'], 2) . (($live['usable_kwh'] !== null && $live['usable_kwh'] !== '') ? ' kWh' : ''),
+        'usable_pct_s' => msk_num($live['usable_pct'], 1) . (($live['usable_pct'] !== null && $live['usable_pct'] !== '') ? '% usable' : ''),
+        'soc_floor_pct_s' => msk_num($live['soc_floor_pct'], 0),
+        'work_mode_s' => $wm !== '' ? $wm : '—',
+        'work_mode_anomaly' => (($wm !== '' ? $wm : '—') !== 'Self consumption'),
+        'work_mode_anomaly_title' => 'Expected: Self consumption. Our control uses Modbus overrides on top of that mode. This value should not appear in normal operation.',
+        'inv_state' => $live['inv_state'],
+        'headroom_kwh_s' => msk_num($live['headroom_kwh'], 2) . (($live['headroom_kwh'] !== null && $live['headroom_kwh'] !== '') ? ' kWh' : ''),
+        'soc_rate_s' => $rateStr,
+        'endurance_hhmm' => ($live['endurance_hhmm'] !== null && $live['endurance_hhmm'] !== '') ? (string)$live['endurance_hhmm'] : '—',
+        'max_discharge_w' => $maxDisW,
+        'rte_pct_s' => msk_num($live['rte_pct'], 1) . (($live['rte_pct'] !== null && $live['rte_pct'] !== '') ? '%' : ''),
+        'ems_counters_inconsistent' => !empty($live['ems_counters_inconsistent']),
+        'lost_kwh_s' => msk_num($live['roundtrip_lost_kwh'], 2) . (($live['roundtrip_lost_kwh'] !== null && $live['roundtrip_lost_kwh'] !== '') ? ' kWh' : ''),
+        'total_chg_s' => msk_num($live['total_chg_kwh'], 2) . (($live['total_chg_kwh'] !== null && $live['total_chg_kwh'] !== '') ? ' kWh' : ''),
+        'total_dis_s' => msk_num($live['total_dis_kwh'], 2) . (($live['total_dis_kwh'] !== null && $live['total_dis_kwh'] !== '') ? ' kWh' : ''),
+        'ems_month_chg_s' => msk_num($live['monthly_chg_kwh'], 2) . (($live['monthly_chg_kwh'] !== null && $live['monthly_chg_kwh'] !== '') ? ' kWh' : ''),
+        'ems_month_dis_s' => msk_num($live['monthly_dis_kwh'], 2) . (($live['monthly_dis_kwh'] !== null && $live['monthly_dis_kwh'] !== '') ? ' kWh' : ''),
+        'ems_day_chg_s' => msk_num($live['daily_chg_kwh'], 2) . (($live['daily_chg_kwh'] !== null && $live['daily_chg_kwh'] !== '') ? ' kWh' : ''),
+        'ems_day_dis_s' => msk_num($live['daily_dis_kwh'], 2) . (($live['daily_dis_kwh'] !== null && $live['daily_dis_kwh'] !== '') ? ' kWh' : ''),
+        'hp_month_chg_s' => msk_num($whMonthChg, 3) . ($whMonthChg !== null ? ' kWh' : ''),
+        'hp_month_dis_s' => msk_num($whMonthDis, 3) . ($whMonthDis !== null ? ' kWh' : ''),
+        'hp_day_chg_s' => msk_num($hpDayChg, 3) . ($hpDayChg !== null ? ' kWh' : ''),
+        'hp_day_dis_s' => msk_num($hpDayDis, 3) . ($hpDayDis !== null ? ' kWh' : ''),
+        'hp_day_src' => $hpDaySrc,
+        'link_ok' => $linkOk,
+        'link_s' => $linkOk ? 'OK' : 'Fail / unknown',
+        'hb_stale' => $hbStale,
+        'hb_s' => $hbText,
+        'sample_age_s' => $sampleAge === null ? '—' : ((int)$sampleAge . ' s'),
+        'restart_s' => $restartLabel !== ''
+            ? ($restartLabel . ($restartReason !== '' ? ' · ' . $restartReason : ''))
+            : '—',
+        'ac_power_w_s' => msk_int($live['ac_power_w']) . (($live['ac_power_w'] !== null && $live['ac_power_w'] !== '') ? ' W' : ''),
+        'dc_power_w_s' => msk_int($live['dc_power_w']) . (($live['dc_power_w'] !== null && $live['dc_power_w'] !== '') ? ' W' : ''),
+        'capacity_kwh_s' => msk_num($live['capacity_kwh'], 2) . (($live['capacity_kwh'] !== null && $live['capacity_kwh'] !== '') ? ' kWh' : ''),
+        'batt_v_s' => msk_num($live['batt_v'], 1) . (($live['batt_v'] !== null && $live['batt_v'] !== '') ? ' V' : ''),
+        'batt_a_s' => msk_num($live['batt_a'], 2) . (($live['batt_a'] !== null && $live['batt_a'] !== '') ? ' A' : ''),
+        'cycles_s' => msk_int($live['cycles']),
+        'cell_s' => msk_num($live['cell_min_v'], 3) . ' / ' . msk_num($live['cell_max_v'], 3) . ' V',
+        'cell_delta_s' => 'Δ ' . msk_num($live['cell_delta_v'], 3) . ' V',
+        'rs485_s' => ($live['rs485_control'] !== null && $live['rs485_control'] !== '')
+            ? (string)$live['rs485_control']
+            : '—',
+        'fault_s' => (!empty($live['fault_label']) || (!empty($live['fault_code']) && (int)$live['fault_code'] !== 0))
+            ? (string)($live['fault_label'] !== '' ? $live['fault_label'] : ('code ' . $live['fault_code']))
+            : '',
+        // unused arg kept for call-site clarity
+        '_settings_ip' => trim((string)($settings['marstek_ip'] ?? '')),
+    ];
+}
+
+if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'status') {
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        echo json_encode(msk_status_snapshot($pdo, $settings));
+    } catch (Throwable $e) {
+        echo json_encode(['ok' => false, 'error' => 'Status refresh failed.']);
+    }
+    exit;
+}
+
 $configured = hp_integration_filled($settings, 'marstek');
 $active = hp_integration_active($settings, 'marstek', $stored);
 
@@ -488,11 +883,9 @@ if ($liveRaw !== '') {
     }
 }
 
-// B4: lost = lifetime chg - dis - usable (above 12% floor). Prefer poller field; recompute if missing.
+// B4 / B2c.13b: lost = max(0, lifetime chg - dis - usable). Recompute from EMS + usable.
 $mskLost = null;
-if (isset($live['roundtrip_lost_kwh']) && is_numeric($live['roundtrip_lost_kwh'])) {
-    $mskLost = (float)$live['roundtrip_lost_kwh'];
-} elseif (
+if (
     isset($live['total_chg_kwh'], $live['total_dis_kwh'], $live['usable_kwh'])
     && is_numeric($live['total_chg_kwh'])
     && is_numeric($live['total_dis_kwh'])
@@ -503,8 +896,16 @@ if (isset($live['roundtrip_lost_kwh']) && is_numeric($live['roundtrip_lost_kwh']
         $mskLost = 0.0;
     }
     $mskLost = round($mskLost, 3);
+} elseif (isset($live['roundtrip_lost_kwh']) && is_numeric($live['roundtrip_lost_kwh'])) {
+    $mskLost = max(0.0, (float)$live['roundtrip_lost_kwh']);
 }
 $live['roundtrip_lost_kwh'] = $mskLost;
+
+// B2c.13: capped RTE + inconsistency flag (do not trust uncapped poller JSON).
+$rteInfo = msk_rte_from_lifetime($live['total_chg_kwh'] ?? null, $live['total_dis_kwh'] ?? null);
+$live['rte_pct'] = $rteInfo['rte_pct'];
+$emsCountersInconsistent = $rteInfo['inconsistent'];
+$live['ems_counters_inconsistent'] = $emsCountersInconsistent;
 
 // B5: usable-SOC %/h from live Battery W; endurance HH:MM at max discharge.
 $deadbandEarly = isset($live['hold_deadband_w']) && is_numeric($live['hold_deadband_w'])
@@ -598,55 +999,60 @@ function msk_int($value): string
     return (string)(int)round((float)$value);
 }
 
-// Homepower today: warehouse daily_history + readings integral (local calendar).
+// Homepower day/month. B2c.14 open day = live lifetime delta; B2c.15 month = warehouse sum.
 $today = date('Y-m-d');
-$todayStart = $today . ' 00:00:00';
-$whChg = null;
-$whDis = null;
-$rdChg = null;
-$rdDis = null;
-try {
-    $stmt = $pdo->prepare(
-        'SELECT battery_charge_kwh, battery_discharge_kwh FROM daily_history WHERE date = ? LIMIT 1'
-    );
-    $stmt->execute([$today]);
-    $row = $stmt->fetch(PDO::FETCH_ASSOC);
-    if (is_array($row)) {
-        if ($row['battery_charge_kwh'] !== null && $row['battery_charge_kwh'] !== '') {
-            $whChg = (float)$row['battery_charge_kwh'];
-        }
-        if ($row['battery_discharge_kwh'] !== null && $row['battery_discharge_kwh'] !== '') {
-            $whDis = (float)$row['battery_discharge_kwh'];
-        }
-    }
-} catch (Throwable $e) {
-    // Column may be absent on older DBs until schema ensure.
-}
+$monthKey = date('Y-m');
+$whMonthChg = null;
+$whMonthDis = null;
+$hpDay = msk_homepower_day_kwh($pdo, $today);
+$hpDayChg = $hpDay['chg'];
+$hpDayDis = $hpDay['dis'];
+$hpDaySrc = $hpDay['src'];
 
 try {
     $stmt = $pdo->prepare(
-        "SELECT
-            SUM(CASE WHEN battery_power_w > 0 THEN battery_power_w ELSE 0 END) AS chg_w_sum,
-            SUM(CASE WHEN battery_power_w < 0 THEN -battery_power_w ELSE 0 END) AS dis_w_sum,
-            COUNT(battery_power_w) AS n
-         FROM readings
-         WHERE timestamp >= ? AND battery_power_w IS NOT NULL"
+        'SELECT battery_charge_kwh, battery_discharge_kwh FROM monthly_history WHERE year_month = ? LIMIT 1'
     );
-    $stmt->execute([$todayStart]);
+    $stmt->execute([$monthKey]);
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
-    if (is_array($row) && (int)($row['n'] ?? 0) > 0) {
-        // 1-min mean W -> kWh: sum(W) * (1/60) / 1000
-        $rdChg = round(((float)$row['chg_w_sum']) / 60.0 / 1000.0, 3);
-        $rdDis = round(((float)$row['dis_w_sum']) / 60.0 / 1000.0, 3);
+    if (is_array($row)) {
+        if ($row['battery_charge_kwh'] !== null && $row['battery_charge_kwh'] !== '') {
+            $whMonthChg = (float)$row['battery_charge_kwh'];
+        }
+        if ($row['battery_discharge_kwh'] !== null && $row['battery_discharge_kwh'] !== '') {
+            $whMonthDis = (float)$row['battery_discharge_kwh'];
+        }
     }
 } catch (Throwable $e) {
-    // battery columns may be missing before first Marstek minute snap.
+    // Column may be absent on older DBs.
 }
 
 $ip = trim((string)($settings['marstek_ip'] ?? ''));
 $unit = trim((string)($settings['marstek_unit_id'] ?? '1'));
 $capSource = trim((string)($live['capacity_source'] ?? ''));
 $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !== '' ? $capSource : '—');
+
+$wmLabel = trim((string)($live['work_mode_label'] ?? ''));
+if ($wmLabel === '' && $live['work_mode'] !== null && $live['work_mode'] !== '') {
+    $wmLabel = 'raw ' . (string)$live['work_mode'];
+}
+// B2c.16: expected EMS work mode is Self consumption; anything else is an anomaly.
+$wmDisplay = $wmLabel !== '' ? $wmLabel : '—';
+$wmAnomaly = ($wmDisplay !== 'Self consumption');
+$wmAnomalyTitle = 'Expected: Self consumption. Our control uses Modbus overrides on top of that mode. This value should not appear in normal operation.';
+$socRateLabel = '—';
+if ($live['soc_rate_pct_per_h'] !== null && $live['soc_rate_pct_per_h'] !== '') {
+    $rateTmp = (float)$live['soc_rate_pct_per_h'];
+    $socRateLabel = ($rateTmp > 0 ? '+' : '') . msk_num($rateTmp, 1) . ' %/h';
+}
+$hbLabel = 'No heartbeat';
+if ($hbAge !== null) {
+    $hbLabel = ($hbStale ? 'Stale' : 'Fresh') . ' (' . (int)$hbAge . ' s)';
+}
+$restartCombined = '—';
+if ($restartLabel !== '') {
+    $restartCombined = $restartLabel . ($restartReason !== '' ? ' · ' . $restartReason : '');
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -661,7 +1067,7 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
 <main class="max-w-3xl mx-auto px-4 py-8 space-y-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-            <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Battery (observe + force charge)</p>
+            <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Battery</p>
             <h1 class="text-2xl font-bold">Marstek status</h1>
         </div>
         <div class="flex gap-3 text-sm">
@@ -681,107 +1087,19 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             </div>
         <?php endif; ?>
 
-        <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
-            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Live</h2>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
-                <div>
-                    <p class="text-xs text-slate-500" title="State of Charge (%)">SOC</p>
-                    <p class="text-xl font-mono font-semibold"><?= htmlspecialchars(msk_num($live['soc_pct'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['soc_pct'] !== null && $live['soc_pct'] !== '') ? '%' : '' ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Battery W (L6)</p>
-                    <p class="text-xl font-mono font-semibold"><?= htmlspecialchars(msk_int($live['ac_power_w']), ENT_QUOTES, 'UTF-8') ?><?= ($live['ac_power_w'] !== null && $live['ac_power_w'] !== '') ? ' W' : '' ?></p>
-                    <p class="text-[10px] text-slate-400">+ charge / - discharge</p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500" title="Hold = Battery W between -<?= (int)$deadband ?> and +<?= (int)$deadband ?> W. This is a deadband, not sensor accuracy. Small swings around zero are shown as Hold so the state does not flicker.">State</p>
-                    <?php
-                    $stateClass = 'text-slate-700';
-                    if ($powerState === 'Charge') {
-                        $stateClass = 'text-sky-700';
-                    } elseif ($powerState === 'Discharge') {
-                        $stateClass = 'text-amber-700';
-                    } elseif ($powerState === 'Hold') {
-                        $stateClass = 'text-slate-600';
-                    }
-                    ?>
-                    <p class="text-xl font-semibold <?= $stateClass ?>"><?= htmlspecialchars($powerState !== '' ? $powerState : '—', ENT_QUOTES, 'UTF-8') ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Remaining</p>
-                    <p class="text-xl font-mono font-semibold"><?= htmlspecialchars(msk_num($live['remaining_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['remaining_kwh'] !== null && $live['remaining_kwh'] !== '') ? ' kWh' : '' ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Modbus link</p>
-                    <p class="text-sm font-semibold <?= $linkOk ? 'text-emerald-700' : 'text-rose-700' ?>">
-                        <?= $linkOk ? 'OK' : 'Fail / unknown' ?>
-                    </p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Poller heartbeat</p>
-                    <p class="text-sm font-semibold <?= $hbStale ? 'text-amber-700' : 'text-emerald-700' ?>">
-                        <?php if ($hbAge === null): ?>
-                            No heartbeat
-                        <?php elseif ($hbStale): ?>
-                            Stale (<?= (int)$hbAge ?> s)
-                        <?php else: ?>
-                            Fresh (<?= (int)$hbAge ?> s)
-                        <?php endif; ?>
-                    </p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Sample age</p>
-                    <p class="text-sm font-mono font-semibold">
-                        <?= $sampleAge === null ? '—' : ((int)$sampleAge . ' s') ?>
-                    </p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Work mode</p>
-                    <p class="text-sm font-semibold">
-                        <?php
-                        $wm = trim((string)($live['work_mode_label'] ?? ''));
-                        if ($wm === '' && $live['work_mode'] !== null && $live['work_mode'] !== '') {
-                            $wm = 'raw ' . (string)$live['work_mode'];
-                        }
-                        echo htmlspecialchars($wm !== '' ? $wm : '—', ENT_QUOTES, 'UTF-8');
-                        ?>
-                    </p>
-                    <?php if ($live['inv_state'] !== null && $live['inv_state'] !== ''): ?>
-                        <p class="text-[10px] text-slate-400">inv_state <?= htmlspecialchars((string)$live['inv_state'], ENT_QUOTES, 'UTF-8') ?></p>
-                    <?php endif; ?>
-                </div>
+        <section class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-2" aria-label="Control mode">
+            <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Mode</p>
+            <div id="mskModeBar" class="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1" role="group">
+                <button type="button" data-msk-mode="native" class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-indigo-500 bg-indigo-50 text-indigo-900">Native zero-sum</button>
+                <button type="button" data-msk-mode="force" class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-transparent text-slate-700 hover:bg-white/80<?= $active ? '' : ' opacity-40 cursor-not-allowed' ?>"<?= $active ? '' : ' disabled' ?>>Force charge</button>
+                <button type="button" data-msk-mode="peak" disabled class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-transparent text-slate-400 cursor-not-allowed opacity-60" title="Coming in B2e">Peak shaving</button>
+                <button type="button" data-msk-mode="sauna" disabled class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-transparent text-slate-400 cursor-not-allowed opacity-60" title="Coming in B2e">Sauna prep</button>
             </div>
-            <div class="text-sm text-slate-600 border-t border-slate-100 pt-3">
-                <p class="text-xs text-slate-500 mb-1">Last poller start / restart</p>
-                <?php if ($restartLabel !== ''): ?>
-                    <p class="font-mono text-slate-900"><?= htmlspecialchars($restartLabel, ENT_QUOTES, 'UTF-8') ?>
-                        <?php if ($restartReason !== ''): ?>
-                            <span class="text-slate-500">· <?= htmlspecialchars($restartReason, ENT_QUOTES, 'UTF-8') ?></span>
-                        <?php endif; ?>
-                    </p>
-                <?php else: ?>
-                    <p class="text-slate-500">—</p>
-                <?php endif; ?>
-            </div>
-            <?php if (!empty($live['fault_label']) || (!empty($live['fault_code']) && (int)$live['fault_code'] !== 0)): ?>
-                <div class="rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm p-3">
-                    Fault:
-                    <?= htmlspecialchars(
-                        (string)($live['fault_label'] !== '' ? $live['fault_label'] : ('code ' . $live['fault_code'])),
-                        ENT_QUOTES,
-                        'UTF-8'
-                    ) ?>
-                </div>
-            <?php endif; ?>
-            <?php if ($rawWarn): ?>
-                <div class="rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm p-3">
-                    marstek_raw.db exceeded the soft size cap; retention tightened toward 14 days.
-                </div>
-            <?php endif; ?>
+            <p id="mskModeHint" class="text-[10px] text-slate-400">Default: Marstek Self Consumption (sum-phase zero). Peak shaving and Sauna prep are placeholders until B2e.</p>
         </section>
 
         <?php if ($active): ?>
-        <section id="mskForcePane" class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
+        <section id="mskForcePane" class="hidden bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
             <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Force charge</h2>
             <p class="text-xs text-slate-500">Grid-charge the pack to a goal SOC, then return to Self Consumption. Charge power is selectable in <strong><?= (int)HP_FORCE_CHARGE_W_STEP ?> W</strong> steps (<?= (int)HP_FORCE_CHARGE_W_MIN ?>–<?= (int)HP_FORCE_CHARGE_W_MAX ?>). Poller applies the write; keep the Marstek watchdog Task enabled. Changing W while active re-applies on the next poller cycle. Confirm Start or Cancel in-page (no admin password).</p>
             <div class="flex flex-wrap items-end gap-3">
@@ -815,6 +1133,135 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
             </div>
         </div>
         <?php endif; ?>
+
+        <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Status</h2>
+                <label class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                    <input type="checkbox" id="mskStatusLive" class="rounded border-slate-300">
+                    Live (5 s)
+                </label>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
+                <div>
+                    <p class="text-xs text-slate-500" title="State of Charge (%)">SOC</p>
+                    <p id="mskStatSoc" class="text-xl font-mono font-semibold"><?= htmlspecialchars(msk_num($live['soc_pct'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['soc_pct'] !== null && $live['soc_pct'] !== '') ? '%' : '' ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500" title="Hold = Battery W between -<?= (int)$deadband ?> and +<?= (int)$deadband ?> W.">Battery state</p>
+                    <?php
+                    $stateClass = 'text-slate-700';
+                    if ($powerState === 'Charge') {
+                        $stateClass = 'text-sky-700';
+                    } elseif ($powerState === 'Discharge') {
+                        $stateClass = 'text-amber-700';
+                    } elseif ($powerState === 'Hold') {
+                        $stateClass = 'text-slate-600';
+                    }
+                    ?>
+                    <p id="mskStatState" class="text-xl font-semibold <?= $stateClass ?>"><?= htmlspecialchars($powerState !== '' ? $powerState : '—', ENT_QUOTES, 'UTF-8') ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Remaining total</p>
+                    <p id="mskStatRemaining" class="text-xl font-mono font-semibold"><?= htmlspecialchars(msk_num($live['remaining_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['remaining_kwh'] !== null && $live['remaining_kwh'] !== '') ? ' kWh' : '' ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Useful remaining (above <?= htmlspecialchars(msk_num($live['soc_floor_pct'], 0), ENT_QUOTES, 'UTF-8') ?>%)</p>
+                    <p id="mskStatUsable" class="text-xl font-mono font-semibold"><?= htmlspecialchars(msk_num($live['usable_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['usable_kwh'] !== null && $live['usable_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p id="mskStatUsablePct" class="text-[10px] text-slate-400"><?= htmlspecialchars(msk_num($live['usable_pct'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['usable_pct'] !== null && $live['usable_pct'] !== '') ? '% usable' : '' ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Headroom to 100%</p>
+                    <p id="mskStatHeadroom" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($live['headroom_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['headroom_kwh'] !== null && $live['headroom_kwh'] !== '') ? ' kWh' : '' ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500" title="Usable-SOC percent per hour from live Battery W">Charge / discharge speed</p>
+                    <p id="mskStatRate" class="text-sm font-mono font-semibold"><?= htmlspecialchars($socRateLabel, ENT_QUOTES, 'UTF-8') ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500" title="Time until usable empty at max discharge <?= (int)$maxDisW ?> W">Endurance @ max discharge</p>
+                    <p id="mskStatEndurance" class="text-sm font-mono font-semibold"><?= htmlspecialchars(
+                        ($live['endurance_hhmm'] !== null && $live['endurance_hhmm'] !== '')
+                            ? (string)$live['endurance_hhmm']
+                            : '—',
+                        ENT_QUOTES,
+                        'UTF-8'
+                    ) ?></p>
+                    <p class="text-[10px] text-slate-400"><?= (int)$maxDisW ?> W · usable → floor</p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500" title="B2c.13: min(100, 100 x lifetime discharge / lifetime charge)">Lifetime RTE</p>
+                    <p id="mskStatRte" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($live['rte_pct'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['rte_pct'] !== null && $live['rte_pct'] !== '') ? '%' : '' ?></p>
+                    <p class="text-[10px] text-slate-400">capped at 100%</p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500" title="Charge in that did not come back out and is not still usable above the 12% floor">Lifetime loss</p>
+                    <p id="mskStatLost" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($live['roundtrip_lost_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['roundtrip_lost_kwh'] !== null && $live['roundtrip_lost_kwh'] !== '') ? ' kWh' : '' ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Lifetime charge</p>
+                    <p id="mskStatLifeChg" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($live['total_chg_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['total_chg_kwh'] !== null && $live['total_chg_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p class="text-[10px] text-slate-400">EMS raw</p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Lifetime discharge</p>
+                    <p id="mskStatLifeDis" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($live['total_dis_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['total_dis_kwh'] !== null && $live['total_dis_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p class="text-[10px] text-slate-400">EMS raw</p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Month charge (EMS)</p>
+                    <p id="mskStatEmsMonthChg" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($live['monthly_chg_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['monthly_chg_kwh'] !== null && $live['monthly_chg_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p class="text-[10px] text-slate-400">device monthly register</p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Month discharge (EMS)</p>
+                    <p id="mskStatEmsMonthDis" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($live['monthly_dis_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['monthly_dis_kwh'] !== null && $live['monthly_dis_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p class="text-[10px] text-slate-400">device monthly register</p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Month charge (Homepower)</p>
+                    <p id="mskStatHpMonthChg" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($whMonthChg, 3), ENT_QUOTES, 'UTF-8') ?><?= ($whMonthChg !== null ? ' kWh' : '') ?></p>
+                    <p class="text-[10px] text-slate-400">warehouse sum · <?= htmlspecialchars($monthKey, ENT_QUOTES, 'UTF-8') ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Month discharge (Homepower)</p>
+                    <p id="mskStatHpMonthDis" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($whMonthDis, 3), ENT_QUOTES, 'UTF-8') ?><?= ($whMonthDis !== null ? ' kWh' : '') ?></p>
+                    <p class="text-[10px] text-slate-400">warehouse sum · <?= htmlspecialchars($monthKey, ENT_QUOTES, 'UTF-8') ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Day charge (EMS)</p>
+                    <p id="mskStatEmsDayChg" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($live['daily_chg_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['daily_chg_kwh'] !== null && $live['daily_chg_kwh'] !== '') ? ' kWh' : '' ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Day discharge (EMS)</p>
+                    <p id="mskStatEmsDayDis" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($live['daily_dis_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['daily_dis_kwh'] !== null && $live['daily_dis_kwh'] !== '') ? ' kWh' : '' ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Day charge (Homepower)</p>
+                    <p id="mskStatHpDayChg" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($hpDayChg, 3), ENT_QUOTES, 'UTF-8') ?><?= ($hpDayChg !== null ? ' kWh' : '') ?></p>
+                    <p id="mskStatHpDaySrc" class="text-[10px] text-slate-400"><?= htmlspecialchars($hpDaySrc !== '' ? $hpDaySrc : '—', ENT_QUOTES, 'UTF-8') ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-slate-500">Day discharge (Homepower)</p>
+                    <p id="mskStatHpDayDis" class="text-sm font-mono font-semibold"><?= htmlspecialchars(msk_num($hpDayDis, 3), ENT_QUOTES, 'UTF-8') ?><?= ($hpDayDis !== null ? ' kWh' : '') ?></p>
+                </div>
+            </div>
+            <div id="mskStatEmsInconsistent" class="<?= !empty($emsCountersInconsistent) ? '' : 'hidden' ?> rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm p-3">
+                EMS counters inconsistent (lifetime discharge &gt; charge). RTE shown capped at 100%; charge/discharge tiles stay raw EMS.
+            </div>
+            <div id="mskStatFaultWrap" class="<?= (!empty($live['fault_label']) || (!empty($live['fault_code']) && (int)$live['fault_code'] !== 0)) ? '' : 'hidden' ?> rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm p-3">
+                Fault: <span id="mskStatFault"><?= htmlspecialchars(
+                    (string)(($live['fault_label'] ?? '') !== '' ? $live['fault_label'] : (isset($live['fault_code']) ? ('code ' . $live['fault_code']) : '')),
+                    ENT_QUOTES,
+                    'UTF-8'
+                ) ?></span>
+            </div>
+            <?php if ($rawWarn): ?>
+                <div class="rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm p-3">
+                    marstek_raw.db exceeded the soft size cap; retention tightened toward 14 days.
+                </div>
+            <?php endif; ?>
+        </section>
 
         <section class="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
             <details id="mskChartDetails" class="group">
@@ -858,444 +1305,602 @@ $capSourceLabel = $capSource === 'modbus_32105' ? 'Modbus 32105' : ($capSource !
         </section>
 
         <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
-            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Pack</h2>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Pack status &amp; statistics</h2>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-4 text-sm">
                 <div>
-                    <p class="text-xs text-slate-500">Capacity</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['capacity_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['capacity_kwh'] !== null && $live['capacity_kwh'] !== '') ? ' kWh' : '' ?></p>
-                    <p class="text-[10px] text-slate-400"><?= htmlspecialchars($capSourceLabel, ENT_QUOTES, 'UTF-8') ?></p>
+                    <p class="text-xs text-slate-500">Modbus link</p>
+                    <p id="mskPackLink" class="text-sm font-semibold <?= $linkOk ? 'text-emerald-700' : 'text-rose-700' ?>"><?= $linkOk ? 'OK' : 'Fail / unknown' ?></p>
                 </div>
                 <div>
-                    <p class="text-xs text-slate-500">Usable (above <?= htmlspecialchars(msk_num($live['soc_floor_pct'], 0), ENT_QUOTES, 'UTF-8') ?>% floor)</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['usable_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['usable_kwh'] !== null && $live['usable_kwh'] !== '') ? ' kWh' : '' ?></p>
-                    <p class="text-[10px] text-slate-400"><?= htmlspecialchars(msk_num($live['usable_pct'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['usable_pct'] !== null && $live['usable_pct'] !== '') ? '% usable' : '' ?></p>
+                    <p class="text-xs text-slate-500">Poller heartbeat</p>
+                    <p id="mskPackHb" class="text-sm font-semibold <?= $hbStale ? 'text-amber-700' : 'text-emerald-700' ?>"><?= htmlspecialchars($hbLabel, ENT_QUOTES, 'UTF-8') ?></p>
                 </div>
                 <div>
-                    <p class="text-xs text-slate-500">Headroom to 100%</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['headroom_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['headroom_kwh'] !== null && $live['headroom_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p class="text-xs text-slate-500">Sample age</p>
+                    <p id="mskPackSampleAge" class="text-sm font-mono font-semibold"><?= $sampleAge === null ? '—' : ((int)$sampleAge . ' s') ?></p>
+                </div>
+                <div class="sm:col-span-2">
+                    <p class="text-xs text-slate-500">Last poller start / restart</p>
+                    <p id="mskPackRestart" class="font-mono text-sm text-slate-900"><?= htmlspecialchars($restartCombined, ENT_QUOTES, 'UTF-8') ?></p>
                 </div>
                 <div>
-                    <p class="text-xs text-slate-500">Pack V / A</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['batt_v'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['batt_v'] !== null && $live['batt_v'] !== '') ? ' V' : '' ?></p>
-                    <p class="text-[10px] text-slate-400"><?= htmlspecialchars(msk_num($live['batt_a'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['batt_a'] !== null && $live['batt_a'] !== '') ? ' A' : '' ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">DC / batt W (L6)</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['dc_power_w']), ENT_QUOTES, 'UTF-8') ?><?= ($live['dc_power_w'] !== null && $live['dc_power_w'] !== '') ? ' W' : '' ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500" title="Usable-SOC percent per hour from live Battery W (+ charge / - discharge; blank when Hold)">Charge / discharge speed</p>
-                    <p class="font-mono font-semibold"><?php
-                        if ($live['soc_rate_pct_per_h'] === null || $live['soc_rate_pct_per_h'] === '') {
-                            echo '—';
-                        } else {
-                            $rate = (float)$live['soc_rate_pct_per_h'];
-                            echo htmlspecialchars(($rate > 0 ? '+' : '') . msk_num($rate, 1), ENT_QUOTES, 'UTF-8') . ' %/h';
-                        }
-                    ?></p>
-                    <p class="text-[10px] text-slate-400">usable span (<?= htmlspecialchars(msk_num($floorPct, 0), ENT_QUOTES, 'UTF-8') ?>→100%)</p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500" title="Time until usable empty at max discharge <?= (int)$maxDisW ?> W">Endurance @ max discharge</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(
-                        ($live['endurance_hhmm'] !== null && $live['endurance_hhmm'] !== '')
-                            ? (string)$live['endurance_hhmm']
-                            : '—',
-                        ENT_QUOTES,
-                        'UTF-8'
-                    ) ?></p>
-                    <p class="text-[10px] text-slate-400"><?= (int)$maxDisW ?> W · usable → floor</p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Cycles</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['cycles']), ENT_QUOTES, 'UTF-8') ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Cell min / max</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['cell_min_v'], 3), ENT_QUOTES, 'UTF-8') ?> / <?= htmlspecialchars(msk_num($live['cell_max_v'], 3), ENT_QUOTES, 'UTF-8') ?> V</p>
-                    <p class="text-[10px] text-slate-400">Δ <?= htmlspecialchars(msk_num($live['cell_delta_v'], 3), ENT_QUOTES, 'UTF-8') ?> V</p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Lifetime charge</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['total_chg_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['total_chg_kwh'] !== null && $live['total_chg_kwh'] !== '') ? ' kWh' : '' ?></p>
-                    <p class="text-[10px] text-slate-400">Modbus lifetime</p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Lifetime discharge</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['total_dis_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['total_dis_kwh'] !== null && $live['total_dis_kwh'] !== '') ? ' kWh' : '' ?></p>
-                    <p class="text-[10px] text-slate-400">Modbus lifetime</p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500" title="Charge in that did not come back out and is not still usable above the 12% floor">Lifetime lost</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['roundtrip_lost_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['roundtrip_lost_kwh'] !== null && $live['roundtrip_lost_kwh'] !== '') ? ' kWh' : '' ?></p>
-                    <p class="text-[10px] text-slate-400">chg − dis − usable</p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500" title="Calculated: 100 x lifetime discharge / lifetime charge">Lifetime RTE</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['rte_pct'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['rte_pct'] !== null && $live['rte_pct'] !== '') ? '%' : '' ?></p>
-                    <p class="text-[10px] text-slate-400">calculated dis / chg</p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Month charge</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['monthly_chg_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['monthly_chg_kwh'] !== null && $live['monthly_chg_kwh'] !== '') ? ' kWh' : '' ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Month discharge</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['monthly_dis_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['monthly_dis_kwh'] !== null && $live['monthly_dis_kwh'] !== '') ? ' kWh' : '' ?></p>
+                    <p class="text-xs text-slate-500">Config IP</p>
+                    <p class="font-mono text-sm font-semibold"><?= htmlspecialchars($ip !== '' ? $ip : '—', ENT_QUOTES, 'UTF-8') ?></p>
                 </div>
             </div>
         </section>
 
-        <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
-            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Power flows</h2>
-            <p class="text-xs text-slate-500">House = solar + grid − battery (L6). Solar from latest logger reading (SMA/WebBox). Grid from P1 (import +, export −).</p>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
-                <div>
-                    <p class="text-xs text-slate-500">Grid (P1)</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['p1_grid_w']), ENT_QUOTES, 'UTF-8') ?><?= ($live['p1_grid_w'] !== null && $live['p1_grid_w'] !== '') ? ' W' : '' ?></p>
+        <section class="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
+            <details id="mskTechDetails" class="group">
+                <summary class="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-sm font-bold uppercase tracking-wider text-slate-500">Technical info</span>
+                    <span class="text-xs text-slate-400 group-open:hidden">Expand for pack electrics / EMS work mode</span>
+                </summary>
+                <div class="mt-4 space-y-3 border-t border-slate-100 pt-4">
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
+                        <div>
+                            <p class="text-xs text-slate-500">Battery W AC (L6)</p>
+                            <p id="mskTechAcW" class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['ac_power_w']), ENT_QUOTES, 'UTF-8') ?><?= ($live['ac_power_w'] !== null && $live['ac_power_w'] !== '') ? ' W' : '' ?></p>
+                            <p class="text-[10px] text-slate-400">+ charge / - discharge</p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-slate-500">Battery W DC</p>
+                            <p id="mskTechDcW" class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['dc_power_w']), ENT_QUOTES, 'UTF-8') ?><?= ($live['dc_power_w'] !== null && $live['dc_power_w'] !== '') ? ' W' : '' ?></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-slate-500">Pack capacity</p>
+                            <p id="mskTechCap" class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['capacity_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['capacity_kwh'] !== null && $live['capacity_kwh'] !== '') ? ' kWh' : '' ?></p>
+                            <p class="text-[10px] text-slate-400"><?= htmlspecialchars($capSourceLabel, ENT_QUOTES, 'UTF-8') ?></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-slate-500">Pack V / A</p>
+                            <p id="mskTechBattV" class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['batt_v'], 1), ENT_QUOTES, 'UTF-8') ?><?= ($live['batt_v'] !== null && $live['batt_v'] !== '') ? ' V' : '' ?></p>
+                            <p id="mskTechBattA" class="text-[10px] text-slate-400"><?= htmlspecialchars(msk_num($live['batt_a'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['batt_a'] !== null && $live['batt_a'] !== '') ? ' A' : '' ?></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-slate-500">Cycles</p>
+                            <p id="mskTechCycles" class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['cycles']), ENT_QUOTES, 'UTF-8') ?></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-slate-500">Cell min / max</p>
+                            <p id="mskTechCell" class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['cell_min_v'], 3), ENT_QUOTES, 'UTF-8') ?> / <?= htmlspecialchars(msk_num($live['cell_max_v'], 3), ENT_QUOTES, 'UTF-8') ?> V</p>
+                            <p id="mskTechCellDelta" class="text-[10px] text-slate-400">Δ <?= htmlspecialchars(msk_num($live['cell_delta_v'], 3), ENT_QUOTES, 'UTF-8') ?> V</p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-slate-500">Unit ID</p>
+                            <p class="font-mono font-semibold"><?= htmlspecialchars($unit !== '' ? $unit : '—', ENT_QUOTES, 'UTF-8') ?></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-slate-500">RS485 control raw</p>
+                            <p id="mskTechRs485" class="font-mono font-semibold"><?= htmlspecialchars(
+                                ($live['rs485_control'] !== null && $live['rs485_control'] !== '')
+                                    ? (string)$live['rs485_control']
+                                    : '—',
+                                ENT_QUOTES,
+                                'UTF-8'
+                            ) ?></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-slate-500">Work mode (EMS)</p>
+                            <p id="mskTechWorkMode"
+                               class="<?= $wmAnomaly ? 'text-sm font-bold text-rose-700' : 'text-sm font-semibold text-slate-900' ?>"
+                               <?php if ($wmAnomaly): ?>title="<?= htmlspecialchars($wmAnomalyTitle, ENT_QUOTES, 'UTF-8') ?>"<?php endif; ?>
+                            ><?= htmlspecialchars($wmDisplay, ENT_QUOTES, 'UTF-8') ?></p>
+                            <?php if ($live['inv_state'] !== null && $live['inv_state'] !== ''): ?>
+                                <p id="mskTechInv" class="text-[10px] text-slate-400">inv_state <?= htmlspecialchars((string)$live['inv_state'], ENT_QUOTES, 'UTF-8') ?></p>
+                            <?php else: ?>
+                                <p id="mskTechInv" class="text-[10px] text-slate-400 hidden"></p>
+                            <?php endif; ?>
+                        </div>
+                    </div>
                 </div>
-                <div>
-                    <p class="text-xs text-slate-500">Solar</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['solar_w']), ENT_QUOTES, 'UTF-8') ?><?= ($live['solar_w'] !== null && $live['solar_w'] !== '') ? ' W' : '' ?></p>
-                    <?php if (!empty($live['solar_missing'])): ?>
-                        <p class="text-[10px] text-slate-400">no recent reading</p>
-                    <?php endif; ?>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Battery (L6)</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['ac_power_w']), ENT_QUOTES, 'UTF-8') ?><?= ($live['ac_power_w'] !== null && $live['ac_power_w'] !== '') ? ' W' : '' ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">House (derived)</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_int($live['house_w']), ENT_QUOTES, 'UTF-8') ?><?= ($live['house_w'] !== null && $live['house_w'] !== '') ? ' W' : '' ?></p>
-                    <?php if (!empty($live['solar_missing']) && $live['house_w'] !== null && $live['house_w'] !== ''): ?>
-                        <p class="text-[10px] text-amber-700">partial (solar treated as 0)</p>
-                    <?php endif; ?>
-                </div>
-            </div>
-        </section>
-
-        <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
-            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Today</h2>
-            <p class="text-xs text-slate-500">Local calendar <?= htmlspecialchars($today, ENT_QUOTES, 'UTF-8') ?>. Marstek daily counters are device EMS totals (not app net-vs-PV split). Homepower rows are warehouse / 1-min integral.</p>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
-                <div>
-                    <p class="text-xs text-slate-500">Marstek daily charge</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['daily_chg_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['daily_chg_kwh'] !== null && $live['daily_chg_kwh'] !== '') ? ' kWh' : '' ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Marstek daily discharge</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($live['daily_dis_kwh'], 2), ENT_QUOTES, 'UTF-8') ?><?= ($live['daily_dis_kwh'] !== null && $live['daily_dis_kwh'] !== '') ? ' kWh' : '' ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Homepower day charge</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($whChg !== null ? $whChg : $rdChg, 3), ENT_QUOTES, 'UTF-8') ?><?= (($whChg !== null || $rdChg !== null) ? ' kWh' : '') ?></p>
-                    <p class="text-[10px] text-slate-400"><?= $whChg !== null ? 'daily_history' : ($rdChg !== null ? 'readings integral' : '—') ?></p>
-                </div>
-                <div>
-                    <p class="text-xs text-slate-500">Homepower day discharge</p>
-                    <p class="font-mono font-semibold"><?= htmlspecialchars(msk_num($whDis !== null ? $whDis : $rdDis, 3), ENT_QUOTES, 'UTF-8') ?><?= (($whDis !== null || $rdDis !== null) ? ' kWh' : '') ?></p>
-                    <p class="text-[10px] text-slate-400"><?= $whDis !== null ? 'daily_history' : ($rdDis !== null ? 'readings integral' : '—') ?></p>
-                </div>
-            </div>
-            <?php if ($whChg !== null && $rdChg !== null): ?>
-                <p class="text-[10px] text-slate-400">Readings integral (in progress): charge <?= htmlspecialchars(msk_num($rdChg, 3), ENT_QUOTES, 'UTF-8') ?> kWh · discharge <?= htmlspecialchars(msk_num($rdDis, 3), ENT_QUOTES, 'UTF-8') ?> kWh</p>
-            <?php endif; ?>
-        </section>
-
-        <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-2 shadow-sm text-sm">
-            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Config</h2>
-            <p>IP: <span class="font-mono"><?= htmlspecialchars($ip, ENT_QUOTES, 'UTF-8') ?></span></p>
-            <p>Unit ID: <span class="font-mono"><?= htmlspecialchars($unit, ENT_QUOTES, 'UTF-8') ?></span></p>
-            <?php if ($live['rs485_control'] !== null && $live['rs485_control'] !== ''): ?>
-                <p>RS485 control raw: <span class="font-mono"><?= htmlspecialchars((string)$live['rs485_control'], ENT_QUOTES, 'UTF-8') ?></span></p>
-            <?php endif; ?>
-            <p class="text-xs text-slate-500">Register map: <code>marstek/registers.py</code>. Force-charge writes go through the poller (B2b/B5). Reload for status tiles; Live now has its own Refresh / Live. Change IP / unit ID under Settings.</p>
+            </details>
         </section>
     <?php endif; ?>
 </main>
 <?php if ($configured && $active): ?>
 <script>
 (function () {
-    'use strict';
-    var goalMin = <?= json_encode(HP_FORCE_GOAL_SOC_MIN) ?>;
-    var goalMax = <?= json_encode(HP_FORCE_GOAL_SOC_MAX) ?>;
-    var chargeWMin = <?= (int)HP_FORCE_CHARGE_W_MIN ?>;
-    var chargeWMax = <?= (int)HP_FORCE_CHARGE_W_MAX ?>;
-    var chargeWStep = <?= (int)HP_FORCE_CHARGE_W_STEP ?>;
-    var chargeW = <?= (int)HP_FORCE_CHARGE_W_DEFAULT ?>;
-    var goalInput = document.getElementById('mskForceGoal');
-    var startBtn = document.getElementById('mskForceStartBtn');
-    var cancelBtn = document.getElementById('mskForceCancelBtn');
-    var wMinusBtn = document.getElementById('mskForceWMinus');
-    var wPlusBtn = document.getElementById('mskForceWPlus');
-    var wLabel = document.getElementById('mskForceWLabel');
-    var statusEl = document.getElementById('mskForceStatus');
-    var modal = document.getElementById('mskForceModal');
-    var modalTitle = document.getElementById('mskForceModalTitle');
-    var modalBody = document.getElementById('mskForceModalBody');
-    var modalDismiss = document.getElementById('mskForceModalDismiss');
-    var modalConfirm = document.getElementById('mskForceModalConfirm');
-    if (!goalInput || !startBtn || !cancelBtn || !statusEl || !modal || !modalConfirm || !modalDismiss || !wMinusBtn || !wPlusBtn || !wLabel) {
-        return;
+  'use strict';
+  var goalMin = <?= json_encode(HP_FORCE_GOAL_SOC_MIN) ?>;
+  var goalMax = <?= json_encode(HP_FORCE_GOAL_SOC_MAX) ?>;
+  var chargeWMin = <?= (int)HP_FORCE_CHARGE_W_MIN ?>;
+  var chargeWMax = <?= (int)HP_FORCE_CHARGE_W_MAX ?>;
+  var chargeWStep = <?= (int)HP_FORCE_CHARGE_W_STEP ?>;
+  var chargeW = <?= (int)HP_FORCE_CHARGE_W_DEFAULT ?>;
+  var goalInput = document.getElementById('mskForceGoal');
+  var startBtn = document.getElementById('mskForceStartBtn');
+  var cancelBtn = document.getElementById('mskForceCancelBtn');
+  var wMinusBtn = document.getElementById('mskForceWMinus');
+  var wPlusBtn = document.getElementById('mskForceWPlus');
+  var wLabel = document.getElementById('mskForceWLabel');
+  var statusEl = document.getElementById('mskForceStatus');
+  var modal = document.getElementById('mskForceModal');
+  var modalTitle = document.getElementById('mskForceModalTitle');
+  var modalBody = document.getElementById('mskForceModalBody');
+  var modalDismiss = document.getElementById('mskForceModalDismiss');
+  var modalConfirm = document.getElementById('mskForceModalConfirm');
+  var forcePane = document.getElementById('mskForcePane');
+  var modeBar = document.getElementById('mskModeBar');
+  if (!goalInput || !startBtn || !cancelBtn || !statusEl || !modal || !modalConfirm || !modalDismiss || !wMinusBtn || !wPlusBtn || !wLabel || !forcePane || !modeBar) {
+    return;
+  }
+
+  var pollTimer = null;
+  var liveSoc = null;
+  var openIntent = null;
+  var powerRequestInFlight = false;
+  /** @type {null|function(): void} */
+  var pendingConfirm = null;
+  /** @type {'native'|'force'} */
+  var currentMode = 'native';
+
+  /**
+   * @param {number} w
+   * @return {number}
+   */
+  function clampChargeW(w) {
+    var stepped = Math.round(w / chargeWStep) * chargeWStep;
+    if (stepped < chargeWMin) {
+      return chargeWMin;
     }
-
-    var pollTimer = null;
-    var liveSoc = null;
-    var openIntent = null;
-    /** True while intent_set_power AJAX is in flight. */
-    var powerRequestInFlight = false;
-    /** @type {null|function(): void} */
-    var pendingConfirm = null;
-
-    /**
-     * @param {number} w
-     * @return {number}
-     */
-    function clampChargeW(w) {
-        var stepped = Math.round(w / chargeWStep) * chargeWStep;
-        if (stepped < chargeWMin) {
-            return chargeWMin;
-        }
-        if (stepped > chargeWMax) {
-            return chargeWMax;
-        }
-        return stepped;
+    if (stepped > chargeWMax) {
+      return chargeWMax;
     }
+    return stepped;
+  }
 
-    function syncWLabel() {
-        var cancelling = !!(openIntent && openIntent.status === 'cancel_requested');
-        var lockW = powerRequestInFlight || cancelling;
-        wLabel.textContent = String(chargeW);
-        wMinusBtn.disabled = lockW || chargeW <= chargeWMin;
-        wPlusBtn.disabled = lockW || chargeW >= chargeWMax;
+  function syncWLabel() {
+    var cancelling = !!(openIntent && openIntent.status === 'cancel_requested');
+    var lockW = powerRequestInFlight || cancelling;
+    wLabel.textContent = String(chargeW);
+    wMinusBtn.disabled = lockW || chargeW <= chargeWMin;
+    wPlusBtn.disabled = lockW || chargeW >= chargeWMax;
+  }
+
+  /**
+   * @param {string} text
+   * @param {boolean=} isErr
+   */
+  function setStatus(text, isErr) {
+    statusEl.textContent = text || '';
+    statusEl.className = isErr ? 'text-sm text-rose-700' : 'text-sm text-slate-600';
+  }
+
+  /**
+   * @param {string} action
+   * @param {Object=} extra
+   * @return {Promise<Object>}
+   */
+  function postAction(action, extra) {
+    var body = new FormData();
+    body.append('ajax', '1');
+    body.append('action', action);
+    if (extra) {
+      Object.keys(extra).forEach(function (k) {
+        body.append(k, String(extra[k]));
+      });
     }
+    return fetch(window.location.pathname, { method: 'POST', body: body, credentials: 'same-origin' })
+      .then(function (r) { return r.json(); });
+  }
 
-    /**
-     * @param {string} text
-     * @param {boolean=} isErr
-     */
-    function setStatus(text, isErr) {
-        statusEl.textContent = text || '';
-        statusEl.className = isErr ? 'text-sm text-rose-700' : 'text-sm text-slate-600';
-    }
+  function hideModal() {
+    pendingConfirm = null;
+    modal.classList.add('hidden');
+  }
 
-    /**
-     * @param {string} action
-     * @param {Object=} extra
-     * @return {Promise<Object>}
-     */
-    function postAction(action, extra) {
-        var body = new FormData();
-        body.append('ajax', '1');
-        body.append('action', action);
-        if (extra) {
-            Object.keys(extra).forEach(function (k) {
-                body.append(k, String(extra[k]));
-            });
-        }
-        return fetch(window.location.pathname, { method: 'POST', body: body, credentials: 'same-origin' })
-            .then(function (r) { return r.json(); });
-    }
+  /**
+   * @param {string} title
+   * @param {string} body
+   * @param {function(): void} onConfirm
+   */
+  function showConfirm(title, body, onConfirm) {
+    pendingConfirm = onConfirm;
+    modalTitle.textContent = title;
+    modalBody.textContent = body;
+    modal.classList.remove('hidden');
+    modalConfirm.focus();
+  }
 
-    function hideModal() {
-        pendingConfirm = null;
-        modal.classList.add('hidden');
-    }
-
-    /**
-     * In-page confirm (no window.confirm / alert).
-     * @param {string} title
-     * @param {string} body
-     * @param {function(): void} onConfirm
-     */
-    function showConfirm(title, body, onConfirm) {
-        pendingConfirm = onConfirm;
-        modalTitle.textContent = title;
-        modalBody.textContent = body;
-        modal.classList.remove('hidden');
-        modalConfirm.focus();
-    }
-
-    function updateActionButtons() {
-        var goal = parseFloat(String(goalInput.value));
-        var goalOk = Number.isFinite(goal) && goal >= goalMin && goal <= goalMax;
-        var belowSoc = (liveSoc !== null && Number.isFinite(goal) && goal < liveSoc);
-        var busy = !!(openIntent && (openIntent.status === 'pending' || openIntent.status === 'active' || openIntent.status === 'cancel_requested'));
-        startBtn.disabled = !goalOk || belowSoc || busy || liveSoc === null;
-        cancelBtn.disabled = !busy;
-        goalInput.disabled = busy;
-        // B5: W buttons stay usable while active (live re-apply); lock only during cancel / power AJAX.
-        syncWLabel();
-        if (busy) {
-            var st = String(openIntent.status || '');
-            var tg = openIntent.target_soc_pct != null ? String(openIntent.target_soc_pct) : '?';
-            var iw = openIntent.charge_w != null ? Number(openIntent.charge_w) : chargeW;
-            setStatus('Force-charge ' + st + ' -> goal ' + tg + '% @ ' + iw + ' W. Live SOC: ' + (liveSoc !== null ? liveSoc.toFixed(1) + '%' : '-'), false);
-        } else if (belowSoc) {
-            setStatus('Goal is below live SOC (' + liveSoc.toFixed(1) + '%). Raise the goal or wait.', true);
-        } else if (liveSoc === null) {
-            setStatus('Waiting for live SOC from the poller...', false);
-        } else {
-            setStatus('Ready. Live SOC ' + liveSoc.toFixed(1) + '%. Start charges at ' + chargeW + ' W until goal.', false);
-        }
-    }
-
-    function refreshIntent() {
-        return postAction('intent_status').then(function (data) {
-            if (!data || !data.ok) {
-                return;
-            }
-            liveSoc = (data.soc_pct === null || data.soc_pct === undefined) ? null : Number(data.soc_pct);
-            openIntent = data.intent || null;
-            if (openIntent && openIntent.charge_w != null && Number.isFinite(Number(openIntent.charge_w))) {
-                chargeW = clampChargeW(Number(openIntent.charge_w));
-            }
-            updateActionButtons();
-        }).catch(function () {
-            /* ignore transient */
-        });
-    }
-
-    /**
-     * @param {number} delta
-     */
-    function bumpChargeW(delta) {
-        var next = clampChargeW(chargeW + delta);
-        if (next === chargeW) {
-            syncWLabel();
-            return;
-        }
-        var busy = !!(openIntent && (openIntent.status === 'pending' || openIntent.status === 'active'));
-        if (!busy) {
-            chargeW = next;
-            updateActionButtons();
-            return;
-        }
-        // Live intent: persist charge_w so poller re-applies (B5.3).
-        powerRequestInFlight = true;
-        syncWLabel();
-        postAction('intent_set_power', { charge_w: next })
-            .then(function (data) {
-                powerRequestInFlight = false;
-                if (!data || !data.ok) {
-                    setStatus((data && data.error) ? data.error : 'Power update failed.', true);
-                    return refreshIntent();
-                }
-                chargeW = clampChargeW(data.charge_w != null ? Number(data.charge_w) : next);
-                if (data.intent) {
-                    openIntent = data.intent;
-                } else if (openIntent) {
-                    openIntent.charge_w = chargeW;
-                }
-                setStatus(data.message || ('Charge power set to ' + chargeW + ' W.'), false);
-                updateActionButtons();
-            })
-            .catch(function () {
-                powerRequestInFlight = false;
-                setStatus('Power update failed.', true);
-                return refreshIntent();
-            });
-    }
-
-    function doStart() {
-        startBtn.disabled = true;
-        postAction('intent_start', { goal_soc: goalInput.value, charge_w: chargeW })
-            .then(function (data) {
-                if (!data || !data.ok) {
-                    setStatus((data && data.error) ? data.error : 'Start failed.', true);
-                    updateActionButtons();
-                    return;
-                }
-                if (data.charge_w != null) {
-                    chargeW = clampChargeW(Number(data.charge_w));
-                }
-                setStatus(data.message || (data.already_at_goal ? 'Already at goal.' : 'Started.'), false);
-                return refreshIntent();
-            })
-            .catch(function () {
-                setStatus('Start request failed.', true);
-                updateActionButtons();
-            });
-    }
-
-    function doCancel() {
-        cancelBtn.disabled = true;
-        postAction('intent_cancel')
-            .then(function (data) {
-                if (!data || !data.ok) {
-                    setStatus((data && data.error) ? data.error : 'Cancel failed.', true);
-                } else {
-                    setStatus(data.message || 'Cancel requested.', false);
-                }
-                return refreshIntent();
-            })
-            .catch(function () {
-                setStatus('Cancel request failed.', true);
-                updateActionButtons();
-            });
-    }
-
-    modalDismiss.addEventListener('click', hideModal);
-    modal.addEventListener('click', function (ev) {
-        if (ev.target === modal) {
-            hideModal();
-        }
+  function paintModeButtons() {
+    modeBar.querySelectorAll('.msk-mode-btn').forEach(function (btn) {
+      var mode = btn.getAttribute('data-msk-mode');
+      var on = mode === currentMode;
+      var disabled = btn.disabled;
+      btn.classList.toggle('border-indigo-500', on && !disabled);
+      btn.classList.toggle('bg-indigo-50', on && !disabled);
+      btn.classList.toggle('text-indigo-900', on && !disabled);
+      btn.classList.toggle('border-transparent', !on || disabled);
+      if (!disabled) {
+        btn.classList.toggle('text-slate-700', !on);
+      }
     });
-    modalConfirm.addEventListener('click', function () {
-        var fn = pendingConfirm;
-        hideModal();
-        if (typeof fn === 'function') {
-            fn();
-        }
-    });
-    document.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Escape' && !modal.classList.contains('hidden')) {
-            hideModal();
-        }
-    });
+  }
 
-    goalInput.addEventListener('input', updateActionButtons);
+  /**
+   * @param {'native'|'force'} mode
+   */
+  function applyMode(mode) {
+    currentMode = mode;
+    forcePane.classList.toggle('hidden', mode !== 'force');
+    paintModeButtons();
+  }
 
-    wMinusBtn.addEventListener('click', function () {
-        if (wMinusBtn.disabled) {
-            return;
-        }
-        bumpChargeW(-chargeWStep);
-    });
-    wPlusBtn.addEventListener('click', function () {
-        if (wPlusBtn.disabled) {
-            return;
-        }
-        bumpChargeW(chargeWStep);
-    });
+  function intentBusy() {
+    return !!(openIntent && (openIntent.status === 'pending' || openIntent.status === 'active' || openIntent.status === 'cancel_requested'));
+  }
 
-    startBtn.addEventListener('click', function () {
-        if (startBtn.disabled) {
-            return;
-        }
-        var goal = parseFloat(String(goalInput.value));
-        showConfirm(
-            'Start force-charge?',
-            'Charge at ' + chargeW + ' W until about ' + goal + '% SOC, then return to Self Consumption.',
-            doStart
-        );
-    });
-
-    cancelBtn.addEventListener('click', function () {
-        if (cancelBtn.disabled) {
-            return;
-        }
-        showConfirm(
-            'Cancel force-charge?',
-            'Stop forced charging and return the Marstek to Self Consumption.',
-            doCancel
-        );
-    });
-
+  function updateActionButtons() {
+    var goal = parseFloat(String(goalInput.value));
+    var goalOk = Number.isFinite(goal) && goal >= goalMin && goal <= goalMax;
+    var belowSoc = (liveSoc !== null && Number.isFinite(goal) && goal < liveSoc);
+    var busy = intentBusy();
+    startBtn.disabled = !goalOk || belowSoc || busy || liveSoc === null;
+    cancelBtn.disabled = !busy;
+    goalInput.disabled = busy;
     syncWLabel();
-    pollTimer = setInterval(refreshIntent, 3000);
-    refreshIntent();
+    if (busy) {
+      var st = String(openIntent.status || '');
+      var tg = openIntent.target_soc_pct != null ? String(openIntent.target_soc_pct) : '?';
+      var iw = openIntent.charge_w != null ? Number(openIntent.charge_w) : chargeW;
+      setStatus('Force-charge ' + st + ' -> goal ' + tg + '% @ ' + iw + ' W. Live SOC: ' + (liveSoc !== null ? liveSoc.toFixed(1) + '%' : '-'), false);
+    } else if (belowSoc) {
+      setStatus('Goal is below live SOC (' + liveSoc.toFixed(1) + '%). Raise the goal or wait.', true);
+    } else if (liveSoc === null) {
+      setStatus('Waiting for live SOC from the poller...', false);
+    } else {
+      setStatus('Ready. Live SOC ' + liveSoc.toFixed(1) + '%. Start charges at ' + chargeW + ' W until goal.', false);
+    }
+  }
+
+  function refreshIntent() {
+    return postAction('intent_status').then(function (data) {
+      if (!data || !data.ok) {
+        return;
+      }
+      liveSoc = (data.soc_pct === null || data.soc_pct === undefined) ? null : Number(data.soc_pct);
+      openIntent = data.intent || null;
+      if (openIntent && openIntent.charge_w != null && Number.isFinite(Number(openIntent.charge_w))) {
+        chargeW = clampChargeW(Number(openIntent.charge_w));
+      }
+      // Open force intent -> show Force mode (B2c.6 controls live there).
+      if (intentBusy() && currentMode !== 'force') {
+        applyMode('force');
+      }
+      updateActionButtons();
+    }).catch(function () {
+      /* ignore transient */
+    });
+  }
+
+  /**
+   * @param {number} delta
+   */
+  function bumpChargeW(delta) {
+    var next = clampChargeW(chargeW + delta);
+    if (next === chargeW) {
+      syncWLabel();
+      return;
+    }
+    var busy = !!(openIntent && (openIntent.status === 'pending' || openIntent.status === 'active'));
+    if (!busy) {
+      chargeW = next;
+      updateActionButtons();
+      return;
+    }
+    powerRequestInFlight = true;
+    syncWLabel();
+    postAction('intent_set_power', { charge_w: next })
+      .then(function (data) {
+        powerRequestInFlight = false;
+        if (!data || !data.ok) {
+          setStatus((data && data.error) ? data.error : 'Power update failed.', true);
+          return refreshIntent();
+        }
+        chargeW = clampChargeW(data.charge_w != null ? Number(data.charge_w) : next);
+        if (data.intent) {
+          openIntent = data.intent;
+        } else if (openIntent) {
+          openIntent.charge_w = chargeW;
+        }
+        setStatus(data.message || ('Charge power set to ' + chargeW + ' W.'), false);
+        updateActionButtons();
+      })
+      .catch(function () {
+        powerRequestInFlight = false;
+        setStatus('Power update failed.', true);
+        return refreshIntent();
+      });
+  }
+
+  function doStart() {
+    startBtn.disabled = true;
+    postAction('intent_start', { goal_soc: goalInput.value, charge_w: chargeW })
+      .then(function (data) {
+        if (!data || !data.ok) {
+          setStatus((data && data.error) ? data.error : 'Start failed.', true);
+          updateActionButtons();
+          return;
+        }
+        if (data.charge_w != null) {
+          chargeW = clampChargeW(Number(data.charge_w));
+        }
+        setStatus(data.message || (data.already_at_goal ? 'Already at goal.' : 'Started.'), false);
+        return refreshIntent();
+      })
+      .catch(function () {
+        setStatus('Start request failed.', true);
+        updateActionButtons();
+      });
+  }
+
+  /**
+   * @param {function(): void=} afterOk
+   */
+  function doCancel(afterOk) {
+    cancelBtn.disabled = true;
+    postAction('intent_cancel')
+      .then(function (data) {
+        if (!data || !data.ok) {
+          setStatus((data && data.error) ? data.error : 'Cancel failed.', true);
+        } else {
+          setStatus(data.message || 'Cancel requested.', false);
+        }
+        return refreshIntent().then(function () {
+          if (typeof afterOk === 'function') {
+            afterOk();
+          }
+        });
+      })
+      .catch(function () {
+        setStatus('Cancel request failed.', true);
+        updateActionButtons();
+      });
+  }
+
+  modeBar.addEventListener('click', function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest('[data-msk-mode]') : null;
+    if (!btn || btn.disabled) {
+      return;
+    }
+    var mode = btn.getAttribute('data-msk-mode');
+    if (mode !== 'native' && mode !== 'force') {
+      return;
+    }
+    if (mode === currentMode) {
+      return;
+    }
+    if (mode === 'native' && intentBusy()) {
+      showConfirm(
+        'Return to Native zero-sum?',
+        'This cancels the active force-charge and returns the Marstek to Self Consumption.',
+        function () {
+          doCancel(function () {
+            applyMode('native');
+          });
+        }
+      );
+      return;
+    }
+    applyMode(mode);
+  });
+
+  modalDismiss.addEventListener('click', hideModal);
+  modal.addEventListener('click', function (ev) {
+    if (ev.target === modal) {
+      hideModal();
+    }
+  });
+  modalConfirm.addEventListener('click', function () {
+    var fn = pendingConfirm;
+    hideModal();
+    if (typeof fn === 'function') {
+      fn();
+    }
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && !modal.classList.contains('hidden')) {
+      hideModal();
+    }
+  });
+
+  goalInput.addEventListener('input', updateActionButtons);
+
+  wMinusBtn.addEventListener('click', function () {
+    if (wMinusBtn.disabled) {
+      return;
+    }
+    bumpChargeW(-chargeWStep);
+  });
+  wPlusBtn.addEventListener('click', function () {
+    if (wPlusBtn.disabled) {
+      return;
+    }
+    bumpChargeW(chargeWStep);
+  });
+
+  startBtn.addEventListener('click', function () {
+    if (startBtn.disabled) {
+      return;
+    }
+    var goal = parseFloat(String(goalInput.value));
+    showConfirm(
+      'Start force-charge?',
+      'Charge at ' + chargeW + ' W until about ' + goal + '% SOC, then return to Self Consumption.',
+      doStart
+    );
+  });
+
+  cancelBtn.addEventListener('click', function () {
+    if (cancelBtn.disabled) {
+      return;
+    }
+    showConfirm(
+      'Cancel force-charge?',
+      'Stop forced charging and return the Marstek to Self Consumption.',
+      function () { doCancel(); }
+    );
+  });
+
+  applyMode('native');
+  syncWLabel();
+  pollTimer = setInterval(refreshIntent, 3000);
+  refreshIntent();
+})();
+</script>
+<?php endif; ?>
+<?php if ($configured): ?>
+<script>
+(function () {
+  'use strict';
+  var liveCb = document.getElementById('mskStatusLive');
+  if (!liveCb) {
+    return;
+  }
+  var timer = null;
+  var STATUS_MS = 5000;
+
+  /**
+   * @param {string} id
+   * @param {string} text
+   */
+  function setText(id, text) {
+    var el = document.getElementById(id);
+    if (el) {
+      el.textContent = text;
+    }
+  }
+
+  function paintStatus(data) {
+    if (!data || !data.ok) {
+      return;
+    }
+    setText('mskStatSoc', data.soc_pct_s || '—');
+    setText('mskStatState', data.power_state || '—');
+    var stateEl = document.getElementById('mskStatState');
+    if (stateEl) {
+      stateEl.className = 'text-xl font-semibold text-slate-700';
+      if (data.power_state === 'Charge') {
+        stateEl.className = 'text-xl font-semibold text-sky-700';
+      } else if (data.power_state === 'Discharge') {
+        stateEl.className = 'text-xl font-semibold text-amber-700';
+      } else if (data.power_state === 'Hold') {
+        stateEl.className = 'text-xl font-semibold text-slate-600';
+      }
+    }
+    setText('mskStatRemaining', data.remaining_kwh_s || '—');
+    setText('mskStatUsable', data.usable_kwh_s || '—');
+    setText('mskStatUsablePct', data.usable_pct_s || '');
+    setText('mskStatHeadroom', data.headroom_kwh_s || '—');
+    setText('mskStatRate', data.soc_rate_s || '—');
+    setText('mskStatEndurance', data.endurance_hhmm || '—');
+    setText('mskStatRte', data.rte_pct_s || '—');
+    var emsInc = document.getElementById('mskStatEmsInconsistent');
+    if (emsInc) {
+      if (data.ems_counters_inconsistent) {
+        emsInc.classList.remove('hidden');
+      } else {
+        emsInc.classList.add('hidden');
+      }
+    }
+    setText('mskStatLost', data.lost_kwh_s || '—');
+    setText('mskStatLifeChg', data.total_chg_s || '—');
+    setText('mskStatLifeDis', data.total_dis_s || '—');
+    setText('mskStatEmsMonthChg', data.ems_month_chg_s || '—');
+    setText('mskStatEmsMonthDis', data.ems_month_dis_s || '—');
+    setText('mskStatHpMonthChg', data.hp_month_chg_s || '—');
+    setText('mskStatHpMonthDis', data.hp_month_dis_s || '—');
+    setText('mskStatEmsDayChg', data.ems_day_chg_s || '—');
+    setText('mskStatEmsDayDis', data.ems_day_dis_s || '—');
+    setText('mskStatHpDayChg', data.hp_day_chg_s || '—');
+    setText('mskStatHpDayDis', data.hp_day_dis_s || '—');
+    setText('mskStatHpDaySrc', data.hp_day_src || '—');
+    setText('mskPackLink', data.link_s || '—');
+    var linkEl = document.getElementById('mskPackLink');
+    if (linkEl) {
+      linkEl.className = 'text-sm font-semibold ' + (data.link_ok ? 'text-emerald-700' : 'text-rose-700');
+    }
+    setText('mskPackHb', data.hb_s || '—');
+    var hbEl = document.getElementById('mskPackHb');
+    if (hbEl) {
+      hbEl.className = 'text-sm font-semibold ' + (data.hb_stale ? 'text-amber-700' : 'text-emerald-700');
+    }
+    setText('mskPackSampleAge', data.sample_age_s || '—');
+    setText('mskPackRestart', data.restart_s || '—');
+    setText('mskTechAcW', data.ac_power_w_s || '—');
+    setText('mskTechDcW', data.dc_power_w_s || '—');
+    setText('mskTechCap', data.capacity_kwh_s || '—');
+    setText('mskTechBattV', data.batt_v_s || '—');
+    setText('mskTechBattA', data.batt_a_s || '—');
+    setText('mskTechCycles', data.cycles_s || '—');
+    setText('mskTechCell', data.cell_s || '—');
+    setText('mskTechCellDelta', data.cell_delta_s || '');
+    setText('mskTechRs485', data.rs485_s || '—');
+    var wmEl = document.getElementById('mskTechWorkMode');
+    if (wmEl) {
+      var wmText = data.work_mode_s || '—';
+      wmEl.textContent = wmText;
+      var wmBad = !!data.work_mode_anomaly || wmText !== 'Self consumption';
+      if (wmBad) {
+        wmEl.className = 'text-sm font-bold text-rose-700';
+        wmEl.setAttribute('title', data.work_mode_anomaly_title || 'Expected: Self consumption. Our control uses Modbus overrides on top of that mode. This value should not appear in normal operation.');
+      } else {
+        wmEl.className = 'text-sm font-semibold text-slate-900';
+        wmEl.removeAttribute('title');
+      }
+    }
+    var inv = document.getElementById('mskTechInv');
+    if (inv) {
+      if (data.inv_state !== null && data.inv_state !== undefined && data.inv_state !== '') {
+        inv.textContent = 'inv_state ' + String(data.inv_state);
+        inv.classList.remove('hidden');
+      } else {
+        inv.textContent = '';
+        inv.classList.add('hidden');
+      }
+    }
+    var faultWrap = document.getElementById('mskStatFaultWrap');
+    var faultEl = document.getElementById('mskStatFault');
+    if (faultWrap && faultEl) {
+      if (data.fault_s) {
+        faultEl.textContent = data.fault_s;
+        faultWrap.classList.remove('hidden');
+      } else {
+        faultEl.textContent = '';
+        faultWrap.classList.add('hidden');
+      }
+    }
+  }
+
+  function fetchStatus() {
+    var url = window.location.pathname + (window.location.pathname.indexOf('?') >= 0 ? '&' : '?') + 'ajax=status';
+    return fetch(url, { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(paintStatus)
+      .catch(function () { /* ignore */ });
+  }
+
+  function stopStatusLive() {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  function startStatusLive() {
+    stopStatusLive();
+    fetchStatus();
+    timer = setInterval(fetchStatus, STATUS_MS);
+  }
+
+  liveCb.addEventListener('change', function () {
+    if (liveCb.checked) {
+      startStatusLive();
+    } else {
+      stopStatusLive();
+    }
+  });
 })();
 </script>
 <?php endif; ?>
