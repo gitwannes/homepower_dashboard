@@ -4,10 +4,6 @@
 **Status:** **Done** (M1 + M2) 2026-10-22 — archived.  
 **Last updated:** 2026-10-22
 
-## Source (historical)
-
-Former WLW path: `public/p1/`. App now lives in this repository.
-
 ## Verbatim inbox (scrubbed for public git)
 
 Operator request (2026-10-22): extract the P1 / SMA / WebBox dashboard from WLW into the public `homepower_dashboard` repo (runtime is Synology, not WLW). Assess; scaffold; audit; migrate; sync tool local-only; `.env` for devices/UI; sync targets in `p1-sync.config.json`; never sync `.env`.

@@ -15,7 +15,7 @@ A **standalone** home energy hub: poll P1 + optional SMA / Sunny WebBox, store t
 | System | Relation |
 |---|---|
 | **WanOS** | Separate smart-home OS. Its HomeWizard energy ingest stays there — do not move that bridge into this repo. **W2 (Done):** display-only bridge (machine API key; WanOS `docs/integration_power_bridge.md`) pulls allowlisted sensors into Raw Meter Registers / Utility Meters / Sensor readings; timestamps via bridge `updated_unix`. Water-Link SoT remains WanOS G24. **W1** (Power → WanOS) still open. **Host DNS (Ops8):** Synology must resolve the WanOS hostname (e.g. `app.wanos.be`) from PHP/`curl`; Settings **ACTIVE** only reflects the last probe — a DNS timeout drops all mapped rows and can stall index ~5s. Diagnose: `index.php?action=wanos_live`. See [`deploy.md`](deploy.md). |
-| **WLW** | Former git home of `public/p1` (retired; no route or stub in WLW). Homepower is served by Synology Web Station at the NAS root: DS723 `10.32.251.246`, Sofie `192.168.0.250`. |
+| **WLW** | Former WLW app location (retired; no route or stub in WLW). Homepower is served by Synology Web Station at the NAS root: DS723 `10.32.251.246`, Sofie `192.168.0.250`. |
 | **Unrelated "P1" phase ids** | Other repos may use "P1" for unrelated work. This product is the meter/dashboard stack. |
 
 ## Data flow
