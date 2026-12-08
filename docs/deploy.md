@@ -88,14 +88,33 @@ Example config shape (placeholders only — put real values only in the local JS
 | Logs | Human-readable sizes (KiB/MiB/GiB) + zip size with **% reduction vs snapshot** |
 | Restore | **Manual** only — unzip, stop writers if needed, replace `meter_history.db` (A9 Settings restore stays for encrypted on-demand files) |
 | Overrides | `HP_DB_FILE`, `HP_DB_BACKUP_DIR` (optional test) |
-| Hosts | **DS723** Done (Ops5). **Sofie** setup → **Ops9** |
+| Hosts | **DS723** Done (Ops5). **Sofie** Done (Ops9, same job, offsite copy to S2) |
 
-**Operator (once after sync) — DS723 Done; repeat on Sofie under Ops9:**
+**Setup steps (used on DS723 for Ops5 and on Sofie for Ops9):**
 
 1. `chmod +x /volume1/web/backup/power_db_backup.sh`
 2. DSM Task Scheduler → new user-defined script, daily 04:00, command above; run as a user that can read the DB and write the drop dir
 3. Smoke: run the task once → `ls /volume1/data/wlw_db_backup/power-db-D-*.zip`
-4. Confirm Hyper Backup → C2 still includes that folder (already set for WLW on DS723; confirm Sofie path/offsite in Ops9)
+4. Confirm the offsite copy still includes that folder. DS723: Hyper Backup → C2. Sofie: copy to S2 (operator-confirmed; the transfer method is not recorded in this repo).
+
+### Ops9 — Sofie backup (Done)
+
+Sofie is a full second homepower site with its own PV panels and its own Marstek battery. It is not a backup-only host. Its Synology is the Schilde NAS (LAN `192.168.0.250`; VPN endpoint `mapa-sofie.synology.me`). The backup job is the same as on DS723: same script, same schedule, same drop folder path.
+
+| | |
+|---|---|
+| Host | Synology **Sofie** (Schilde NAS) |
+| Script | `/volume1/web/backup/power_db_backup.sh` (deployed from git, same as DS723) |
+| Web root / DB | `/volume1/web/` with `meter_history.db` beside the app |
+| Drop dir | `/volume1/data/wlw_db_backup` on Sofie (local to that NAS) |
+| Schedule | DSM Task Scheduler, daily 04:00 Europe/Brussels, separate from `rollup.py -daily` |
+| Output and prune | As Ops5: `power-db-D|W|M-*.zip`; prune touches `power-db-*` only |
+| Offsite | Copy of that folder to **S2** (operator-confirmed; transfer method not recorded here) |
+| Status | **Done**, operator-confirmed 2026-12-08. Completion date not recorded |
+
+Verify on Sofie: `ls /volume1/data/wlw_db_backup/power-db-D-*.zip` after the first 04:00 run or a manual run.
+
+Note: in this repo "Ops9" means only this Sofie backup. The be90 `webserver` repo uses the same id for the Schilde VPN.
 
 ## Pi / log2ram (optional)
 

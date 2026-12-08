@@ -33,9 +33,9 @@ Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Deliv
 	logs: begin/end/elapsed always; human sizes + zip % reduction; -v step timings (H4)
 	file log: /volume1/web/backup/power_db_backup.log (tee; soft-rotate ~2 MiB)
 	warehouse .backup max 30 min then fail (HP_BACKUP_WAREHOUSE_MAX_SEC)
-	C2 via existing Hyper Backup of that folder (DS723)
+	C2 via existing Hyper Backup of that folder (DS723); Sofie: offsite copy to S2
 	restore: manual only (not A9 Settings encrypted download)
-	DS723: Ops5 Done · Sofie: Ops9 (setup same job)
+	DS723: Ops5 Done · Sofie: Ops9 Done (same job; offsite copy to S2)
 ```
 
 ---

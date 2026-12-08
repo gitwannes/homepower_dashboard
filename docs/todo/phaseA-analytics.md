@@ -515,7 +515,7 @@ Operator: fold into **Ops5** (replaces Hyper Backup scope). Detail: [`roadmap.md
 
 **Revised 2026-11-10:** Settings path + `powerbackup-…` + keep-14 superseded. Ops5 now = fixed `/volume1/data/wlw_db_backup`, `power-db-D|W|M-…`, D14/W90/M365 (be90 Ops8 shape). Canonical: [`roadmap.md`](../roadmap.md) Phase 4 · [`pipeline.md`](pipeline.md).
 
-**Kickoff 2026-11-12 / shipped:** plain zip of `meter_history.db` only; separate 04:00 DSM task + [`backup/power_db_backup.sh`](../../backup/power_db_backup.sh); in-script prune `power-db-*`; stage on volume (not `/tmp`); C2 already covers drop folder; manual restore. **Ops5 Done** (DS723 smoke + human size / zip % logs 2026-11-12). Sofie → **Ops9**. `helpers/` not gitignored (only `p1-sync.config.json`). See [`roadmap.md`](../roadmap.md) · [`deploy.md`](../deploy.md).
+**Kickoff 2026-11-12 / shipped:** plain zip of `meter_history.db` only; separate 04:00 DSM task + [`backup/power_db_backup.sh`](../../backup/power_db_backup.sh); in-script prune `power-db-*`; stage on volume (not `/tmp`); C2 already covers drop folder; manual restore. **Ops5 Done** (DS723 smoke + human size / zip % logs 2026-11-12). Sofie → **Ops9 Done** (same job; offsite to S2). `helpers/` not gitignored (only `p1-sync.config.json`). See [`roadmap.md`](../roadmap.md) · [`deploy.md`](../deploy.md).
 
 ### 2026-10-23 - triage (three items)
 

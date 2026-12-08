@@ -7,7 +7,7 @@ Standalone energy telemetry dashboard for:
 - **SMA** WebConnect inverter
 - **Sunny WebBox** gateway (+ SensorBox when present)
 
-**Runtime host:** Synology DSM (Web Station + Python Task Scheduler).  
+**Runtime host:** Synology DSM (Web Station + Python Task Scheduler). Two sites, each served from its NAS root: DS723 `10.32.251.246` (BE90) and Sofie `192.168.0.250` (Schilde).  
 **License:** [MIT](LICENSE)
 
 ## Architecture

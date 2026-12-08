@@ -123,8 +123,8 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
 - [x] Implement live hardware diagnostic utility (`powertests.py` & `powertests.php`). It reads site settings from `meter_history.db` and probes P1, SMA, and WebBox. It does not write telemetry.
 - [ ] Implement `readings` hot-buffer retention strategy:
       - Once 1-minute data is downsampled and aggregated, prune `readings` to 30–90 rolling days to keep hot queries lightweight while preserving permanent history in `history_5min`.
-- [x] **Ops5** — Scheduled plain zip of `meter_history.db` into `/volume1/data/wlw_db_backup` (`power-db-D|W|M-…`; prune in-script; 04:00 DSM task) — **Done 2026-11-12** (DS723 smoked; console logs human size + zip % reduction). Script: [`backup/power_db_backup.sh`](../backup/power_db_backup.sh). Deploy: [`deploy.md`](deploy.md). Sofie unit → **Ops9**.
-- [ ] **Ops9** — Setup the same Ops5 backup on Synology **Sofie** (MIR script, `chmod +x`, DSM 04:00 task, drop dir + Hyper Backup/C2). Detail below.
+- [x] **Ops5** — Scheduled plain zip of `meter_history.db` into `/volume1/data/wlw_db_backup` (`power-db-D|W|M-…`; prune in-script; 04:00 DSM task) — **Done 2026-11-12** (DS723 smoked; console logs human size + zip % reduction). Script: [`backup/power_db_backup.sh`](../backup/power_db_backup.sh). Deploy: [`deploy.md`](deploy.md). Sofie unit → **Ops9 Done** (see below).
+- [x] **Ops9** — Same Ops5 backup on Synology **Sofie** (script, DSM 04:00 task, drop dir, offsite copy to S2). **Done** (operator-confirmed 2026-12-08; completion date not recorded). Product reference: [`deploy.md`](deploy.md) § Ops9. Detail below.
 
 ### Ops5 — kickoff locks (2026-11-12)
 
@@ -178,9 +178,11 @@ Operator: separate 04:00 DSM task (not reuse rollup); prune older `power-db-*` i
       - [x] Daily at 00:05: `run_python.sh rollup.py -daily` (Locks in yesterday's daily aggregates).
       - [x] Daily at 04:00: `backup/power_db_backup.sh` (Ops5 — DS723 smoked 2026-11-12).
       - [x] Weekly on Sunday: `sqlite3 meter_history.db "PRAGMA optimize;"`.
-      - Use absolute paths under `/volume1/web/`; `run_python.sh` picks newest Python (same order as `hp_python_bin()`). Sofie mirror of this backup job → **Ops9**.
+      - Use absolute paths under `/volume1/web/`; `run_python.sh` picks newest Python (same order as `hp_python_bin()`). Sofie mirror of this backup job → **Ops9 Done**.
 
-### Ops9 — Sofie: Ops5 power DB backup setup (triage 2026-11-12)
+### Ops9 — Sofie: Ops5 power DB backup setup (triage 2026-11-12) — Done
+
+**Status:** Done (operator-confirmed 2026-12-08). Product reference: [`deploy.md`](deploy.md) § Ops9. The checklist below is kept as the delivery record.
 
 **Status:** open · Sequence #2 · **Size:** M  
 **Depends on:** **Ops5** Done (script + locks)  
@@ -191,7 +193,7 @@ Operator: separate 04:00 DSM task (not reuse rollup); prune older `power-db-*` i
 - Deploy / MIR [`backup/power_db_backup.sh`](../backup/power_db_backup.sh) onto Sofie web tree.
 - `chmod +x`; DSM Task Scheduler daily **04:00** Europe/Brussels (same as Ops5).
 - Drop dir: **`/volume1/data/wlw_db_backup`** (same as DS723 / Ops5) — writable; prune stays in-script (`power-db-*` only).
-- Confirm offsite (Hyper Backup → C2 or Sofie equivalent) covers that folder.
+- Offsite: done. Copy to S2 covers that folder (operator-confirmed 2026-12-08).
 
 #### Placement locks (triage 2026-11-12)
 

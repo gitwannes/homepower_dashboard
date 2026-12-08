@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-07 (**B2d** reopen coding; Sequence **B2d** → **W1** → **B2e** → **Ops9** → **Ops7**; **H5** Parallel)
+**Last updated:** 2026-12-08 (**Ops9** Sofie backup Done; Sequence **B2d** → **W1** → **B2e** → **Ops7**; **H5** Parallel)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -77,6 +77,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **H1** | bugfix: Settings Save 60s probe timeout + PHP/JS error boundary (selective parallel probes, 8s/15s portal cap, 25s proc deadline, Throwable JSON, inactive unlock Save) — **2026-12-01** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) |
 | **B1d** | bugfix: warehouse SOC/W into analytics + index pulse (`snap` upsert + paint) — **2026-12-03** — [`phaseB-battery.md`](phaseB-battery.md) §6e · [`architecture.md`](../architecture.md) |
 | **H2** | Two DSM minute Tasks: logger `-poll` + `watchdog.sh ensure` (no boot poller; no process integrate; ensure exit 3 on recover; `-v` timings) — **2026-12-03** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
+| **Ops9** | Same Ops5 DB zip backup on Synology **Sofie** (script, DSM 04:00, drop dir, offsite copy to S2) — **Done** (operator-confirmed 2026-12-08; completion date not recorded) — [`deploy.md`](../deploy.md) § Ops9 · [`roadmap.md`](../roadmap.md) § Ops9 |
 | **H3** | bugfix: Marstek poller survive SQLite lock (soft-fail + `poller.heartbeat`) + Ops5 weekly `marstek_raw` — **2026-12-04** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
 | **H4** | bugfix: throttle live_json 20s + Ops5 30min ceiling + begin/end/`-v` + `power_db_backup.log` — **2026-12-04** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
 | **B2b** | Manual Force-Charge on `/marstek` (intent → poller @ 2000 W; confirm modal; goal 40–95%) — **2026-12-06** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
@@ -96,8 +97,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | 1 | coding | M | **B2d** | reopen: Option D filters + ΔSOC&lt;1% discard + cleanup script | [`phaseB-battery.md`](phaseB-battery.md) |
 | 2 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | 3 | open | L | **B2e** | Battery policy engine remainder (Peak Guard / Heavy-Load / BMS cal; prior **B2** body) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 4 | open | M | **Ops9** | Setup Ops5 `power_db_backup` on Synology **Sofie** | [`roadmap.md`](../roadmap.md) § Ops9 · [`deploy.md`](../deploy.md) |
-| 5 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
+| 4 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
 **Queued in letter B (after B2e):** **B3+** euro / dry-run — [`phaseB-battery.md`](phaseB-battery.md).  
 **Note:** Done **B2a**–**B2c**. **B2d** reopened (filters + SOC&lt;1%). Open also **B2e**.
 
@@ -117,7 +117,6 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 
 | Id | Status | What |
 |---|---|---|
-| **Ops9** | open | Setup Ops5 DB zip backup on Synology unit **Sofie** (script + DSM 04:00 + drop dir / C2) |
 | **Ops7** | open | `notifier.py` (roadmap Phase 3) |
 
 ---
