@@ -426,7 +426,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header('Content-Type: text/csv; charset=UTF-8');
             header('Pragma: no-cache');
             header('Expires: 0');
-            header('Content-Disposition: attachment; filename="energy_history_' . date('Ymd_His') . '.csv"');
+            // A32: Plant ID (or site title fallback) goes in the filename, not in a column.
+            $csvSlug = hp_export_plant_slug(hp_merge_settings(hp_load_stored($pdo)));
+            $csvName = 'energy_history_' . ($csvSlug !== '' ? $csvSlug . '_' : '') . date('Ymd_His') . '.csv';
+            header('Content-Disposition: attachment; filename="' . $csvName . '"');
             $output = fopen('php://output', 'w');
             if ($output === false) {
                 throw new RuntimeException('Could not open the download stream.');
@@ -479,7 +482,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
                 fputcsv($output, [
-                    date('d/m/Y H:i:s', strtotime((string)$row['timestamp'])),
+                    // A32: single timestamp field, Excel-parseable in any locale (local time, no offset).
+                    date('Y-m-d H:i:s', strtotime((string)$row['timestamp'])),
                     $row['active_power'],
                     $row['solar_power'] ?? 0,
                     ($row['power_l1_w'] !== null && $row['power_l1_w'] !== '') ? (int)$row['power_l1_w'] : '',
@@ -732,6 +736,13 @@ function hp_settings_from_post(array $stored): array
         isset($_POST['wanos_api_key_clear']) && $_POST['wanos_api_key_clear'] === '1'
     );
 
+    // A32: Plant ID = uppercase letters/digits only, max 16, or empty (export falls back to site_title).
+    $plantId = strtoupper($text('plant_id'));
+    if ($plantId !== '' && !preg_match('/^[A-Z0-9]{1,16}$/', $plantId)) {
+        $errors[] = 'Plant ID must be uppercase letters and digits only, max 16 characters, or left empty.';
+        $plantId = isset($stored['plant_id']) ? (string)$stored['plant_id'] : '';
+    }
+
     $settings = [
         'p1_ip' => $p1,
         'sma_ip' => $text('sma_ip'),
@@ -750,6 +761,7 @@ function hp_settings_from_post(array $stored): array
         'sunnyportal_plant_id' => $text('sunnyportal_plant_id'),
         'sunnyportal_timezone' => $portalZone,
         'site_title' => $text('site_title'),
+        'plant_id' => $plantId,
         'site_tagline' => $text('site_tagline'),
         'site_page_title' => $text('site_page_title'),
         'max_inverter_ac_w' => $maxRaw,
@@ -1234,6 +1246,10 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Appearance</h2>
             <label class="block text-sm font-semibold">Site title
                 <input name="site_title" disabled value="<?= hp_h(hp_field($settings, 'site_title')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+            </label>
+            <label class="block text-sm font-semibold">Plant ID (CSV filenames)
+                <input name="plant_id" disabled value="<?= hp_h(hp_field($settings, 'plant_id')) ?>" maxlength="16" pattern="[A-Za-z0-9]{1,16}" placeholder="e.g. BE90" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal uppercase">
+                <span class="block text-xs text-slate-500 font-normal mt-1">Uppercase letters and digits, max 16. Empty = site title. Used in the CSV filename only.</span>
             </label>
             <label class="block text-sm font-semibold">Tagline
                 <input name="site_tagline" disabled value="<?= hp_h(hp_field($settings, 'site_tagline')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">

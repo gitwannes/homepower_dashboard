@@ -1,8 +1,8 @@
 <!-- --- file: docs/todo/phaseH-hardening.md --- -->
 # Phase H — Operational & Settings Hardening
 
-**Status:** **H1**–**H4** Done; **H5** open (Parallel)  
-**Last updated:** 2026-12-07 (**H5** triage)  
+**Status:** **H1**–**H4** Done; **H5** open (Parallel); **H6** open (Sequence, after **B2g**)  
+**Last updated:** 2026-12-09 (**H6** triage)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/power-notes.md`](../power-notes.md) · `marstek/poller.py` · `marstek/watchdog.sh` · `backup/power_db_backup.sh` · `settings.php`
 
 ---
@@ -22,10 +22,19 @@ Operational reliability, configuration/probe boundary safety, error diagnostics,
 | **H3** | Done 2026-12-04 | M | bugfix: poller survive SQLite lock + file heartbeat; Ops5 weekly `marstek_raw` |
 | **H4** | Done 2026-12-04 | M | bugfix: throttle live_json 20s + Ops5 30min ceiling + timings/`-v`/log |
 | **H5** | open (Parallel) | M | Settings: LAN detect P1 / Marstek / WebBox when offline; allow applying found IP |
+| **H6** | open (Sequence, after **B2g**) | TBD | Logging approach for future features (how we log across the system; not Marstek-only). Triage only; size TBD at kickoff |
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-09 — H6 triage (future logging approach)
+
+> triage a phase item for checking how we will log in the future
+
+**Placement:** **H6** (Operational hardening, operator choice). Sequence row placed directly after **B2g** (operator answer "after B2g"; this puts it ahead of **B2h**; confirm if you meant after **B2h**). Size TBD. Scope is how logging works across the system, not only the Marstek poller and watchdog. Kickoff locks the approach. No product code until `kickoff H6` + `implement`.
+
+Related context (not H6 scope): the B2f.7 logging decisions for `poller.log` are in [`phaseB-battery.md`](phaseB-battery.md) §6k. Unbounded growth is accepted for now; H6 owns the long-term answer.
 
 ### 2026-12-07 — H5 triage (device LAN detect)
 

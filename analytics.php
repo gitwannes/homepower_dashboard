@@ -65,6 +65,56 @@ if (isset($_GET['ajax'])) {
             exit;
         }
 
+        if ($action === 'utility') {
+            // A33: gas/water card has its own window (independent of the power explorer).
+            $win = hp_explorer_window();
+            // A33: back/forward arrows; same pan rules as the power explorer (ajax=explorer).
+            if (isset($_GET['pan']) && ($_GET['pan'] === '-1' || $_GET['pan'] === '1')) {
+                $panned = hp_explorer_pan($win, (int)$_GET['pan']);
+                $win['start'] = $panned['start'];
+                $win['end'] = $panned['end'];
+                $win['day_mode'] = !empty($panned['day_mode']);
+                $todayYmd = date('Y-m-d');
+                $panYmd = date('Y-m-d', (int)$win['start']);
+                if (!empty($win['day_mode']) && $panYmd === $todayYmd) {
+                    $win['custom'] = false;
+                    $win['preset'] = 'today';
+                } else {
+                    $win['custom'] = true;
+                    $win['preset'] = '';
+                }
+            }
+            $fiveMinOnly = hp_explorer_five_min_only((int)$win['start'], (int)$win['end']);
+            $waterOk = gw_water_available($pdo);
+            echo json_encode([
+                'start' => $win['start'],
+                'end' => $win['end'],
+                'day_mode' => !empty($win['day_mode']),
+                'preset' => $win['preset'],
+                'custom' => $win['custom'],
+                'utility' => [
+                    'water_available' => $waterOk,
+                    'gas' => gw_utility_window_curve(
+                        $pdo,
+                        'gas',
+                        (int)$win['start'],
+                        (int)$win['end'],
+                        $fiveMinOnly
+                    ),
+                    'water' => $waterOk
+                        ? gw_utility_window_curve(
+                            $pdo,
+                            'water',
+                            (int)$win['start'],
+                            (int)$win['end'],
+                            $fiveMinOnly
+                        )
+                        : ['source' => 'none', 'points' => [], 'unit' => 'm3/h'],
+                ],
+            ]);
+            exit;
+        }
+
         if ($action === 'explorer') {
             $win = hp_explorer_window();
             if (isset($_GET['pan']) && ($_GET['pan'] === '-1' || $_GET['pan'] === '1')) {
@@ -96,27 +146,6 @@ if (isset($_GET['ajax'])) {
             );
             $fiveMinOnly = !empty($payload['five_min_only'])
                 || hp_explorer_five_min_only((int)$win['start'], (int)$win['end']);
-            // A11: gas/water strip shares this exact window (no separate range chips).
-            $waterOk = gw_water_available($pdo);
-            $utility = [
-                'water_available' => $waterOk,
-                'gas' => gw_utility_window_curve(
-                    $pdo,
-                    'gas',
-                    (int)$win['start'],
-                    (int)$win['end'],
-                    $fiveMinOnly
-                ),
-                'water' => $waterOk
-                    ? gw_utility_window_curve(
-                        $pdo,
-                        'water',
-                        (int)$win['start'],
-                        (int)$win['end'],
-                        $fiveMinOnly
-                    )
-                    : ['source' => 'none', 'points' => [], 'unit' => 'm3/h'],
-            ];
             $phases = $payload['phases'] ?? ['l1' => [], 'l2' => [], 'l3' => []];
             $hasPhases = hp_phases_series_has_data($phases);
             $hasBattery = !empty($payload['has_battery']);
@@ -150,7 +179,6 @@ if (isset($_GET['ajax'])) {
                 'has_phases' => $hasPhases,
                 'has_battery' => $hasBattery,
                 'battery_inactive' => $batteryInactive,
-                'utility' => $utility,
                 'balance' => $emptyBal,
                 'tip_bands' => $emptyBal,
                 'classic' => $emptyClassic,
@@ -363,6 +391,8 @@ $defaultCompare2 = $twoDaysAgo;
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
     <script src="chart_yaxis.js?v=a31b"></script>
     <script src="chart_phases_series.js?v=a31a"></script>
+    <script src="chart_csv.js?v=a32a"></script>
+    <script src="chart_datetime.js?v=dt1"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -496,6 +526,10 @@ $defaultCompare2 = $twoDaysAgo;
                         <button type="button" id="day-view-phases" class="is-hidden <?= $chartView === 'phases' ? 'metric-on' : '' ?>" aria-pressed="<?= $chartView === 'phases' ? 'true' : 'false' ?>" onclick="setDayChartView('phases')">Phases</button>
                     </div>
                     <span id="explorerBatteryInactive" class="is-hidden inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Battery inactive</span>
+                    <!-- A32: day CSV of the visible series (built in the browser; ApexCharts toolbar CSV kept). -->
+                    <button type="button" id="dayChartCsvBtn" class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50" title="Download CSV (full day, visible series)" aria-label="Download CSV" data-plant-slug="<?= hp_h(hp_export_plant_slug($hpSettings)) ?>" onclick="downloadDayChartCsv()">
+                        <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+                    </button>
                 </div>
             </div>
             <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chart range">
@@ -567,12 +601,36 @@ $defaultCompare2 = $twoDaysAgo;
                     Same window as the chart above. Instantaneous m³/h (P1), or Fluvius hour volumes for gas when P1 is missing.
                 </p>
             </div>
-            <div class="metric-switch" role="group" aria-label="Utility meter">
-                <button type="button" id="utility-metric-gas" class="metric-on" aria-pressed="true" onclick="setUtilityMetric('gas')">Gas</button>
-                <button type="button" id="utility-metric-water" class="is-hidden" aria-pressed="false" onclick="setUtilityMetric('water')">Water</button>
+            <div class="flex items-center gap-2">
+                <div class="metric-switch" role="group" aria-label="Utility meter">
+                    <button type="button" id="utility-metric-gas" class="metric-on" aria-pressed="true" onclick="setUtilityMetric('gas')">Gas</button>
+                    <button type="button" id="utility-metric-water" class="is-hidden" aria-pressed="false" onclick="setUtilityMetric('water')">Water</button>
+                </div>
+                <!-- A32: day CSV of the gas/water series shown (built in the browser). -->
+                <button type="button" id="utilityCsvBtn" class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50" title="Download CSV (full day, shown meter)" aria-label="Download CSV" data-plant-slug="<?= hp_h(hp_export_plant_slug($hpSettings)) ?>" onclick="downloadUtilityCsv()">
+                    <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+                </button>
             </div>
         </div>
-        <div id="utility-source-label" class="text-[11px] text-slate-400 font-mono mb-1"></div>
+        <!-- A33: own range chips; setUtilityPreset only refetches this card (Grid chart untouched). -->
+        <div class="flex flex-wrap items-center gap-1.5 mb-2" role="group" aria-label="Gas and water range">
+            <?php foreach (hp_explorer_chart_presets() as $presetId => $preset): ?>
+                <?php $presetOn = !$explorerWindow['custom'] && $explorerWindow['preset'] === $presetId; ?>
+                <button type="button"
+                        class="px-2.5 py-1 rounded-full text-[11px] font-semibold border utility-preset <?= $presetOn ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-200' ?>"
+                        data-range="<?= htmlspecialchars($presetId, ENT_QUOTES, 'UTF-8') ?>"
+                        onclick="setUtilityPreset('<?= htmlspecialchars($presetId, ENT_QUOTES, 'UTF-8') ?>')"><?= htmlspecialchars($preset['label'], ENT_QUOTES, 'UTF-8') ?></button>
+            <?php endforeach; ?>
+            <button type="button" id="utilityPanBack" class="nav-arrow" onclick="panUtility(-1)" title="Previous calendar day / pan back" aria-label="Pan back">
+                <i data-lucide="chevron-left" class="w-5 h-5"></i>
+            </button>
+            <button type="button" id="utilityPanFwd" class="nav-arrow" onclick="panUtility(1)" title="Next calendar day / pan forward" aria-label="Pan forward">
+                <i data-lucide="chevron-right" class="w-5 h-5"></i>
+            </button>
+            <button type="button" class="jump-btn" onclick="resetUtilityView()" title="Today 00:00-23:59">Reset view</button>
+            <!-- A33: window timestamps (same format as the Grid label); data source is in the tooltip. -->
+            <span id="utilityWindowLabel" class="text-[11px] text-slate-500 font-mono ml-1"></span>
+        </div>
         <div id="chart-utility" class="w-full h-[220px]"></div>
     </div>
 
@@ -737,11 +795,25 @@ $defaultCompare2 = $twoDaysAgo;
     let explorerStart = <?= (int)$explorerWindow['start'] ?>;
     let explorerEnd = <?= (int)$explorerWindow['end'] ?>;
     let explorerPreset = <?= json_encode($explorerWindow['preset']) ?>;
+    /** Rolling preset lengths in seconds (shared by the power explorer and the gas/water card). */
+    const EXPLORER_PRESET_SECONDS = {
+        '15m': 15 * 60,
+        '1h': 3600,
+        '2h': 2 * 3600,
+        '6h': 6 * 3600,
+        '24h': 24 * 3600,
+        '7d': 7 * 24 * 3600
+    };
     let explorerCustom = <?= $explorerWindow['custom'] ? 'true' : 'false' ?>;
     let explorerDayMode = <?= !empty($explorerWindow['day_mode']) ? 'true' : 'false' ?>;
     let explorerPayload = null;
     /** @type {'gas'|'water'} */
     let utilityMetric = 'gas';
+    /** @type {{start: number, end: number, preset: string, utility: object}|null} gas/water card payload (A33) */
+    let utilityPayload = null;
+    /** Gas/water card window (seconds). Independent of the power explorer window. */
+    let utilityStart = 0;
+    let utilityEnd = 0;
     let utilityChart = null;
     /** @type {{min: string|null, max: string|null}} */
     let explorerDayBounds = { min: null, max: null };
@@ -860,10 +932,54 @@ $defaultCompare2 = $twoDaysAgo;
         });
         const label = document.getElementById('explorerWindowLabel');
         if (label) {
-            label.textContent = new Date(explorerStart * 1000).toLocaleString()
-                + ' -> ' + new Date(explorerEnd * 1000).toLocaleString();
+            label.textContent = hpFmtDateTime(explorerStart * 1000)
+                + ' -> ' + hpFmtDateTime(explorerEnd * 1000);
         }
         updateExplorerPanButtons();
+    }
+
+    /**
+     * A32: CSV of the gas or water rate shown in the utility card, for the full local calendar day
+     * of the card's window end. Uses ajax=utility (own window, A33).
+     * Blank cell = no sample (no zero-fill).
+     * @returns {Promise<void>}
+     */
+    async function downloadUtilityCsv() {
+        const btn = document.getElementById('utilityCsvBtn');
+        // Day = calendar day of the card's window end (A33: card has its own window).
+        const ymd = localYmdFromSec(utilityEnd);
+        const bounds = localCalendarDayBounds(ymd);
+        const params = new URLSearchParams();
+        params.set('ajax', 'utility');
+        params.set('from', chartQueryTime(bounds.start));
+        params.set('to', chartQueryTime(bounds.end));
+        try {
+            const res = await fetch('analytics.php?' + params.toString());
+            const data = await res.json();
+            if (data.error) {
+                alert('CSV export failed: ' + String(data.error));
+                return;
+            }
+            const isGas = utilityMetric !== 'water';
+            const util = data.utility || null;
+            const wrap = util ? (isGas ? util.gas : util.water) : null;
+            const pairs = wrap && Array.isArray(wrap.points) ? wrap.points : [];
+            if (!wrap || wrap.source === 'none' || !pairs.length) {
+                alert('No ' + (isGas ? 'gas' : 'water') + ' samples for this day.');
+                return;
+            }
+            const header = isGas ? 'Gas (m3/h)' : 'Water (m3/h)';
+            const slug = btn && btn.dataset.plantSlug ? btn.dataset.plantSlug : '';
+            const fileName = (isGas ? 'gas' : 'water') + '_day_' + (slug !== '' ? slug + '_' : '') + ymd.replace(/-/g, '') + '.csv';
+            // Server points are [ms, value|null] pairs; map to the {x, y} shape the CSV builder reads.
+            hpCsvDownload(fileName, [{
+                header: header,
+                points: pairs.map(function (p) { return { x: p[0], y: p[1] }; })
+            }]);
+        } catch (err) {
+            console.error('utility CSV export failed', err);
+            alert('CSV export failed. See console.');
+        }
     }
 
     function explorerHasPhaseData(payload) {
@@ -1270,6 +1386,123 @@ $defaultCompare2 = $twoDaysAgo;
         return html;
     }
 
+    /**
+     * A32: CSV of the visible Explorer series for the full local calendar day.
+     * Uses the same series builders as the chart (exchangeNetPoints / splitSignedNet / hpNetInjectionXy).
+     * Format: UTF-8 BOM, ';' delimiter, ',' decimals, 'YYYY-MM-DD HH:MM:SS' local timestamp, blank = gap.
+     */
+
+    /**
+     * Column list for the active Explorer view, mirroring the chart's visible series.
+     * @param {object} data explorer ajax payload (same shape the chart renders)
+     * @param {string} view exchange | balance | classic | phases
+     * @returns {Array<{header: string, points: Array<{x: number, y: *}>}>}
+     */
+    function dayCsvColumns(data, view) {
+        const bal = data.balance || {};
+        const classic = data.classic || {};
+        const cols = [];
+        const addBattery = function () {
+            if (!data.has_battery) return;
+            cols.push({ header: 'Battery (W)', points: data.battery || [] });
+            cols.push({ header: 'SOC (%)', points: data.soc || [] });
+        };
+        if (view === 'exchange') {
+            const split = splitSignedNet(exchangeNetPoints(classic.grid, bal));
+            cols.push({ header: 'Grid (W)', points: split.grid });
+            cols.push({ header: 'Surplus (W)', points: split.surplus });
+            addBattery();
+        } else if (view === 'balance') {
+            cols.push({ header: 'Self-sufficient (W)', points: bal.self_sufficient || [] });
+            cols.push({ header: 'Grid (W)', points: bal.grid || [] });
+            cols.push({ header: 'Surplus (W)', points: bal.surplus || [] });
+            addBattery();
+        } else if (view === 'classic') {
+            cols.push({ header: 'Home (W)', points: classic.home || [] });
+            cols.push({ header: 'Solar (W)', points: classic.solar || [] });
+            addBattery();
+        } else {
+            // Phases: only the series whose checkbox is on, same as the chart.
+            const ph = data.phases || {};
+            const on = function (key) {
+                const el = document.querySelector('input[data-hp-phase-series="' + key + '"]');
+                return !!(el && el.checked);
+            };
+            if (on('sum')) {
+                // Grid total = L1+L2+L3 at each x where all three phases are present.
+                const byX = new Map();
+                ['l1', 'l2', 'l3'].forEach(function (k) {
+                    (ph[k] || []).forEach(function (p) {
+                        if (!p || p.x === null || p.x === undefined) return;
+                        const x = Number(p.x);
+                        if (!byX.has(x)) byX.set(x, {});
+                        byX.get(x)[k] = p.y;
+                    });
+                });
+                const sumPts = [];
+                byX.forEach(function (m, x) {
+                    if (Number.isFinite(Number(m.l1)) && Number.isFinite(Number(m.l2)) && Number.isFinite(Number(m.l3))) {
+                        sumPts.push({ x: x, y: Number(m.l1) + Number(m.l2) + Number(m.l3) });
+                    }
+                });
+                cols.push({ header: 'Grid total (W)', points: sumPts });
+            }
+            if (on('l1')) cols.push({ header: 'L1 (W)', points: ph.l1 || [] });
+            if (on('l2')) cols.push({ header: 'L2 (W)', points: ph.l2 || [] });
+            if (on('l3')) cols.push({ header: 'L3 (W)', points: ph.l3 || [] });
+            if (on('home')) cols.push({ header: 'Home (W)', points: classic.home || [] });
+            if (on('solar')) cols.push({ header: 'Solar (W)', points: classic.solar || [] });
+            if (on('surplus')) {
+                const inj = typeof hpNetInjectionXy === 'function' ? hpNetInjectionXy(classic.grid || []) : [];
+                cols.push({ header: 'Surplus (W)', points: inj });
+            }
+            if (data.has_battery) {
+                if (on('battery')) cols.push({ header: 'Battery (W)', points: data.battery || [] });
+                if (on('soc')) cols.push({ header: 'SOC (%)', points: data.soc || [] });
+            }
+        }
+        return cols;
+    }
+
+    /**
+     * A32: download the full local calendar day of the current Explorer window, visible series only.
+     * Fetches the day from the server (the window may be a shorter preset).
+     * @returns {Promise<void>}
+     */
+    async function downloadDayChartCsv() {
+        const btn = document.getElementById('dayChartCsvBtn');
+        // Day = calendar day of the window end (same rule as Weather; equals the day for Today / ?date=).
+        const ymd = localYmdFromSec(explorerEnd);
+        const bounds = localCalendarDayBounds(ymd);
+        const view = (dayChartView === 'classic' || dayChartView === 'balance' || dayChartView === 'phases')
+            ? dayChartView
+            : 'exchange';
+        const params = new URLSearchParams();
+        params.set('ajax', 'explorer');
+        params.set('from', chartQueryTime(bounds.start));
+        params.set('to', chartQueryTime(bounds.end));
+        params.set('view', view);
+        try {
+            const res = await fetch('analytics.php?' + params.toString());
+            const data = await res.json();
+            if (data.error) {
+                alert('CSV export failed: ' + String(data.error));
+                return;
+            }
+            const cols = dayCsvColumns(data, view);
+            if (!cols.length) {
+                alert('No visible series to export.');
+                return;
+            }
+            const slug = btn && btn.dataset.plantSlug ? btn.dataset.plantSlug : '';
+            const fileName = 'energy_day_' + (slug !== '' ? slug + '_' : '') + ymd.replace(/-/g, '') + '.csv';
+            hpCsvDownload(fileName, cols);
+        } catch (err) {
+            console.error('day CSV export failed', err);
+            alert('CSV export failed. See console.');
+        }
+    }
+
     function setDayChartView(view) {
         let next = 'exchange';
         if (view === 'classic') next = 'classic';
@@ -1356,14 +1589,7 @@ $defaultCompare2 = $twoDaysAgo;
             return;
         }
         explorerDayMode = false;
-        const seconds = {
-            '15m': 15 * 60,
-            '1h': 3600,
-            '2h': 2 * 3600,
-            '6h': 6 * 3600,
-            '24h': 24 * 3600,
-            '7d': 7 * 24 * 3600
-        }[rangeId] || (6 * 3600);
+        const seconds = EXPLORER_PRESET_SECONDS[rangeId] || (6 * 3600);
         explorerEnd = Math.floor(Date.now() / 1000);
         explorerStart = explorerEnd - seconds;
         loadExplorer();
@@ -1594,7 +1820,7 @@ $defaultCompare2 = $twoDaysAgo;
                             return Math.round(Number(v)) + ' W';
                         };
                         const when = w.globals.seriesX[0] && w.globals.seriesX[0][i] != null
-                            ? new Date(w.globals.seriesX[0][i]).toLocaleString()
+                            ? hpFmtDateTime(w.globals.seriesX[0][i])
                             : '';
                         const source = (src[i] && src[i].source) ? src[i].source : '';
                         const rows = [
@@ -1764,7 +1990,7 @@ $defaultCompare2 = $twoDaysAgo;
                             return Math.round(Number(v)) + ' W';
                         };
                         const when = w.globals.seriesX[0] && w.globals.seriesX[0][i] != null
-                            ? new Date(w.globals.seriesX[0][i]).toLocaleString()
+                            ? hpFmtDateTime(w.globals.seriesX[0][i])
                             : '';
                         const colorByName = {
                             'Grid total': HP.phase_sum,
@@ -1928,7 +2154,6 @@ $defaultCompare2 = $twoDaysAgo;
         // A31 lock 10: window window / refetch clears drag-zoom (mode switch too).
         if (typeof hpClearChartXZoom === 'function') {
             hpClearChartXZoom('chart-intraday');
-            hpClearChartXZoom('chart-utility');
         }
         const params = new URLSearchParams();
         params.set('ajax', 'explorer');
@@ -1972,7 +2197,6 @@ $defaultCompare2 = $twoDaysAgo;
             updateDayViewChrome();
             // Window / mode refetch: do not restore prior X zoom (lock 10).
             await renderExplorerChart({ keepZoom: false });
-            renderUtilityExplorer();
         } catch (err) {
             console.error('explorer load failed', err);
             showExplorerError('Failed to load explorer data.');
@@ -1996,11 +2220,150 @@ $defaultCompare2 = $twoDaysAgo;
     }
 
     /**
-     * Gas/water rate under the power explorer - same from/to as Exchange (A11).
+     * A33: fetch the gas/water card's own window (ajax=utility). Omit win for the server default.
+     *
+     * @param {{from?: number, to?: number, pan?: number, preset?: string}} [win] epoch seconds; from+to override
+     *        the default window, pan (-1 / 1) steps it, preset locks the chip (server cannot tell a rolling window)
+     * @returns {Promise<void>}
+     */
+    async function loadUtilityExplorer(win) {
+        const params = new URLSearchParams();
+        params.set('ajax', 'utility');
+        if (win && win.from != null && win.to != null) {
+            params.set('from', chartQueryTime(win.from));
+            params.set('to', chartQueryTime(win.to));
+        }
+        if (win && (win.pan === -1 || win.pan === 1)) {
+            params.set('pan', String(win.pan));
+        }
+        try {
+            const res = await fetch('analytics.php?' + params.toString());
+            const data = await res.json();
+            if (data.error) {
+                console.error('utility ajax error', data.error);
+                return;
+            }
+            utilityPayload = data;
+            utilityStart = data.start;
+            utilityEnd = data.end;
+            // A33: every fetch is a window change. Drop the stashed X zoom and the old chart
+            // first, otherwise renderUtilityExplorer re-applies the previous window to the X-axis.
+            if (typeof hpClearChartXZoom === 'function') {
+                hpClearChartXZoom('chart-utility');
+            }
+            if (utilityChart) {
+                utilityChart.destroy();
+                utilityChart = null;
+            }
+            const chip = win && win.preset !== undefined
+                ? win.preset
+                : (data.custom ? '' : String(data.preset || ''));
+            paintUtilityPresets(chip);
+            updateUtilityPanButtons();
+            updateUtilityWindowLabel();
+            renderUtilityExplorer();
+        } catch (err) {
+            console.error('utility load failed', err);
+        }
+    }
+
+    /**
+     * A33: gas/water card range chip. Refetches only the card; the power explorer is untouched.
+     *
+     * @param {string} rangeId preset key (today, 15m, 1h, 2h, 6h, 24h, 7d)
+     * @returns {void}
+     */
+    function setUtilityPreset(rangeId) {
+        if (rangeId === 'today') {
+            const day = localCalendarDayBounds(TODAY_ISO);
+            loadUtilityExplorer({ from: day.start, to: day.end, preset: 'today' });
+            return;
+        }
+        const seconds = EXPLORER_PRESET_SECONDS[rangeId] || (6 * 3600);
+        const end = Math.floor(Date.now() / 1000);
+        loadUtilityExplorer({ from: end - seconds, to: end, preset: rangeId });
+    }
+
+    /**
+     * A33: gas/water card back/forward arrows. Server applies the same pan rules as the Grid.
+     *
+     * @param {number} direction -1 back, 1 forward
+     * @returns {void}
+     */
+    function panUtility(direction) {
+        loadUtilityExplorer({ from: utilityStart, to: utilityEnd, pan: direction });
+    }
+
+    /**
+     * A33: Reset view on the gas/water card = Today 00:00-23:59 (same as the Grid).
+     *
+     * @returns {void}
+     */
+    function resetUtilityView() {
+        setUtilityPreset('today');
+    }
+
+    /**
+     * A33: enable/disable card arrows like the Grid (day mode: first DB day / today bounds).
+     *
+     * @returns {void}
+     */
+    function updateUtilityPanButtons() {
+        const back = document.getElementById('utilityPanBack');
+        const fwd = document.getElementById('utilityPanFwd');
+        if (!back || !fwd) return;
+        if (!utilityPayload || !utilityPayload.day_mode) {
+            back.disabled = false;
+            fwd.disabled = false;
+            back.title = 'Pan back one window';
+            fwd.title = 'Pan forward one window';
+            return;
+        }
+        const ymd = localYmdFromSec(utilityStart);
+        const atFirst = !!(explorerDayBounds.min && ymd <= explorerDayBounds.min);
+        const atToday = ymd >= TODAY_ISO;
+        back.disabled = atFirst;
+        fwd.disabled = atToday;
+        back.title = atFirst ? 'First day in database' : 'Previous calendar day';
+        fwd.title = atToday ? 'Already on today' : 'Next calendar day';
+    }
+
+    /**
+     * A33: window timestamps on the card label (same format as the Grid label).
+     *
+     * @returns {void}
+     */
+    function updateUtilityWindowLabel() {
+        const label = document.getElementById('utilityWindowLabel');
+        if (!label) return;
+        label.textContent = hpFmtDateTime(utilityStart * 1000)
+            + ' -> ' + hpFmtDateTime(utilityEnd * 1000);
+    }
+
+    /**
+     * Light up the card chip that matches the active preset.
+     *
+     * @param {string} preset active preset key, or '' for a custom window
+     * @returns {void}
+     */
+    function paintUtilityPresets(preset) {
+        document.querySelectorAll('.utility-preset').forEach((btn) => {
+            const on = preset !== '' && btn.getAttribute('data-range') === preset;
+            btn.classList.toggle('bg-slate-800', on);
+            btn.classList.toggle('text-white', on);
+            btn.classList.toggle('border-slate-800', on);
+            btn.classList.toggle('bg-white', !on);
+            btn.classList.toggle('text-slate-600', !on);
+            btn.classList.toggle('border-slate-200', !on);
+        });
+    }
+
+    /**
+     * Gas/water rate under the power explorer - own window and chips since A33 (A11).
      */
     function setUtilityMetric(next) {
         const chosen = next === 'water' ? 'water' : 'gas';
-        const util = explorerPayload && explorerPayload.utility ? explorerPayload.utility : null;
+        const util = utilityPayload && utilityPayload.utility ? utilityPayload.utility : null;
         if (chosen === 'water' && util && util.water_available === false) {
             return;
         }
@@ -2012,12 +2375,13 @@ $defaultCompare2 = $twoDaysAgo;
     }
 
     function renderUtilityExplorer() {
-        const util = explorerPayload && explorerPayload.utility ? explorerPayload.utility : null;
+        const util = utilityPayload && utilityPayload.utility ? utilityPayload.utility : null;
         const waterBtn = document.getElementById('utility-metric-water');
         const gasBtn = document.getElementById('utility-metric-gas');
         const title = document.getElementById('utilityExplorerTitle');
         const icon = document.getElementById('utilityExplorerIcon');
-        const srcLabel = document.getElementById('utility-source-label');
+        // A33: the window label carries the data source in its tooltip.
+        const srcLabel = document.getElementById('utilityWindowLabel');
         const host = document.querySelector('#chart-utility');
         const waterOk = !!(util && util.water_available);
         if (waterBtn) {
@@ -2061,7 +2425,7 @@ $defaultCompare2 = $twoDaysAgo;
                 fluvius_hour: 'Source: Fluvius hour',
                 none: 'No data in this window'
             };
-            srcLabel.textContent = srcMap[source] || source;
+            srcLabel.title = srcMap[source] || source;
         }
         if (!host) {
             return;
@@ -2083,7 +2447,7 @@ $defaultCompare2 = $twoDaysAgo;
         const color = isGas ? '#d97706' : '#06b6d4';
         const name = isGas ? 'Gas (m3/h)' : 'Water (m3/h)';
         // A30: m3/h snap (step 1); refit when window or gas/water metric changes.
-        const utilKey = String(explorerStart) + '-' + String(explorerEnd) + '-' + utilityMetric;
+        const utilKey = String(utilityStart) + '-' + String(utilityEnd) + '-' + utilityMetric;
         utilityYScale.beginPaint(utilKey);
         let utilDomain = utilityYScale.fitted && utilityYScale.fitted.rate
             ? utilityYScale.fitted.rate
@@ -2125,8 +2489,8 @@ $defaultCompare2 = $twoDaysAgo;
             fill: { type: 'solid', opacity: 0.25 },
             xaxis: {
                 type: 'datetime',
-                min: explorerStart * 1000,
-                max: explorerEnd * 1000,
+                min: utilityStart * 1000,
+                max: utilityEnd * 1000,
                 labels: { datetimeUTC: false, format: 'HH:mm', style: { fontSize: '11px', colors: '#94a3b8' } }
             },
             yaxis: {
@@ -2134,7 +2498,7 @@ $defaultCompare2 = $twoDaysAgo;
             },
             grid: { borderColor: '#f1f5f9' },
             tooltip: {
-                x: { format: 'dd MMM HH:mm' },
+                x: { formatter: (v) => hpFmtDateTime(v) },
                 y: { formatter: (v) => (v == null || Number.isNaN(Number(v)) ? '-' : (Number(v).toFixed(3) + ' m3/h')) }
             },
             legend: { show: false }
@@ -2390,6 +2754,8 @@ $defaultCompare2 = $twoDaysAgo;
         lucide.createIcons();
         // A22: one Apex mount at a time. A29 P1: defer compare off the critical path.
         await loadExplorer();
+        // A33: gas/water card loads its own window after the explorer (serial mounts).
+        await loadUtilityExplorer();
         await yieldForChartPaint();
         scheduleDeferredCompare();
     });

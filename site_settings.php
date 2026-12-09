@@ -29,6 +29,22 @@ function hp_db_path(): string
 }
 
 /**
+ * A32: slug for CSV export filenames. Uses the stored plant_id; when empty, the site_title.
+ * Each run of non-alphanumerics becomes '-' (operator 2026-12-09). Returns '' if nothing usable remains.
+ *
+ * @param array<string, string> $settings merged settings
+ * @return string
+ */
+function hp_export_plant_slug(array $settings): string
+{
+    $raw = trim((string)($settings['plant_id'] ?? ''));
+    if ($raw === '') {
+        $raw = trim((string)($settings['site_title'] ?? ''));
+    }
+    return trim((string)preg_replace('/[^A-Za-z0-9]+/', '-', $raw), '-');
+}
+
+/**
  * Display defaults. Stored rows override these.
  *
  * @return array<string, string>
@@ -43,6 +59,8 @@ function hp_setting_defaults(): array
         'sunnywebbox_ip' => '',
         'sunnywebbox_password' => '',
         'site_title' => 'Energy Dashboard',
+        // A32: plant ID for CSV export filenames (uppercase letters and digits, max 16).
+        'plant_id' => '',
         'site_tagline' => 'Home Energy Hub',
         'site_page_title' => 'Energy Dashboard',
         'sunnyportal_user' => '',

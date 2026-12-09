@@ -27,7 +27,7 @@ Sync tooling stays on the PC under `helpers/` (gitignored). It is **not** deploy
 | Synology (`be90` / `sofie`) | App runtime files; **`helpers/` excluded** |
 | `onedrive` | **`helpers/` only** (`source_subdir`) — sync-tool backup, not the PHP/Python app |
 
-Shared excludes: `.env*`, `*.db*` (all SQLite + sidecars), `poller.log` / `poller.lock` / `poller.heartbeat` (never push), `.gitignore`, `LICENSE`, `*.md`, `docs/`, etc.
+Shared excludes: `.env*`, `*.db*` (all SQLite + sidecars), `poller.log` / `poller.lock` / `poller.heartbeat` (never push), `poller.*.log` / `power_db_backup.*.log` (per-target pulled copies, never push), `.gitignore`, `LICENSE`, `*.md`, `docs/`, etc.
 
 ## Safety
 
@@ -35,9 +35,12 @@ Uses robocopy **`/E`**, not `/MIR`. Destination-only files (runtime DBs, locks, 
 
 ## Runtime pull (Synology `run` only)
 
-Before the PC → NAS push, `run` copies NAS → PC (gitignored locally):
+Before the PC → NAS push, `run` copies NAS → PC (gitignored locally). One copy per target, so `be90` and `sofie` never overwrite each other:
 
-- `marstek/poller.log`
+- `marstek/poller.log` → `marstek/poller.<target>.log` (e.g. `poller.sofie.log`)
+- `backup/power_db_backup.log` → `backup/power_db_backup.<target>.log`
+
+The old shared `marstek/poller.log` is no longer refreshed by `run`; it is left in place and not deleted.
 
 (`poller.lock` / `poller.heartbeat` stay NAS-only — excluded from push and `*EXTRA` noise, never pulled.)
 

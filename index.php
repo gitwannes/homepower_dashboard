@@ -383,9 +383,9 @@ function formatDsmrTime($ts) {
     if (!$ts) return "N/A";
     $ts_str = (string)$ts;
     if (strlen($ts_str) < 12) return $ts;
-    return substr($ts_str, 4, 2) . '/' . substr($ts_str, 2, 2) . '/20' . substr($ts_str, 0, 2) . ' ' . substr($ts_str, 6, 2) . ':' . substr($ts_str, 8, 2) . ':' . substr($ts_str, 10, 2);
+    return substr($ts_str, 4, 2) . '/' . substr($ts_str, 2, 2) . '/20' . substr($ts_str, 0, 2) . ' ' . substr($ts_str, 6, 2) . ':' . substr($ts_str, 8, 2);
 }
-/** Unix epoch -> local dd/mm/YYYY HH:MM:SS (same shape as Gas Utility Meters subtext). */
+/** Unix epoch -> local dd/mm/YYYY HH:MM (same shape as Gas Utility Meters subtext; seconds dropped 2026-12-09). */
 function formatUnixLocal($unix) {
     if ($unix === null || $unix === '' || !is_numeric($unix)) {
         return 'N/A';
@@ -394,7 +394,7 @@ function formatUnixLocal($unix) {
     if ($i <= 0) {
         return 'N/A';
     }
-    return date('d/m/Y H:i:s', $i);
+    return date('d/m/Y H:i', $i);
 }
 
 // Badge Freshness
@@ -403,7 +403,7 @@ $p1Status = ($p1Age <= 180) ? 'Online' : 'Offline';
 
 $badgeClass = ($p1Status === 'Online') ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-rose-50 text-rose-700 border-rose-200";
 $badgeDot = ($p1Status === 'Online') ? "bg-emerald-500" : "bg-rose-500";
-$badgeText = ($state && isset($state['updated_at'])) ? "Last poll: " . date('H:i:s', strtotime($state['updated_at'])) : "Last poll: N/A";
+$badgeText = ($state && isset($state['updated_at'])) ? "Last poll: " . date('H:i', strtotime($state['updated_at'])) : "Last poll: N/A";
 
 // Presentation strings from settings (generic defaults when a title was left blank).
 $siteTitle = trim($hpSettings['site_title']) !== '' ? $hpSettings['site_title'] : 'Energy Dashboard';
@@ -420,6 +420,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
     <script src="chart_yaxis.js?v=a31b"></script>
+    <script src="chart_datetime.js?v=dt1"></script>
     <script src="chart_phases_series.js?v=a31a"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
@@ -527,7 +528,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             </div>
 
             <!-- Header Badge -->
-            <div class="flex items-center gap-2 text-xs border px-3 py-1.5 rounded-full font-semibold shadow-sm cursor-help <?= $badgeClass ?>" title="Page loaded at <?= date('H:i:s') ?>">
+            <div class="flex items-center gap-2 text-xs border px-3 py-1.5 rounded-full font-semibold shadow-sm cursor-help <?= $badgeClass ?>" title="Page loaded at <?= date('H:i') ?>">
                 <span class="relative flex h-2.5 w-2.5">
                   <span class="animate-ping absolute inline-flex h-full w-full rounded-full <?= $badgeDot ?> opacity-75"></span>
                   <span class="relative inline-flex rounded-full h-2.5 w-2.5 <?= $badgeDot ?>"></span>
@@ -684,9 +685,33 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             <div class="relative flex items-center justify-center -my-3">
                 <div id="capacityGaugeChart" class="w-full"></div>
             </div>
-            <div class="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-                <span class="flex items-center gap-1"><i data-lucide="calendar" class="w-3.5 h-3.5"></i> Peak set on:</span>
-                <span><?= formatDsmrTime($p1['montly_power_peak_timestamp']) ?></span>
+            <!-- Capacity quarter fill, projection, headroom (official avg stays in the gauge). -->
+            <div class="pt-2 space-y-2 border-t border-slate-100">
+                <div>
+                    <div class="flex justify-between text-[11px] text-slate-500 mb-1">
+                        <span>Quarter <span id="capQuarterPct">0</span>%</span>
+                        <span id="capQuarterLeft">15:00 left</span>
+                    </div>
+                    <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden" title="Clock-aligned Fluvius 15-minute quarter">
+                        <div id="capQuarterBar" class="h-full bg-amber-500 rounded-full transition-all duration-300" style="width:0%"></div>
+                    </div>
+                </div>
+                <div id="capProjectedRow" class="hidden">
+                    <div class="flex justify-between text-[11px] text-slate-500">
+                        <span title="If current grid import continues for the rest of this quarter">Projected quarter</span>
+                        <span id="capProjectedW" class="font-mono font-semibold text-slate-800">—</span>
+                    </div>
+                </div>
+                <div id="capHeadroomProjRow" class="hidden">
+                    <div class="flex justify-between text-[11px] text-slate-500">
+                        <span title="Monthly peak minus projected quarter (if instant import continues)">Headroom (projected)</span>
+                        <span id="capHeadroomProj" class="font-mono font-semibold text-slate-800">—</span>
+                    </div>
+                </div>
+                <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-400 flex items-center gap-1 flex-wrap">
+                    <i data-lucide="calendar" class="w-3.5 h-3.5 shrink-0"></i>
+                    <span>Peak set on: <?= formatDsmrTime($p1['montly_power_peak_timestamp']) ?></span>
+                </div>
             </div>
         </div>
 
@@ -773,9 +798,33 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             <div class="relative flex items-center justify-center -my-3">
                 <div id="capacityGaugeChart" class="w-full"></div>
             </div>
-            <div class="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-                <span class="flex items-center gap-1"><i data-lucide="calendar" class="w-3.5 h-3.5"></i> Peak set on:</span>
-                <span><?= formatDsmrTime($p1['montly_power_peak_timestamp']) ?></span>
+            <!-- Capacity quarter fill, projection, headroom (official avg stays in the gauge). -->
+            <div class="pt-2 space-y-2 border-t border-slate-100">
+                <div>
+                    <div class="flex justify-between text-[11px] text-slate-500 mb-1">
+                        <span>Quarter <span id="capQuarterPct">0</span>%</span>
+                        <span id="capQuarterLeft">15:00 left</span>
+                    </div>
+                    <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden" title="Clock-aligned Fluvius 15-minute quarter">
+                        <div id="capQuarterBar" class="h-full bg-amber-500 rounded-full transition-all duration-300" style="width:0%"></div>
+                    </div>
+                </div>
+                <div id="capProjectedRow" class="hidden">
+                    <div class="flex justify-between text-[11px] text-slate-500">
+                        <span title="If current grid import continues for the rest of this quarter">Projected quarter</span>
+                        <span id="capProjectedW" class="font-mono font-semibold text-slate-800">—</span>
+                    </div>
+                </div>
+                <div id="capHeadroomProjRow" class="hidden">
+                    <div class="flex justify-between text-[11px] text-slate-500">
+                        <span title="Monthly peak minus projected quarter (if instant import continues)">Headroom (projected)</span>
+                        <span id="capHeadroomProj" class="font-mono font-semibold text-slate-800">—</span>
+                    </div>
+                </div>
+                <div class="pt-2 border-t border-slate-100 text-[11px] text-slate-400 flex items-center gap-1 flex-wrap">
+                    <i data-lucide="calendar" class="w-3.5 h-3.5 shrink-0"></i>
+                    <span>Peak set on: <?= formatDsmrTime($p1['montly_power_peak_timestamp']) ?></span>
+                </div>
             </div>
         </div>
 
@@ -1224,7 +1273,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             </div>
             <div class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-50 text-slate-600 border border-slate-200 self-start sm:self-auto flex-shrink-0">
                 <i data-lucide="clock" class="w-3.5 h-3.5 text-slate-400"></i>
-                <span>Last poll: <?= date('d/m/Y H:i:s') ?></span>
+                <span>Last poll: <?= date('d/m/Y H:i') ?></span>
             </div>
         </div>
 
@@ -1543,10 +1592,90 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     }
 
     <?php if($p1): ?>
-    // Capacity Peak
-    const currentAvgW = <?= (int)$p1['active_power_average_w'] ?>;
-    const monthlyPeakW = <?= max(1, (int)$p1['montly_power_peak_w']) ?>;
+    // Capacity Peak: gauge = meter running avg; extras = quarter fill / projection / headroom.
+    const currentAvgW = <?= (int)($p1['active_power_average_w'] ?? 0) ?>;
+    const monthlyPeakW = <?= max(1, (int)($p1['montly_power_peak_w'] ?? 0)) ?>;
+    const activePowerW = <?= (int)($p1['active_power_w'] ?? 0) ?>;
     const peakPercentage = Math.min(100, Math.round((currentAvgW / monthlyPeakW) * 100));
+    const CAP_QUARTER_SEC = 900;
+    const CAP_PROJ_MUTE_SEC = 60;
+
+    /**
+     * Seconds elapsed in the current clock-aligned 15-minute quarter (local wall clock).
+     * @returns {{elapsed: number, remaining: number, pct: number}}
+     */
+    function capQuarterProgress() {
+        const now = new Date();
+        const secInDay = (now.getHours() * 3600) + (now.getMinutes() * 60) + now.getSeconds();
+        const elapsed = secInDay % CAP_QUARTER_SEC;
+        const remaining = CAP_QUARTER_SEC - elapsed;
+        const pct = Math.min(100, Math.round((elapsed / CAP_QUARTER_SEC) * 100));
+        return { elapsed: elapsed, remaining: remaining, pct: pct };
+    }
+
+    /**
+     * @param {number} totalSec
+     * @returns {string} m:ss
+     */
+    function capFmtMmSs(totalSec) {
+        const s = Math.max(0, Math.floor(totalSec));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return m + ':' + String(r).padStart(2, '0');
+    }
+
+    /**
+     * @param {number} watts
+     * @returns {string}
+     */
+    function capFmtW(watts) {
+        return Math.round(watts) + ' W';
+    }
+
+    /**
+     * Threat colour for headroom / projected values (>= 90% of monthly peak -> red).
+     * @param {number} valueW
+     * @returns {string}
+     */
+    function capThreatClass(valueW) {
+        if (valueW >= monthlyPeakW * 0.9) return 'text-rose-600';
+        if (valueW >= monthlyPeakW * 0.7) return 'text-amber-600';
+        return 'text-slate-800';
+    }
+
+    /**
+     * Refresh quarter bar, projected quarter (hidden first 60 s), and projected headroom.
+     * Projection: (avg * elapsed + max(0, instant import) * remaining) / 900.
+     */
+    function updateCapacityExtras() {
+        const q = capQuarterProgress();
+        const pctEl = document.getElementById('capQuarterPct');
+        const leftEl = document.getElementById('capQuarterLeft');
+        const barEl = document.getElementById('capQuarterBar');
+        const projRow = document.getElementById('capProjectedRow');
+        const projWEl = document.getElementById('capProjectedW');
+        const headProjRow = document.getElementById('capHeadroomProjRow');
+        const headProjEl = document.getElementById('capHeadroomProj');
+        if (!pctEl || !leftEl || !barEl) return;
+
+        pctEl.textContent = String(q.pct);
+        leftEl.textContent = capFmtMmSs(q.remaining) + ' left';
+        barEl.style.width = q.pct + '%';
+
+        const showProj = q.elapsed >= CAP_PROJ_MUTE_SEC;
+        if (projRow) projRow.classList.toggle('hidden', !showProj);
+        if (headProjRow) headProjRow.classList.toggle('hidden', !showProj);
+
+        if (showProj && projWEl && headProjEl) {
+            const importNow = Math.max(0, activePowerW);
+            const projected = ((currentAvgW * q.elapsed) + (importNow * q.remaining)) / CAP_QUARTER_SEC;
+            const headProj = monthlyPeakW - projected;
+            projWEl.textContent = capFmtW(projected);
+            projWEl.className = 'font-mono font-semibold ' + capThreatClass(projected);
+            headProjEl.textContent = capFmtW(headProj);
+            headProjEl.className = 'font-mono font-semibold ' + (headProj < 0 ? 'text-rose-600' : capThreatClass(projected));
+        }
+    }
 
     new ApexCharts(document.querySelector("#capacityGaugeChart"), {
         series: [peakPercentage],
@@ -1568,6 +1697,9 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
         stroke: { lineCap: 'round' },
         subtitle: { text: `Monthly Peak: ${monthlyPeakW} W`, align: 'center', style: { fontSize: '12px', fontWeight: 'bold', color: '#94a3b8' } }
     }).render();
+
+    updateCapacityExtras();
+    setInterval(updateCapacityExtras, 1000);
 
     // Timeline chart. Straight segments so a null gap is not curved across.
     const hasSolar = <?= json_encode($hasSolar) ?>;
@@ -2241,7 +2373,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     const i = dataPointIndex;
                     const fmt = (v) => (v === null || v === undefined) ? '-' : (Math.round(Number(v)) + ' W');
                     const when = w.globals.seriesX[0] && w.globals.seriesX[0][i] != null
-                        ? new Date(w.globals.seriesX[0][i]).toLocaleString()
+                        ? hpFmtDateTime(w.globals.seriesX[0][i])
                         : '';
                     const prod = stackSafeXy(balanceData.production);
                     const cons = stackSafeXy(balanceData.consumption);
@@ -2272,7 +2404,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                         ? '-'
                         : (Math.round(Number(v)) + ' W');
                     const when = w.globals.seriesX[0] && w.globals.seriesX[0][i] != null
-                        ? new Date(w.globals.seriesX[0][i]).toLocaleString()
+                        ? hpFmtDateTime(w.globals.seriesX[0][i])
                         : '';
                     const colorByName = {
                         'Grid total': HP.phase_sum,
@@ -2305,7 +2437,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             } : {
                 shared: true,
                 intersect: false,
-                x: { format: 'dd MMM HH:mm' },
+                x: { formatter: (v) => hpFmtDateTime(v) },
                 y: { formatter: (val) => (val === null || val === undefined) ? '' : `${val} W` }
             }),
             legend: { show: false }
@@ -2522,7 +2654,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             },
             grid: { borderColor: '#f1f5f9' },
             tooltip: {
-                x: { format: 'dd MMM HH:mm' },
+                x: { formatter: (v) => hpFmtDateTime(v) },
                 y: { formatter: (v) => (v == null || Number.isNaN(Number(v)) ? '-' : (Number(v).toFixed(3) + ' m3/h')) }
             },
             legend: { show: false }

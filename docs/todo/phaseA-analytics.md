@@ -11,6 +11,7 @@
 
 | Id | Status | What |
 |---|---|---|
+| **A32** | Done (2026-12-09; autumn DST test waived by operator) | Settings 1-min readings CSV: column 1 `Timestamp` as `YYYY-MM-DD HH:MM:SS` local; Plant ID in filename. Chart day CSV folded in (L8-L10). See section A32 |
 | **A31** | Done | Phases series checkboxes + Grid total + keep drag-zoom + Reset view defaults. Product: [`docs/architecture.md`](../architecture.md) |
 | **A30** | Done | Chart window pill + Y-axis snap and arrows. Product: [`docs/architecture.md`](../architecture.md) |
 | **A29** | Done | bugfix: analytics.php graph load (P0/1/2/3/6). Product: [`docs/architecture.md`](../architecture.md) |
@@ -41,13 +42,50 @@
 | **A26** | Done | bugfix: purge WebBox +4h :00 clones; Virtual best-day yield + integer Y |
 | **A27** | Done | weather period avgs + Records (wind/module/rad) |
 
-**Parallel:** **A14**-**A31** + **A11** + **A23** all Done.
+**Parallel:** **A14**-**A31** + **A11** + **A23** all Done. **A32** open (Parallel).
 
 **Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** unit-snap Y + arrows (Done 2026-12-07). **A31** Done: Phases series checkboxes + keep-zoom + Reset view defaults.
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-09 - A32 chart CSV export
+
+> ok, there is also an export csv in the charts: check that format as well - have the same timestamp, the fields with the graphs which are currently visible, for a complete day 00:00-23:59 for the day that is in the current view window
+
+Answer: chart CSV = ApexCharts built-in toolbar download (`analytics.php`). Operator: fold into A32; resolution mixed 1/5-min. L8-L10 added. Waiting for a sample file and `implement`.
+
+### 2026-12-09 - A32 Excel timestamp
+
+> if this csv is imported into xls: that timestamp must be read by excel as valid - which is the best format? keep only 1 timestamp field
+
+Answer: `YYYY-MM-DD HH:MM:SS`, local time (operator choice). L2/L3/L6 amended in section A32. Waiting `implement`.
+
+### 2026-12-09 - A32 Plant ID placement
+
+> fields 1 and 20 are the same?
+> plant ID: can you add it to the top or something, no need to repeat this on every row
+
+Answer: fields 1 and 20 are the same instant; field 20 adds the offset. Top = metadata line (breaks parsers). Choice: filename prefix, no column. L3 amended in section A32. Waiting `implement`.
+
+### 2026-12-09 - kickoff A32 answers
+
+> pack: new plant ID: add in settings (will be BE90, Sofie)
+> ts: iso_offset
+> placement: parallel
+> columns: both_append
+> dst: order
+> plant ID empty: fallback to "Site title"
+> plant ID format: strict
+
+Locks L1-L7 written in section A32. Waiting `implement`.
+
+### 2026-12-09 - triage A32 (CSV timestamps + pack identifier)
+
+> add to triage: add timestamps & pack-unit to CSV export
+
+Placed **A32** (letter A, analytics track; the CSV is the Phases chart export). Operator answers: placement = new A-track item; "pack-unit" = pack identifier (site / pack name, e.g. be90). Sequence vs Parallel not confirmed. Open for kickoff: exact column names and whether unit labels are also wanted. No product code until kickoff + `implement`.
 
 ### 2026-12-09 - close A31
 
@@ -1792,6 +1830,66 @@ Phases legends are per-series checkboxes on index + analytics. Defaults: Grid to
 ### Verbatim
 
 See Verbatim inbox **2026-12-08 triage** + **2026-12-09 kickoff/implement/close**.
+
+---
+
+## A32 - Settings readings CSV: ISO timestamp + Plant ID
+
+**Status:** Done 2026-12-09 (operator `close phase`; autumn DST test waived by operator; BE90/Sofie smoke OK)  
+**Placement:** Parallel (see [`pipeline.md`](pipeline.md))  
+**Product (at ship):** [`docs/architecture.md`](../architecture.md) (Settings 1-min CSV)
+
+### Locks (kickoff 2026-12-09)
+
+| # | Lock |
+|---|---|
+| L1 | Export = Settings **Download 1-min CSV** (`settings.php`, `readings_csv`). Not an analytics or Phases CSV. Existing 19 columns and their positions unchanged. |
+| L2 | Column 1 `Timestamp` is the only timestamp field, format `YYYY-MM-DD HH:MM:SS`, local time (amended 2026-12-09). Excel parses it in any locale. No offset column; `Timestamp ISO 8601` dropped. |
+| L3 | Plant ID goes in the filename prefix, not a column: `energy_history_<PLANT>_YYYYMMDD_HHMMSS.csv` (amended 2026-12-09). No Plant ID column. CSV = 19 columns (existing set; column 1 reformatted per L2, no new columns). |
+| L4 | `Plant ID` = new Settings field stored in `app_settings`, edited under the A20 Unlock flow. Format: uppercase letters and digits only, max 16 chars (expected values `BE90`, `Sofie`). |
+| L5 | Empty `Plant ID` at export: the filename uses the `site_title` setting as fallback. Sanitising: non-alphanumeric runs become `-` (operator 2026-12-09). |
+| L6 | DST: `readings.timestamp` is naive local time (`logger.py`, `datetime.now()`). Export writes it unchanged, no offset (amended 2026-12-09). The autumn repeated hour (02:00-03:00) gives two rows with the same timestamp; file order (`readings.id`) is the only tie-breaker. No schema change. |
+| L7 | Out of scope: storing UTC in `readings`; logger, rollup, `history_5min`. |
+| L8 | Scope added 2026-12-09: second export = analytics chart CSV (ApexCharts toolbar Download CSV on `analytics.php`), folded into A32. Sits beside the built-in ApexCharts Download CSV, which stays (operator 2026-12-09; supersedes the earlier "replace" answer). |
+| L9 | Chart export resolution: mixed 1-min / 5-min, same as the chart. |
+| L10 | Chart export covers the calendar day of the current Analytics view window, 00:00-23:59 local. Series = currently visible series (mode and checkboxes). Format same as the readings CSV (operator 2026-12-09): column 1 `Timestamp` as `YYYY-MM-DD HH:MM:SS` local, `;` separator, comma decimals, BOM. Missing samples: blank cells, not zero (gap rule). |
+| L11 | Icon: new CSV download icon per time-series chart card (Lucide `file-spreadsheet`, `w-3.5 h-3.5`, top-right, `aria-label` + tooltip "Download CSV"; icon chosen by operator 2026-12-09). |
+| L12 | Scope: time-series charts only (`analytics.php`, `index.php`, `weather.php`, `marstek/index.php`, `summary.php` period charts). `topn.php` ranking bars: no CSV (operator 2026-12-09). |
+| L13 | Built-in ApexCharts CSV entry: ApexCharts 3.54.1 has no option to remove one menu entry (verified in `Toolbar.js`: `exportSVG` / `exportPNG` / `exportCSV` are hard-coded). Only `tools.download: false` removes the whole menu. Operator rule: keep all three unless only CSV can be removed. Option `.apexcharts-menu-item.exportCSV { display:none }` hides the entry only; the code stays. Operator 2026-12-09 (final): do not remove the Apex CSV export. Decision: keep all three built-in entries; no CSS hide; no CDN pinning needed for this item. |
+
+### Open after kickoff
+
+- Chart export sample verified 2026-12-09 (`7mmoix6f.csv`, day Tue 08 Dec 2026): 1440 rows (one per minute, no blanks). Header `category,Grid,Surplus,Battery,SOC`. Column 1 holds only the date (`Tue Dec 08 2026`), no time of day. Comma separator, dot decimals (`12.3`). Surplus and Battery all 0; Grid 117-4294 W; SOC 10-12.3. Format conflicts with L2 and the readings CSV (`;`, comma decimals, BOM).
+- Decided 2026-12-09 (implement): chart columns = legend name + unit (`Grid (W)`, `Surplus (W)`, `Battery (W)`, `SOC (%)`, ...); DST days = real rows for the local day; `index.php` gets no icon.
+- Chart export data source: operator answered "new server endpoint". Implemented differently: the existing `analytics.php?ajax=explorer` (full local day window) feeds the CSV, built in the browser from the same series builders as the chart (`exchangeNetPoints`, `splitSignedNet`, `hpNetInjectionXy`). **Operator confirmed 2026-12-09: keep `ajax=explorer`** (no dedicated endpoint).
+- **Close held 2026-12-09** (`close phase`): operator chose hold. A32 stays `coding` until the autumn DST test and the BE90/Sofie smoke are confirmed. Last DoD docs audit runs at real close, not now.
+- **Implemented 2026-12-09 (operator `implement`), not run:** seconds dropped from on-screen labels. `DD/MM/YYYY HH:MM`: `index.php` peak/gas/water/WanOS timestamps and footer `Last poll`; `marstek/index.php` cycle table and pack restart (was ISO). Time-only `HH:MM`: `index.php` header `Last poll` badge and "Page loaded at" tooltip; `marstek/index.php` chart axis and tooltip (was `HH:mm:ss`). Unchanged by decision: system-log CSV (`index.php`) and readings CSV (`settings.php`).
+- **Scope additions 2026-12-09, code written, not run:**
+  - Gas/water card (`analytics.php`): own window via `ajax=utility`, same toolbar as the Grid (chips, arrows, Reset view = Today, window label; source in tooltip). Does not touch the Grid chart.
+  - Gas rate: `gw_counter_to_rate_spread_points` spreads each counter step over the time since the previous step; flat counter holds no rate; gap over 15 min or counter decrease = null. Live 2 h pulse (`gw_live_rate_series`) still uses the instantaneous rate, so its spikes remain. Decision open.
+  - Date-time display: `DD/MM/YYYY HH:MM` 24h via `chart_datetime.js` (`hpFmtDateTime`) on `index.php`, `analytics.php`, `weather.php` (window labels, tooltips, weather range label). Storage and CSV timestamps unchanged.
+- Chart export filename: PROVISIONAL `energy_day_<PLANT>_YYYYMMDD.csv` (not confirmed by operator).
+- Chart CSV icons shipped on Analytics explorer, gas/water card, Weather explorer and Virtual best-day. Not added (operator scope): `marstek/index.php`, `summary.php` period charts, Analytics compare charts, `index.php`.
+- DST 25 h day: windows over 24 h use 5-min only (`hp_explorer_five_min_only`), so that day exports at 5-min resolution.
+
+- L5 fallback (`site_title`, default `Energy Dashboard`): decided 2026-12-09 - non-alphanumeric runs become `-` (`Energy-Dashboard`).
+
+### DoD (for implement)
+
+- [x] `app_settings` key + Settings field with L4 validation (A20 Unlock flow) - code written 2026-12-09, not run (no PHP on the PC)
+- [x] `readings_csv` column 1 = `YYYY-MM-DD HH:MM:SS` (19 columns); Plant ID in filename; BOM, `;` delimiter, comma decimals unchanged - code written, not run
+- [x] Analytics explorer chart day CSV icon + export (see Open after kickoff for deviations) - code written, not run
+- [x] Chart CSV icon on Weather explorer (`weather.php`) and Virtual best-day (`topn.php`, `#bestdayCsvBtn`) - code written 2026-12-09, not run; shared helper `chart_csv.js`
+- [x] Scope decided 2026-12-09: no CSV icon on `marstek/index.php`, `summary.php` period charts, or Analytics compare charts (operator)
+- [x] Gas/water rate card (`analytics.php`, `#utility-explorer-card`): own range chips + arrows + Reset view + window label (same toolbar as the Grid) + own window (`ajax=utility`, does not touch the Grid chart); P1 gas rate spread over counter steps (`gw_counter_to_rate_spread_points`) to stop hourly-update spikes; CSV icon (`#utilityCsvBtn`, full local day of window end, shown meter only; `gas_day_<PLANT>_YYYYMMDD.csv` / `water_day_...`, names provisional) - code written 2026-12-09, not run
+- [~] Autumn repeated-hour rows keep file order; tested on an autumn-DST sample - **WAIVED by operator 2026-12-09** (test not run). Untested risk: two rows share one local timestamp in the autumn fall-back hour (L6). Recorded in `architecture.md`.
+- [x] Product docs (`architecture.md`) match shipped behaviour - audited 2026-12-09 (A32 CSV, DST risk note, seconds-drop labels, chart CSV icons)
+- [x] Operator smoke on BE90 and Sofie - **OK, operator 2026-12-09**
+- [x] `close phase` - executed 2026-12-09 (operator waived the DST item)
+
+### Verbatim
+
+See Verbatim inbox **2026-12-09 - triage A32** and **2026-12-09 - kickoff A32 answers**.
 
 ---
 

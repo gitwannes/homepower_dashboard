@@ -786,6 +786,8 @@ $recordUnits = [
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
     <script src="chart_yaxis.js?v=a31b"></script>
+    <script src="chart_csv.js?v=a32a"></script>
+    <script src="chart_datetime.js?v=dt1"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -918,6 +920,10 @@ $recordUnits = [
                             data-series="<?= htmlspecialchars($sid, ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($slabel, ENT_QUOTES, 'UTF-8') ?></button>
                     <?php endforeach; ?>
                 </div>
+                <!-- A32: day CSV of the visible weather series (built in the browser). -->
+                <button type="button" id="weatherCsvBtn" class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50" title="Download CSV (full day, visible series)" aria-label="Download CSV" data-plant-slug="<?= hp_h(hp_export_plant_slug($hp['settings'])) ?>" onclick="downloadWeatherCsv()">
+                    <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+                </button>
             </div>
             <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chart range">
                 <?php foreach (['today', '24h', '7d'] as $presetId): ?>
@@ -1135,8 +1141,8 @@ $recordUnits = [
         const start = new Date(currentWindow.start * 1000);
         const end = new Date(currentWindow.end * 1000);
         document.getElementById('windowLabel').textContent =
-            start.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + ' - '
-            + end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+            hpFmtDateTime(start) + ' - '
+            + hpFmtDateTime(end);
         document.getElementById('panBack').disabled = !currentWindow.day_mode;
         const today = new Date();
         document.getElementById('panForward').disabled = !currentWindow.day_mode
@@ -1208,7 +1214,7 @@ $recordUnits = [
             legend: { show: true, position: 'top' },
             tooltip: {
                 shared: true,
-                x: { format: 'dd MMM yyyy HH:mm' },
+                x: { formatter: (v) => hpFmtDateTime(v) },
                 y: { formatter: (v, ctx) => v === null ? '-' : Number(v).toFixed(1) + ' ' + seriesMeta[enabled[ctx.seriesIndex]].unit }
             }
         };
@@ -1272,6 +1278,53 @@ $recordUnits = [
         } catch (error) {
             warning.textContent = error instanceof Error ? error.message : 'Weather data could not be loaded';
             warning.classList.remove('hidden');
+        }
+    }
+
+    /**
+     * A32: CSV of the visible weather series (series toggles) for the full local calendar day.
+     * Day = calendar day of the window end. Gap markers from the server are dropped (no timestamp row).
+     * @returns {Promise<void>}
+     */
+    async function downloadWeatherCsv() {
+        const btn = document.getElementById('weatherCsvBtn');
+        const end = new Date(currentWindow.end * 1000);
+        const y = end.getFullYear();
+        const m = end.getMonth();
+        const d = end.getDate();
+        const dayStart = Math.floor(new Date(y, m, d, 0, 0, 0, 0).getTime() / 1000);
+        const dayEnd = Math.floor(new Date(y, m, d + 1, 0, 0, 0, 0).getTime() / 1000) - 1;
+        const query = new URLSearchParams({
+            ajax: 'explorer',
+            from: sqlDateTime(dayStart),
+            to: sqlDateTime(dayEnd)
+        });
+        try {
+            const response = await fetch('weather.php?' + query.toString(), { cache: 'no-store' });
+            const payload = await response.json();
+            if (!response.ok || payload.error) {
+                throw new Error(payload.error || 'Weather request failed');
+            }
+            const enabled = Array.from(active);
+            if (!enabled.length) {
+                alert('No visible series to export.');
+                return;
+            }
+            // Server series are [ms, value|null] pairs; map to the {x, y} shape the CSV builder reads.
+            const cols = enabled.map(function (key) {
+                const meta = seriesMeta[key];
+                const pairs = (payload.series && payload.series[key]) || [];
+                return {
+                    header: meta.name + ' (' + meta.unit + ')',
+                    points: pairs.map(function (p) { return { x: p[0], y: p[1] }; })
+                };
+            });
+            const slug = btn && btn.dataset.plantSlug ? btn.dataset.plantSlug : '';
+            const stamp = String(y) + hpCsvPad2(m + 1) + hpCsvPad2(d);
+            hpCsvDownload('weather_day_' + (slug !== '' ? slug + '_' : '') + stamp + '.csv', cols, { dropEmptyRows: true });
+        } catch (error) {
+            console.error('weather CSV export failed', error);
+            alert('CSV export failed: ' + (error instanceof Error ? error.message : String(error)));
         }
     }
 

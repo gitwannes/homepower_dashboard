@@ -517,6 +517,8 @@ if (isset($_GET['ajax'])) {
             $pac = [];
             $rad = [];
             $pacDates = [];
+            // A32: slot has at least one clear_sky_envelopes sample (blank cell in CSV when false).
+            $sampled = array_fill(0, 288, false);
             for ($tp = 0; $tp < 288; $tp++) {
                 $h = (int)floor($tp / 12);
                 $mi = ($tp % 12) * 5;
@@ -545,6 +547,9 @@ if (isset($_GET['ajax'])) {
                     }
                     if ($row['max_pac_w'] !== null) {
                         $v = sanitize_pac_w($row['max_pac_w']);
+                        if ($v !== null) {
+                            $sampled[$tp] = true;
+                        }
                         if ($v !== null && $v >= $pac[$tp]) {
                             $pac[$tp] = $v;
                             $pacDates[$tp] = $row['max_pac_date'];
@@ -588,6 +593,7 @@ if (isset($_GET['ajax'])) {
                 'max_pac_w' => $pac,
                 'max_rad_wm2' => $rad,
                 'max_pac_date' => $pacDates,
+                'max_pac_sampled' => $sampled,
             ]);
             exit;
         }
@@ -751,6 +757,7 @@ if (file_exists($dbFile)) {
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
     <script src="chart_yaxis.js?v=a31b"></script>
+    <script src="chart_csv.js?v=a32a"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -897,6 +904,10 @@ if (file_exists($dbFile)) {
                 </select>
                 <button type="button" class="nav-arrow" onclick="stepBestDay(1)" title="Next" aria-label="Next period">
                     <i data-lucide="chevron-right" class="w-5 h-5"></i>
+                </button>
+                <!-- A32: CSV of the Virtual best-day curve (built in the browser). -->
+                <button type="button" id="bestdayCsvBtn" class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-50" title="Download CSV (Virtual best-day curve)" aria-label="Download CSV" data-plant-slug="<?= hp_h(hp_export_plant_slug($hpSettings)) ?>" onclick="downloadBestDayCsv()">
+                    <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
                 </button>
             </div>
         </div>
@@ -1063,6 +1074,41 @@ if (file_exists($dbFile)) {
     /**
      * @param {{keepZoom?: boolean}} [opts] true for Y-arrow remount; month change clears zoom.
      */
+    /** @type {object|null} last successful Virtual best-day payload (A32 CSV source) */
+    let bestDayLastData = null;
+
+    /**
+     * A32: CSV of the Virtual best-day curve: one row per 5-min slot, HH:MM:SS time of day.
+     * Slots with no clear_sky_envelopes sample are blank cells (server flag max_pac_sampled).
+     * @returns {void}
+     */
+    function downloadBestDayCsv() {
+        const data = bestDayLastData;
+        if (!data || !data.filled) {
+            alert('No Virtual best-day data to export.');
+            return;
+        }
+        const cats = data.categories || [];
+        const pac = data.max_pac_w || [];
+        const sampled = data.max_pac_sampled || [];
+        const points = cats.map(function (_c, i) {
+            return { x: i, y: sampled[i] ? pac[i] : null };
+        });
+        const seriesName = (data.month === 0) ? 'Whole-year max PAC (W)' : 'Max PAC (W)';
+        const btn = document.getElementById('bestdayCsvBtn');
+        const slug = btn && btn.dataset.plantSlug ? btn.dataset.plantSlug : '';
+        // Month name, or whole-year; the curve spans all years, so no year in the name.
+        const monthNames = ['january', 'february', 'march', 'april', 'may', 'june', 'july',
+            'august', 'september', 'october', 'november', 'december'];
+        const mNum = Number(data.month);
+        const monthPart = mNum === 0 ? 'whole-year' : (monthNames[mNum - 1] || 'm' + String(mNum).padStart(2, '0'));
+        hpCsvDownload(
+            'virtual_bestday_' + (slug !== '' ? slug + '_' : '') + monthPart + '.csv',
+            [{ header: seriesName, points: points }],
+            { stampOf: function (i) { return String(cats[i]) + ':00'; } }
+        );
+    }
+
     async function loadBestDay(opts) {
         const keepZoom = !!(opts && opts.keepZoom === true);
         const card = document.getElementById('bestday-card');
@@ -1114,6 +1160,7 @@ if (file_exists($dbFile)) {
             if (totalEl) totalEl.textContent = '';
             return;
         }
+        bestDayLastData = data;
         if (totalEl) {
             const kwh = Number(data.total_kwh);
             totalEl.textContent = Number.isFinite(kwh)

@@ -68,6 +68,11 @@ _last_lock_log_ts = 0.0
 
 
 def _log(msg: str) -> None:
+    """Append one timestamped line to poller.log and echo the message to stdout.
+
+    A failed file write is reported on stderr (ASCII) instead of being swallowed,
+    so an unwritable log (permission / ownership / disk) cannot go silent unnoticed.
+    """
     line = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {msg}\n"
     try:
         with open(LOG_PATH, "a", encoding="ascii", errors="replace") as fh:
@@ -75,8 +80,12 @@ def _log(msg: str) -> None:
             # Soft rotate ~2 MB
             if fh.tell() > 2_000_000:
                 pass
-    except OSError:
-        pass
+    except OSError as exc:
+        print(
+            f"poller.log write failed ({LOG_PATH}): {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
     print(msg, flush=True)
 
 

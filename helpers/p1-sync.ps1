@@ -68,15 +68,21 @@ $DefaultExcludeDirs = @(
 # *.db* covers meter_history.db*, marstek_raw.db*, and SQLite -wal/-shm sidecars.
 # /E (not /MIR) means dest-only runtime files are never purged; XF is defense in depth.
 # poller.log / poller.lock / poller.heartbeat: never push PC->NAS; poller.log pulled NAS->PC on run (Synology targets).
+# Per-target pulled copies (poller.<target>.log, power_db_backup.<target>.log) are also never pushed back.
 $DefaultExcludeFiles = @(
     "*.db*", "*.sqlite", ".env", ".env.*", "*.me",
     ".gitignore*", "LICENSE", "LICENSE.*", "*.md",
-    "poller.log", "poller.lock", "poller.heartbeat"
+    "poller.log", "poller.lock", "poller.heartbeat",
+    "poller.*.log", "power_db_backup.*.log"
 )
 
-# Relative to Synology web root / local repo root. Pull on run only (not onedrive helpers).
-$RuntimePullRelPaths = @(
-    "marstek\poller.log"
+# Runtime pulls, Synology targets only (not onedrive helpers).
+# Remote = path on the NAS (relative to target web root).
+# LocalTemplate = path on the PC (relative to repo root); {0} = target name,
+# so each plant gets its own copy instead of overwriting the others.
+$RuntimePullRules = @(
+    @{ Remote = "marstek\poller.log"; LocalTemplate = "marstek\poller.{0}.log" }
+    @{ Remote = "backup\power_db_backup.log"; LocalTemplate = "backup\power_db_backup.{0}.log" }
 )
 
 function Get-JsonProp {
@@ -196,11 +202,14 @@ foreach ($t in $selected) {
     # Full-app Synology targets: pull runtime logs/locks NAS -> PC (before push so
     # they exist locally). helpers-only (source_subdir) targets skip pull.
     $doRuntimePull = [string]::IsNullOrWhiteSpace($t.SourceSubdir)
-    if ($doRuntimePull -and $RuntimePullRelPaths.Count -gt 0) {
+    if ($doRuntimePull -and $RuntimePullRules.Count -gt 0) {
         Write-Host ("=== PULL: {0} --> PC (runtime) ===" -f $t.Name) -ForegroundColor White
-        foreach ($rel in $RuntimePullRelPaths) {
+        foreach ($rule in $RuntimePullRules) {
+            $rel = [string]$rule.Remote
+            # Per-target local name, e.g. marstek\poller.sofie.log
+            $relLocal = ([string]$rule.LocalTemplate) -f $t.Name
             $srcRemote = Join-Path $t.Path $rel
-            $dstLocal = Join-Path $RootSource $rel
+            $dstLocal = Join-Path $RootSource $relLocal
             $dstDir = Split-Path -Parent $dstLocal
             if (-not (Test-Path -LiteralPath $srcRemote)) {
                 Write-Host ("  skip (missing on dest): {0}" -f $rel) -ForegroundColor DarkGray
@@ -262,7 +271,8 @@ foreach ($t in $selected) {
     }
 
     # XF does not stop *EXTRA listing for dest-only matches; hide known runtime pulls.
-    $extraNoise = @("poller.log", "poller.lock", "poller.heartbeat")
+    # power_db_backup.log is NAS-only and pulled per target; hide its *EXTRA line too.
+    $extraNoise = @("poller.log", "poller.lock", "poller.heartbeat", "power_db_backup.log")
 
     & robocopy.exe @robocopyArgs | ForEach-Object {
         $line = $_

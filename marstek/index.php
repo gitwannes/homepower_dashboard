@@ -102,7 +102,7 @@ function msk_cycle_ts_label($ts): string
     if ($ts === null || $ts === '' || !is_numeric($ts)) {
         return '—';
     }
-    return date('d/m/Y H:i:s', (int)$ts);
+    return date('d/m/Y H:i', (int)$ts);
 }
 
 /**
@@ -1066,7 +1066,7 @@ function msk_status_snapshot(PDO $pdo, array $settings): array
     $restartRaw = trim((string)($settingsFresh['marstek_poller_last_restart_ts'] ?? ''));
     $restartTs = is_numeric($restartRaw) ? (int)$restartRaw : 0;
     $restartReason = trim((string)($settingsFresh['marstek_poller_last_restart_reason'] ?? ''));
-    $restartLabel = $restartTs > 0 ? date('Y-m-d H:i:s', $restartTs) : '';
+    $restartLabel = $restartTs > 0 ? date('d/m/Y H:i', $restartTs) : '';
 
     $wm = trim((string)($live['work_mode_label'] ?? ''));
     if ($wm === '' && $live['work_mode'] !== null && $live['work_mode'] !== '') {
@@ -1221,7 +1221,7 @@ $restartTs = is_numeric($restartRaw) ? (int)$restartRaw : 0;
 $restartReason = trim((string)($settings['marstek_poller_last_restart_reason'] ?? ''));
 $restartLabel = '';
 if ($restartTs > 0) {
-    $restartLabel = date('Y-m-d H:i:s', $restartTs);
+    $restartLabel = date('d/m/Y H:i', $restartTs);
 }
 
 $live = [
@@ -2864,13 +2864,13 @@ if ($restartLabel !== '') {
                 type: 'datetime',
                 min: framed.startMs,
                 max: framed.endMs,
-                labels: { datetimeUTC: false, format: 'HH:mm:ss', style: { fontSize: '10px', colors: '#94a3b8' } }
+                labels: { datetimeUTC: false, format: 'HH:mm', style: { fontSize: '10px', colors: '#94a3b8' } }
             },
             yaxis: yAxesFor(framed.names, domain),
             grid: { borderColor: '#f1f5f9', strokeDashArray: 4 },
             tooltip: {
                 shared: true,
-                x: { format: 'HH:mm:ss' },
+                x: { format: 'HH:mm' },
                 y: {
                     formatter: function (val) {
                         if (val === null || val === undefined || !Number.isFinite(Number(val))) {

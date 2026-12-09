@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-09 (**B2d** Done; triage **B2h** charge-cycle filter UX; Sequence **B2h** → **B2f** → **W1** → **B2e** → **W3** → **B2g** → **Ops7**; Parallel **H5**)
+**Last updated:** 2026-12-09 (**A32** Done, DST test waived; **B2d** Done; **B2f** kicked off; **H6** triaged; Sequence **B2f** → **W1** → **B2e** → **W3** → **B2g** → **H6** → **B2h** → **Ops7**; Parallel **H5**)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -89,6 +89,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **A30** | Chart window pill + Y-axis snap and arrows (`chart_yaxis.js?v=a30l`; mode-switch freeze; preset pill; label grid) — **2026-12-07** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **B2c** | `/marstek` mode switch + status/pack/technical restructure; RTE cap + open-day Homepower; Work mode in Technical — **2026-12-07** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
 | **A31** | Phases series checkboxes (Grid total/L1/L2/L3/Battery/SOC; Home/Solar/Surplus); keep drag-zoom; Reset view restores checkbox defaults — **2026-12-09** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
+| **A32** | Settings 1-min readings CSV: column 1 `Timestamp` `YYYY-MM-DD HH:MM:SS` local; Plant ID in filename; analytics chart day CSV + Weather/best-day CSV icons; gas/water card toolbar + own window; `DD/MM/YYYY HH:MM` labels; seconds dropped on server labels. Smoke BE90/Sofie OK; autumn DST test **waived** by operator 2026-12-09 (see [`architecture.md`](../architecture.md) risk note) — **2026-12-09** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **B2d** | Charge-cycle history on `/marstek` + Option D filters + ΔSOC&lt;1% discard + one-shot migrators — **2026-12-09** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
 
 ---
@@ -97,13 +98,14 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | # | Status | Size | Id | What | Detail |
 |---|---|---|---|---|---|
-| 1 | open | S | **B2h** | Edit / refine Charge cycles table filters (`/marstek`) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 2 | open | S | **B2f** | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death (subphases) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 3 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| 4 | open | L | **B2e** | Battery policy engine remainder (Peak Guard / Heavy-Load / BMS cal; prior **B2** body) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 5 | open | L | **W3** | Bridge extension (sauna state / Real W / 11001 Wh / element sum) + W-budget cap write + WanOS entry | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| 6 | open | L | **B2g** | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 7 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
+| 1 | open | S | **B2f** | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death (subphases) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 2 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
+| 3 | open | L | **B2e** | Battery policy engine remainder (Peak Guard / Heavy-Load / BMS cal; prior **B2** body) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 4 | open | L | **W3** | Bridge extension (sauna state / Real W / 11001 Wh / element sum) + W-budget cap write + WanOS entry | [`phaseW-wanos.md`](phaseW-wanos.md) |
+| 5 | open | L | **B2g** | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 6 | open | TBD | **H6** | Logging approach for future features (triage; size TBD at kickoff) | [`phaseH-hardening.md`](phaseH-hardening.md) |
+| 7 | open | S | **B2h** | Edit / refine Charge cycles table filters (`/marstek`) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 8 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
 **Queued in letter B (after B2g):** **B3+** euro / dry-run — [`phaseB-battery.md`](phaseB-battery.md).  
 **Note:** Done **B2a**–**B2d**. Open letter B: **B2h**, **B2e**, **B2f**, **B2g**. **B3**/**B4** ids not reused (B3+ queued, B4 Done); operator "B3"/"B4" → **B2f**/**B2g** (2026-12-09).
 
@@ -114,7 +116,6 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | Status | Size | Id | What | Detail |
 |---|---|---|---|---|
 | open | M | **H5** | Settings: LAN detect P1 / Marstek / WebBox when offline; apply found IP | [`phaseH-hardening.md`](phaseH-hardening.md) |
-
 ---
 
 ## Ops
@@ -132,8 +133,8 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 | Letter | Affinity | File |
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
-| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A31** Done — move file offline when convenient) |
+| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A32** Done — move file offline when convenient) |
 | **B** | Marstek battery: B1–B1d / **B2a**–**B2d** / **B4**–**B6** / **B99** Done; **B2h**, **B2e**, **B2f**, **B2g** open; B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** and **W3** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| **H** | Operational & Settings hardening (**H1**–**H4** Done; **H5** Parallel open) | [`phaseH-hardening.md`](phaseH-hardening.md) |
+| **H** | Operational & Settings hardening (**H1**–**H4** Done; **H5** Parallel open; **H6** Sequence open after **B2g**) | [`phaseH-hardening.md`](phaseH-hardening.md) |

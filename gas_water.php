@@ -278,6 +278,72 @@ function gw_all_years_series(PDO $pdo, string $column): array
 }
 
 /**
+ * A33: rate points for the analytics gas/water card from lifetime counters.
+ * Each counter step is spread over the time since the previous step (average m3/h over that
+ * stale period), so a P1 counter that updates about hourly does not show one spike per update.
+ * A flat counter holds no rate until the next step. A sample gap over 15 min or a counter
+ * decrease is no-info (null), which breaks the line. Stepline semantics: a point's value
+ * applies until the next point.
+ *
+ * @param list<array{timestamp: string, counter: ?float}> $rows
+ * @return list<array{0: int, 1: ?float}> ms + m3/h (null = no info)
+ */
+function gw_counter_to_rate_spread_points(array $rows): array
+{
+    // No sample for longer than this = logger gap (no info, not an average).
+    $maxGapSec = 900;
+    $out = [];
+    $baseTs = null;       // timestamp of the last counter step (open segment start)
+    $baseCtr = null;      // counter value at $baseTs
+    $prevSampleTs = null; // previous sample of any kind (gap detection)
+    foreach ($rows as $row) {
+        $ts = strtotime((string)$row['timestamp']);
+        if ($ts === false) {
+            continue;
+        }
+        $ctr = $row['counter'];
+        $gap = $prevSampleTs !== null && ($ts - $prevSampleTs) > $maxGapSec;
+        $prevSampleTs = $ts;
+        if ($ctr === null || $ctr === '' || $gap) {
+            if ($baseTs !== null) {
+                $out[] = [$baseTs * 1000, null];
+            }
+            $baseTs = null;
+            $baseCtr = null;
+            continue;
+        }
+        $ctrF = (float)$ctr;
+        if ($baseTs === null) {
+            $baseTs = $ts;
+            $baseCtr = $ctrF;
+            continue;
+        }
+        $dV = $ctrF - $baseCtr;
+        if ($dV < -0.01) {
+            // Counter went down (reset / bad data): no rate for the open segment.
+            $out[] = [$baseTs * 1000, null];
+            $baseTs = $ts;
+            $baseCtr = $ctrF;
+            continue;
+        }
+        if ($dV <= 0) {
+            // Unchanged: the open step keeps running until the counter moves.
+            continue;
+        }
+        // Average m3/h since the previous step; $dt > 0 because the base is an earlier sample.
+        $dt = $ts - $baseTs;
+        $out[] = [$baseTs * 1000, round($dV * 3600.0 / $dt, 4)];
+        $baseTs = $ts;
+        $baseCtr = $ctrF;
+    }
+    if ($baseTs !== null) {
+        // Open segment with no later step in the window: no info after the last step.
+        $out[] = [$baseTs * 1000, null];
+    }
+    return $out;
+}
+
+/**
  * Build interval volume series from lifetime counters (1-min or 5-min rows).
  * Returns m3 per sample interval (for day charts) or m3/h when $asRate is true.
  *
@@ -531,7 +597,7 @@ function gw_utility_window_curve(PDO $pdo, string $kind, int $startTs, int $endT
             if (count($rows) >= 3) {
                 return [
                     'source' => 'p1_1min',
-                    'points' => gw_counter_to_interval_points($rows, true),
+                    'points' => gw_counter_to_rate_spread_points($rows),
                     'unit' => 'm3/h',
                 ];
             }
@@ -550,7 +616,7 @@ function gw_utility_window_curve(PDO $pdo, string $kind, int $startTs, int $endT
         if (count($rows) >= 2) {
             return [
                 'source' => 'p1_5min',
-                'points' => gw_counter_to_interval_points($rows, true),
+                'points' => gw_counter_to_rate_spread_points($rows),
                 'unit' => 'm3/h',
             ];
         }
