@@ -12,11 +12,117 @@
  *   (A30 plot/label shift). Formatter blanks non-step values.
  * - Dual-axis W+SOC: one yaxis entry PER series (Apex index match). Do NOT set
  *   yaxis.seriesName. Mixed charts need chart.type 'line' + fillTo origin.
+ * - A31: drag-zoom X stash across destroy+recreate (checkboxes / Y arrows). Clear
+ *   on window/mode change / reload (memory only; not localStorage).
  */
 (function (global) {
     'use strict';
 
     var MAX_LABELS = 10;
+
+    /** @type {Object.<string, {min: number, max: number}>} */
+    var hpXZoomStash = Object.create(null);
+
+    /**
+     * Stable key for a chart host element.
+     *
+     * @param {Element|string|null|undefined} hostOrKey
+     * @returns {string}
+     */
+    function hpZoomHostKey(hostOrKey) {
+        if (hostOrKey == null || hostOrKey === '') {
+            return '';
+        }
+        if (typeof hostOrKey === 'string') {
+            return hostOrKey;
+        }
+        if (hostOrKey.id) {
+            return String(hostOrKey.id);
+        }
+        var attr = hostOrKey.getAttribute && hostOrKey.getAttribute('data-hp-zoom-key');
+        return attr ? String(attr) : '';
+    }
+
+    /**
+     * Read current X zoom from a live Apex chart (globals minX/maxX).
+     *
+     * @param {object|null|undefined} chart
+     * @returns {{min: number, max: number}|null}
+     */
+    function hpCaptureChartXZoom(chart) {
+        try {
+            if (!chart || !chart.w || !chart.w.globals) {
+                return null;
+            }
+            var min = Number(chart.w.globals.minX);
+            var max = Number(chart.w.globals.maxX);
+            if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+                return null;
+            }
+            return { min: min, max: max };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    /**
+     * Stash X zoom for a host before destroy+recreate.
+     *
+     * @param {Element|string} hostOrKey
+     * @param {object|null|undefined} chart
+     * @returns {void}
+     */
+    function hpStashChartXZoom(hostOrKey, chart) {
+        var key = hpZoomHostKey(hostOrKey);
+        if (!key) {
+            return;
+        }
+        var z = hpCaptureChartXZoom(chart);
+        if (z) {
+            hpXZoomStash[key] = z;
+        }
+    }
+
+    /**
+     * Apply stashed X zoom onto Apex options.xaxis (min/max).
+     *
+     * @param {object} options
+     * @param {Element|string} hostOrKey
+     * @returns {boolean}
+     */
+    function hpApplyStashedChartXZoom(options, hostOrKey) {
+        var key = hpZoomHostKey(hostOrKey);
+        if (!key || !options) {
+            return false;
+        }
+        var z = hpXZoomStash[key];
+        if (!z || !Number.isFinite(z.min) || !Number.isFinite(z.max) || z.max <= z.min) {
+            return false;
+        }
+        if (!options.xaxis) {
+            options.xaxis = {};
+        }
+        options.xaxis.min = z.min;
+        options.xaxis.max = z.max;
+        return true;
+    }
+
+    /**
+     * Clear stashed zoom for one host, or all when hostOrKey is null/empty.
+     *
+     * @param {Element|string|null|undefined} hostOrKey
+     * @returns {void}
+     */
+    function hpClearChartXZoom(hostOrKey) {
+        if (hostOrKey == null || hostOrKey === '') {
+            hpXZoomStash = Object.create(null);
+            return;
+        }
+        var key = hpZoomHostKey(hostOrKey);
+        if (key) {
+            delete hpXZoomStash[key];
+        }
+    }
 
     /**
      * @param {string} kind
@@ -807,10 +913,12 @@
         shell.appendChild(btns);
 
         // Selection/zoom redraws Apex internals; keep buttons on the outer wrap.
+        // A31: also stash X zoom on zoomed so destroy+recreate (Y arrows / series) can restore.
         if (chart && typeof chart.addEventListener === 'function' && !host.getAttribute('data-hp-yscale-bound')) {
             host.setAttribute('data-hp-yscale-bound', '1');
             var remount = function () {
-                hpMountYScaleButtons(host, handlers, null);
+                hpStashChartXZoom(host, chart);
+                hpMountYScaleButtons(host, handlers, chart);
             };
             chart.addEventListener('zoomed', remount);
             chart.addEventListener('updated', remount);
@@ -970,4 +1078,9 @@
     global.hpMountYScaleButtons = hpMountYScaleButtons;
     global.hpCreateYScaleState = hpCreateYScaleState;
     global.hpNiceWattDomain = hpNiceWattDomain;
+    global.hpZoomHostKey = hpZoomHostKey;
+    global.hpCaptureChartXZoom = hpCaptureChartXZoom;
+    global.hpStashChartXZoom = hpStashChartXZoom;
+    global.hpApplyStashedChartXZoom = hpApplyStashedChartXZoom;
+    global.hpClearChartXZoom = hpClearChartXZoom;
 })(typeof window !== 'undefined' ? window : this);

@@ -750,7 +750,7 @@ if (file_exists($dbFile)) {
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
-    <script src="chart_yaxis.js?v=a30l"></script>
+    <script src="chart_yaxis.js?v=a31b"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -1060,11 +1060,18 @@ if (file_exists($dbFile)) {
     /**
      * Solar-only Virtual 'best-day' panel (A22).
      */
-    async function loadBestDay() {
+    /**
+     * @param {{keepZoom?: boolean}} [opts] true for Y-arrow remount; month change clears zoom.
+     */
+    async function loadBestDay(opts) {
+        const keepZoom = !!(opts && opts.keepZoom === true);
         const card = document.getElementById('bestday-card');
         const warn = document.getElementById('bestday-warning');
         const host = document.querySelector('#chart-bestday');
         if (!card || !warn || !host) return;
+        if (!keepZoom && typeof hpClearChartXZoom === 'function') {
+            hpClearChartXZoom(host || 'chart-bestday');
+        }
         const totalEl = document.getElementById('bestday-total');
         if (metric !== 'solar') {
             card.classList.add('is-hidden');
@@ -1166,10 +1173,17 @@ if (file_exists($dbFile)) {
             });
         }
         if (chartBestDay) {
+            if (keepZoom && typeof hpStashChartXZoom === 'function') {
+                hpStashChartXZoom(host || 'chart-bestday', chartBestDay);
+            }
             chartBestDay.destroy();
             chartBestDay = null;
         }
         host.innerHTML = '';
+        host.removeAttribute('data-hp-yscale-bound');
+        if (keepZoom && typeof hpApplyStashedChartXZoom === 'function') {
+            hpApplyStashedChartXZoom(options, host || 'chart-bestday');
+        }
         chartBestDay = new ApexCharts(host, options);
         await chartBestDay.render();
         if (chartBestDay && typeof chartBestDay.windowResize === 'function') {
@@ -1179,15 +1193,15 @@ if (file_exists($dbFile)) {
             hpMountYScaleButtons(host, {
                 onUp: function () {
                     if (bestDayYScale.nudge(1)) {
-                        loadBestDay();
+                        loadBestDay({ keepZoom: true });
                     }
                 },
                 onDown: function () {
                     if (bestDayYScale.nudge(-1)) {
-                        loadBestDay();
+                        loadBestDay({ keepZoom: true });
                     }
                 }
-            });
+            }, chartBestDay);
         }
     }
 
@@ -1410,11 +1424,13 @@ if (file_exists($dbFile)) {
      */
     function renderRankChart(hostId, grain, direction, rows, color, seriesName) {
         const host = document.querySelector('#' + hostId);
+        // Horizontal bars: xaxis is the value domain (A30), not time zoom — do not stash X zoom.
         if (charts[hostId]) {
             charts[hostId].destroy();
             charts[hostId] = null;
         }
         host.innerHTML = '';
+        host.removeAttribute('data-hp-yscale-bound');
         if (!rows || !rows.length) {
             host.innerHTML = '<p class="text-sm text-slate-400 py-8 text-center">No data</p>';
             return;

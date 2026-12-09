@@ -167,6 +167,8 @@ if (isset($_GET['ajax'])) {
                 $out['classic'] = $payload['classic'];
             } elseif ($view === 'phases') {
                 $out['phases'] = $phases;
+                // A31: Home/Solar/Surplus overlays reuse Classic series.
+                $out['classic'] = $payload['classic'] ?? $emptyClassic;
             } else {
                 // Exchange: signed net from classic.grid (Balance fallback kept empty).
                 $out['classic'] = [
@@ -359,7 +361,8 @@ $defaultCompare2 = $twoDaysAgo;
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
-    <script src="chart_yaxis.js?v=a30l"></script>
+    <script src="chart_yaxis.js?v=a31b"></script>
+    <script src="chart_phases_series.js?v=a31a"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -532,12 +535,15 @@ $defaultCompare2 = $twoDaysAgo;
                 <span class="js-soc-legend is-hidden inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
             </div>
             <div id="explorerPhasesLegend" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'phases' ? '' : 'is-hidden' ?>">
-                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"></span> Sum</span>
-                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"></span> L1</span>
-                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"></span> L2</span>
-                <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"></span> L3</span>
-                <span class="js-batt-legend is-hidden inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery</span>
-                <span class="js-soc-legend is-hidden inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
+                <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="sum" checked> Grid total</label>
+                <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="l1" checked> L1</label>
+                <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="l2" checked> L2</label>
+                <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="l3" checked> L3</label>
+                <label class="js-batt-legend is-hidden inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="battery" checked> Battery</label>
+                <label class="js-soc-legend is-hidden inline-flex items-center gap-1.5 font-medium cursor-pointer" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="soc" checked> SOC</label>
+                <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="home"> Home</label>
+                <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="solar"> Solar</label>
+                <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" title="Net injection to grid (export W)" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="surplus"> Surplus</label>
             </div>
             <div id="explorerClassicLegend" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'classic' ? '' : 'is-hidden' ?>">
                 <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"></span> Home</span>
@@ -743,6 +749,12 @@ $defaultCompare2 = $twoDaysAgo;
     const explorerYScale = typeof hpCreateYScaleState === 'function' ? hpCreateYScaleState() : { windowKey: null, fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
     const utilityYScale = typeof hpCreateYScaleState === 'function' ? hpCreateYScaleState() : { windowKey: null, fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
     const compareYScale = typeof hpCreateYScaleState === 'function' ? hpCreateYScaleState() : { windowKey: null, fitted: null, offset: 0, beginPaint: function () { return true; }, setFitted: function (f) { this.fitted = f; }, nudge: function () { return false; } };
+    // A31: Phases series visibility (localStorage + checkbox legend).
+    const phasesSeriesStorageKey = 'hp.phases.series.analytics';
+    let phasesSeriesPrefs = typeof hpLoadPhasesSeriesPrefs === 'function'
+        ? hpLoadPhasesSeriesPrefs(phasesSeriesStorageKey)
+        : { sum: true, l1: true, l2: true, l3: true, battery: true, soc: true, home: false, solar: false, surplus: false };
+    let phasesSeriesBound = false;
 
     function chartQueryTime(sec) {
         const d = new Date(sec * 1000);
@@ -939,6 +951,43 @@ $defaultCompare2 = $twoDaysAgo;
         document.querySelectorAll('.js-batt-legend, .js-soc-legend').forEach(function (el) {
             el.classList.toggle('is-hidden', !hasBatt);
         });
+        // Keep Phases checkbox checked state after show/hide of Battery/SOC labels.
+        const phRoot = document.getElementById('explorerPhasesLegend');
+        if (phRoot && typeof hpApplyPhasesSeriesToDom === 'function') {
+            hpApplyPhasesSeriesToDom(phRoot, phasesSeriesPrefs);
+        }
+    }
+
+    /**
+     * A31: sync Phases checkboxes from localStorage; on change save + refit Y + re-render.
+     *
+     * @returns {void}
+     */
+    function bindPhasesSeriesCheckboxes() {
+        const root = document.getElementById('explorerPhasesLegend');
+        if (!root || phasesSeriesBound) {
+            return;
+        }
+        phasesSeriesBound = true;
+        if (typeof hpApplyPhasesSeriesToDom === 'function') {
+            hpApplyPhasesSeriesToDom(root, phasesSeriesPrefs);
+        }
+        const inputs = root.querySelectorAll('input[data-hp-phase-series]');
+        for (let i = 0; i < inputs.length; i++) {
+            inputs[i].addEventListener('change', function () {
+                if (typeof hpReadPhasesSeriesFromDom === 'function') {
+                    phasesSeriesPrefs = hpReadPhasesSeriesFromDom(root);
+                }
+                if (typeof hpSavePhasesSeriesPrefs === 'function') {
+                    hpSavePhasesSeriesPrefs(phasesSeriesStorageKey, phasesSeriesPrefs);
+                }
+                explorerYScale.fitted = null;
+                explorerYScale.offset = 0;
+                if (dayChartView === 'phases' && explorerPayload) {
+                    renderExplorerChart();
+                }
+            });
+        }
     }
 
     /**
@@ -970,14 +1019,20 @@ $defaultCompare2 = $twoDaysAgo;
      *
      * @param {object} options
      * @param {object} data explorer payload
+     * @param {{battery?: boolean, soc?: boolean}|null|undefined} flags When set, gate Battery/SOC (A31 Phases).
      * @returns {object}
      */
-    function appendBatterySocSeries(options, data) {
+    function appendBatterySocSeries(options, data, flags) {
         if (!options || !data || !data.has_battery) {
             return options;
         }
-        const battPts = finiteXyBattery(data.battery);
-        const socPts = finiteXyBattery(data.soc);
+        const wantBatt = !flags || flags.battery !== false;
+        const wantSoc = !flags || flags.soc !== false;
+        if (!wantBatt && !wantSoc) {
+            return options;
+        }
+        const battPts = wantBatt ? finiteXyBattery(data.battery) : [];
+        const socPts = wantSoc ? finiteXyBattery(data.soc) : [];
         if (!battPts.length && !socPts.length) {
             return options;
         }
@@ -1007,7 +1062,7 @@ $defaultCompare2 = $twoDaysAgo;
                 delete s.yaxisIndex;
                 if (!s.type) {
                     // Bands stay area; classic/phase lines stay line.
-                    if (wasArea || s.name === 'Sum' || s.name === 'Self-sufficient'
+                    if (wasArea || s.name === 'Sum' || s.name === 'Grid total' || s.name === 'Self-sufficient'
                         || s.name === 'Grid' || s.name === 'Surplus') {
                         s.type = 'area';
                     } else {
@@ -1228,6 +1283,7 @@ $defaultCompare2 = $twoDaysAgo;
         updateDayViewChrome();
         syncExplorerUrl();
         // A29 P3: payload is view-slimmed - refetch series for the new mode.
+        // loadExplorer clears X zoom (mode switch = lock 10).
         loadExplorer();
     }
 
@@ -1315,6 +1371,19 @@ $defaultCompare2 = $twoDaysAgo;
 
     /** Default explorer view: Today (local midnight to midnight). */
     function resetExplorerView() {
+        // A31: Reset view also restores Phases series checkboxes to defaults.
+        phasesSeriesPrefs = typeof hpPhasesSeriesDefaults === 'function'
+            ? hpPhasesSeriesDefaults()
+            : { sum: true, l1: true, l2: true, l3: true, battery: true, soc: true, home: false, solar: false, surplus: false };
+        if (typeof hpSavePhasesSeriesPrefs === 'function') {
+            hpSavePhasesSeriesPrefs(phasesSeriesStorageKey, phasesSeriesPrefs);
+        }
+        const phRoot = document.getElementById('explorerPhasesLegend');
+        if (phRoot && typeof hpApplyPhasesSeriesToDom === 'function') {
+            hpApplyPhasesSeriesToDom(phRoot, phasesSeriesPrefs);
+        }
+        explorerYScale.fitted = null;
+        explorerYScale.offset = 0;
         setExplorerPreset('today');
     }
 
@@ -1367,8 +1436,13 @@ $defaultCompare2 = $twoDaysAgo;
         return arr[i].y;
     }
 
-    function renderExplorerChart() {
+    /**
+     * @param {{keepZoom?: boolean}} [opts] keepZoom true (default) for checkbox/Y rebuild;
+     *   false after window/mode refetch (lock 10).
+     */
+    function renderExplorerChart(opts) {
         if (!explorerPayload) return;
+        const keepZoom = !(opts && opts.keepZoom === false);
         const data = explorerPayload;
         const bal = data.balance || {};
         const classic = data.classic || {};
@@ -1572,6 +1646,7 @@ $defaultCompare2 = $twoDaysAgo;
                 }
                 return out;
             }
+            const prefs = phasesSeriesPrefs;
             const l1 = finiteXy(ph.l1);
             const l2 = finiteXy(ph.l2);
             const l3 = finiteXy(ph.l3);
@@ -1604,13 +1679,58 @@ $defaultCompare2 = $twoDaysAgo;
                     });
                 }
             }
+            const series = [];
+            const colors = [];
+            const strokeW = [];
+            const fillOp = [];
+            if (prefs.sum) {
+                // L1+L2+L3 = signed net grid (label Grid total; checkbox key stays sum).
+                series.push({ name: 'Grid total', type: 'area', data: sumPts });
+                colors.push(HP.phase_sum);
+                strokeW.push(1);
+                fillOp.push(0.18);
+            }
+            if (prefs.l1) {
+                series.push({ name: 'L1', type: 'line', data: l1 });
+                colors.push(HP.phase_l1);
+                strokeW.push(2);
+                fillOp.push(1);
+            }
+            if (prefs.l2) {
+                series.push({ name: 'L2', type: 'line', data: l2 });
+                colors.push(HP.phase_l2);
+                strokeW.push(2);
+                fillOp.push(1);
+            }
+            if (prefs.l3) {
+                series.push({ name: 'L3', type: 'line', data: l3 });
+                colors.push(HP.phase_l3);
+                strokeW.push(2);
+                fillOp.push(1);
+            }
+            if (prefs.home) {
+                series.push({ name: 'Home', type: 'line', data: finiteXy(classic.home || []) });
+                colors.push(HP.home);
+                strokeW.push(2);
+                fillOp.push(1);
+            }
+            if (prefs.solar) {
+                series.push({ name: 'Solar', type: 'line', data: finiteXy(classic.solar || []) });
+                colors.push(HP.solar);
+                strokeW.push(2);
+                fillOp.push(1);
+            }
+            if (prefs.surplus) {
+                const inj = typeof hpNetInjectionXy === 'function'
+                    ? hpNetInjectionXy(classic.grid || [])
+                    : [];
+                series.push({ name: 'Surplus', type: 'line', data: inj });
+                colors.push(HP.surplus);
+                strokeW.push(2);
+                fillOp.push(1);
+            }
             options = {
-                series: [
-                    { name: 'Sum', type: 'area', data: sumPts },
-                    { name: 'L1', type: 'line', data: l1 },
-                    { name: 'L2', type: 'line', data: l2 },
-                    { name: 'L3', type: 'line', data: l3 }
-                ],
+                series: series,
                 chart: {
                     type: 'line',
                     height: 400,
@@ -1622,10 +1742,10 @@ $defaultCompare2 = $twoDaysAgo;
                     redrawOnParentResize: true,
                     redrawOnWindowResize: true
                 },
-                colors: [HP.phase_sum, HP.phase_l1, HP.phase_l2, HP.phase_l3],
+                colors: colors,
                 dataLabels: { enabled: false },
-                stroke: { curve: 'straight', width: [1, 2, 2, 2] },
-                fill: { type: 'solid', opacity: [0.18, 1, 1, 1] },
+                stroke: { curve: 'straight', width: strokeW },
+                fill: { type: 'solid', opacity: fillOp },
                 xaxis: xaxisCommon,
                 yaxis: yaxisCommon,
                 annotations: {
@@ -1633,6 +1753,7 @@ $defaultCompare2 = $twoDaysAgo;
                 },
                 grid: gridPad,
                 legend: { show: false },
+                phasesPrefs: prefs,
                 tooltip: {
                     shared: true,
                     intersect: false,
@@ -1645,21 +1766,28 @@ $defaultCompare2 = $twoDaysAgo;
                         const when = w.globals.seriesX[0] && w.globals.seriesX[0][i] != null
                             ? new Date(w.globals.seriesX[0][i]).toLocaleString()
                             : '';
-                        const ySum = w.globals.series[0] ? w.globals.series[0][i] : null;
-                        const y1 = w.globals.series[1] ? w.globals.series[1][i] : null;
-                        const y2 = w.globals.series[2] ? w.globals.series[2][i] : null;
-                        const y3 = w.globals.series[3] ? w.globals.series[3][i] : null;
-                        const rows = [
-                            ['Sum', ySum, HP.phase_sum],
-                            ['L1', y1, HP.phase_l1],
-                            ['L2', y2, HP.phase_l2],
-                            ['L3', y3, HP.phase_l3]
-                        ];
+                        const colorByName = {
+                            'Grid total': HP.phase_sum,
+                            L1: HP.phase_l1,
+                            L2: HP.phase_l2,
+                            L3: HP.phase_l3,
+                            Home: HP.home,
+                            Solar: HP.solar,
+                            Surplus: HP.surplus
+                        };
+                        const names = (w.globals && w.globals.seriesNames) ? w.globals.seriesNames : [];
                         let body = '';
-                        for (let r = 0; r < rows.length; r++) {
+                        for (let si = 0; si < names.length; si++) {
+                            const name = names[si];
+                            if (name === 'Battery' || name === 'SOC') {
+                                continue;
+                            }
+                            const arr = w.globals.series[si];
+                            const raw = arr ? arr[i] : null;
+                            const color = colorByName[name] || '#64748b';
                             body += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0">'
-                                + '<span style="width:8px;height:8px;border-radius:50%;background:' + rows[r][2] + '"></span>'
-                                + '<span>' + rows[r][0] + ': <strong>' + fmt(rows[r][1]) + '</strong></span></div>';
+                                + '<span style="width:8px;height:8px;border-radius:50%;background:' + color + '"></span>'
+                                + '<span>' + name + ': <strong>' + fmt(raw) + '</strong></span></div>';
                         }
                         body += batterySocTooltipRows(w, i);
                         return '<div style="padding:8px 10px;font-size:12px">'
@@ -1700,8 +1828,16 @@ $defaultCompare2 = $twoDaysAgo;
                 }
             };
         }
-        appendBatterySocSeries(options, data);
+        if (dayChartView === 'phases' && options.phasesPrefs) {
+            appendBatterySocSeries(options, data, {
+                battery: !!options.phasesPrefs.battery,
+                soc: !!options.phasesPrefs.soc
+            });
+        } else {
+            appendBatterySocSeries(options, data);
+        }
         // A30: snap W (+ SOC); reuse fitted domain across Exchange/Balance/Classic/Phases.
+        // A31: series toggle clears fitted before paint so beginPaint refits.
         if (typeof hpApplyExplorerPowerYAxis === 'function') {
             let hasBattOverlay = false;
             if (Array.isArray(options.series)) {
@@ -1729,12 +1865,27 @@ $defaultCompare2 = $twoDaysAgo;
                 explorerYScale.offset = applied.offset;
             }
         }
+        const host = document.querySelector('#chart-intraday');
         if (chartIntraday) {
+            if (keepZoom && typeof hpStashChartXZoom === 'function') {
+                hpStashChartXZoom(host || 'chart-intraday', chartIntraday);
+            }
             chartIntraday.destroy();
             chartIntraday = null;
         }
-        const host = document.querySelector('#chart-intraday');
         host.innerHTML = '';
+        host.removeAttribute('data-hp-yscale-bound');
+        if (!keepZoom && typeof hpClearChartXZoom === 'function') {
+            hpClearChartXZoom(host || 'chart-intraday');
+        }
+        if (dayChartView === 'phases' && (!options.series || options.series.length === 0)) {
+            host.innerHTML = '<p class="text-sm text-slate-400 p-6">No series selected. Enable at least one checkbox above.</p>';
+            syncExplorerUrl();
+            return Promise.resolve();
+        }
+        if (keepZoom && typeof hpApplyStashedChartXZoom === 'function') {
+            hpApplyStashedChartXZoom(options, host);
+        }
         try {
             chartIntraday = new ApexCharts(host, options);
             // Await + resize: concurrent Apex mounts on this page often paint blank
@@ -1774,6 +1925,11 @@ $defaultCompare2 = $twoDaysAgo;
     }
 
     async function loadExplorer() {
+        // A31 lock 10: window window / refetch clears drag-zoom (mode switch too).
+        if (typeof hpClearChartXZoom === 'function') {
+            hpClearChartXZoom('chart-intraday');
+            hpClearChartXZoom('chart-utility');
+        }
         const params = new URLSearchParams();
         params.set('ajax', 'explorer');
         params.set('from', chartQueryTime(explorerStart));
@@ -1814,7 +1970,8 @@ $defaultCompare2 = $twoDaysAgo;
                 dayChartView = 'exchange';
             }
             updateDayViewChrome();
-            await renderExplorerChart();
+            // Window / mode refetch: do not restore prior X zoom (lock 10).
+            await renderExplorerChart({ keepZoom: false });
             renderUtilityExplorer();
         } catch (err) {
             console.error('explorer load failed', err);
@@ -1910,10 +2067,14 @@ $defaultCompare2 = $twoDaysAgo;
             return;
         }
         if (utilityChart) {
+            if (typeof hpStashChartXZoom === 'function') {
+                hpStashChartXZoom(host, utilityChart);
+            }
             utilityChart.destroy();
             utilityChart = null;
         }
         host.innerHTML = '';
+        host.removeAttribute('data-hp-yscale-bound');
         if (!points.length || source === 'none') {
             host.innerHTML = '<p class="text-sm text-slate-400 p-4">No '
                 + (isGas ? 'gas' : 'water') + ' samples in this window.</p>';
@@ -1988,6 +2149,9 @@ $defaultCompare2 = $twoDaysAgo;
             options.yaxis.min = utilApplied.min;
             options.yaxis.max = utilApplied.max;
         }
+        if (typeof hpApplyStashedChartXZoom === 'function') {
+            hpApplyStashedChartXZoom(options, host);
+        }
         utilityChart = new ApexCharts(host, options);
         utilityChart.render().then(function () {
             if (typeof hpMountYScaleButtons === 'function') {
@@ -2009,13 +2173,20 @@ $defaultCompare2 = $twoDaysAgo;
 
     let compareLoadTimer = null;
 
-    async function loadComparison() {
+    /**
+     * @param {{keepZoom?: boolean}} [opts] true only for Y-arrow rebuild; date change clears zoom.
+     */
+    async function loadComparison(opts) {
+        const keepZoom = !!(opts && opts.keepZoom === true);
         const host = document.querySelector('#chart-compare');
         const d1 = document.getElementById('compareText1').value.trim();
         const d2 = document.getElementById('compareText2').value.trim();
         if (!isValidIsoDate(d1) || !isValidIsoDate(d2)) {
             showCompareMessage('<p class="text-sm text-slate-400 p-6">Pick two valid dates (YYYY-MM-DD).</p>');
             return;
+        }
+        if (!keepZoom && typeof hpClearChartXZoom === 'function') {
+            hpClearChartXZoom(host || 'chart-compare');
         }
 
         try {
@@ -2100,11 +2271,18 @@ $defaultCompare2 = $twoDaysAgo;
                 }
             }
             if (chartCompare) {
+                if (keepZoom && typeof hpStashChartXZoom === 'function') {
+                    hpStashChartXZoom(host || 'chart-compare', chartCompare);
+                }
                 chartCompare.destroy();
                 chartCompare = null;
             }
             if (host) {
                 host.innerHTML = '';
+                host.removeAttribute('data-hp-yscale-bound');
+            }
+            if (keepZoom && typeof hpApplyStashedChartXZoom === 'function') {
+                hpApplyStashedChartXZoom(options, host || 'chart-compare');
             }
             chartCompare = new ApexCharts(host, options);
             await chartCompare.render();
@@ -2115,15 +2293,15 @@ $defaultCompare2 = $twoDaysAgo;
                 hpMountYScaleButtons(host, {
                     onUp: function () {
                         if (compareYScale.nudge(1)) {
-                            loadComparison();
+                            loadComparison({ keepZoom: true });
                         }
                     },
                     onDown: function () {
                         if (compareYScale.nudge(-1)) {
-                            loadComparison();
+                            loadComparison({ keepZoom: true });
                         }
                     }
-                });
+                }, chartCompare);
             }
         } catch (err) {
             console.error('compare load failed', err);
@@ -2208,6 +2386,7 @@ $defaultCompare2 = $twoDaysAgo;
 
         updateDayViewChrome();
         updateExplorerPanButtons();
+        bindPhasesSeriesCheckboxes();
         lucide.createIcons();
         // A22: one Apex mount at a time. A29 P1: defer compare off the critical path.
         await loadExplorer();

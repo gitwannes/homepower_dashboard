@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-08 (**Ops9** Sofie backup Done; Sequence **B2d** → **W1** → **B2e** → **Ops7**; **H5** Parallel)
+**Last updated:** 2026-12-09 (**A31** Done; Sequence **B2d** → **W1** → **B2e** → **Ops7**; Parallel **H5**)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -88,6 +88,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **B99** | Nav: Battery header link; Settings → dashboard status bar; Poll now → Settings behind unlock (inline AJAX; fatal-card poll button kept) — **2026-12-07** — [`phaseB-battery.md`](phaseB-battery.md) § 11 · [`architecture.md`](../architecture.md) |
 | **A30** | Chart window pill + Y-axis snap and arrows (`chart_yaxis.js?v=a30l`; mode-switch freeze; preset pill; label grid) — **2026-12-07** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **B2c** | `/marstek` mode switch + status/pack/technical restructure; RTE cap + open-day Homepower; Work mode in Technical — **2026-12-07** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) |
+| **A31** | Phases series checkboxes (Grid total/L1/L2/L3/Battery/SOC; Home/Solar/Surplus); keep drag-zoom; Reset view restores checkbox defaults — **2026-12-09** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 ---
 
 ## Sequence
@@ -126,7 +127,7 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 | Letter | Affinity | File |
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
-| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A30** Done — move file offline when convenient) |
+| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A31** Done — move file offline when convenient) |
 | **B** | Marstek battery: B1–B1d / **B2a**–**B2c** / **B4**–**B6** / **B99** Done; **B2d** reopened; **B2e** open; B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |

@@ -785,7 +785,7 @@ $recordUnits = [
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
-    <script src="chart_yaxis.js?v=a30l"></script>
+    <script src="chart_yaxis.js?v=a31b"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -1182,6 +1182,9 @@ $recordUnits = [
     }
 
     /** @param {object} payload @returns {void} */
+    /** @type {string} time-window key for A31 zoom clear (not series set). */
+    let weatherExplorerZoomTimeKey = '';
+
     function renderExplorer(payload) {
         const enabled = Array.from(active);
         const built = buildScaledSeries(enabled);
@@ -1189,7 +1192,8 @@ $recordUnits = [
             s.data = payload.series[enabled[i]] || [];
         });
         const scalePerAxis = enabled.map((key) => seriesMeta[key].scale);
-        const windowKey = String(payload.start) + '-' + String(payload.end) + '|' + enabled.join(',');
+        const timeKey = String(payload.start) + '-' + String(payload.end);
+        const windowKey = timeKey + '|' + enabled.join(',');
         applyWeatherSnap(built.yaxis, scalePerAxis, built.series, weatherExplorerY, windowKey);
         const options = {
             chart: { type: 'line', height: 390, toolbar: { show: true }, animations: { enabled: false }, zoom: { enabled: true } },
@@ -1208,11 +1212,24 @@ $recordUnits = [
                 y: { formatter: (v, ctx) => v === null ? '-' : Number(v).toFixed(1) + ' ' + seriesMeta[enabled[ctx.seriesIndex]].unit }
             }
         };
-        if (explorerChart) {
-            explorerChart.destroy();
-        }
         const host = document.querySelector('#weatherExplorer');
+        const timeChanged = weatherExplorerZoomTimeKey !== '' && weatherExplorerZoomTimeKey !== timeKey;
+        weatherExplorerZoomTimeKey = timeKey;
+        if (timeChanged && typeof hpClearChartXZoom === 'function') {
+            hpClearChartXZoom(host || 'weatherExplorer');
+        }
+        if (explorerChart) {
+            if (!timeChanged && typeof hpStashChartXZoom === 'function') {
+                hpStashChartXZoom(host || 'weatherExplorer', explorerChart);
+            }
+            explorerChart.destroy();
+            explorerChart = null;
+        }
         host.innerHTML = '';
+        host.removeAttribute('data-hp-yscale-bound');
+        if (!timeChanged && typeof hpApplyStashedChartXZoom === 'function') {
+            hpApplyStashedChartXZoom(options, host || 'weatherExplorer');
+        }
         explorerChart = new ApexCharts(host, options);
         explorerChart.render().then(function () {
             if (typeof hpMountYScaleButtons === 'function') {
@@ -1227,7 +1244,7 @@ $recordUnits = [
                             renderExplorer(payload);
                         }
                     }
-                });
+                }, explorerChart);
             }
         });
     }

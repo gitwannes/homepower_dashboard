@@ -419,7 +419,8 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
-    <script src="chart_yaxis.js?v=a30l"></script>
+    <script src="chart_yaxis.js?v=a31b"></script>
+    <script src="chart_phases_series.js?v=a31a"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col; }
@@ -1015,14 +1016,17 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     <?php endif; ?>
                 </div>
                 <div id="liveChartLegendPhases" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'phases' ? '' : 'is-hidden' ?>">
-                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"></span> Sum</span>
-                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"></span> L1</span>
-                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"></span> L2</span>
-                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"></span> L3</span>
+                    <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['phase_sum'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="sum" checked> Grid total</label>
+                    <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['phase_l1'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="l1" checked> L1</label>
+                    <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['phase_l2'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="l2" checked> L2</label>
+                    <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['phase_l3'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="l3" checked> L3</label>
                     <?php if ($marstekIntegrationActive): ?>
-                    <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"></span> Battery</span>
-                    <span class="inline-flex items-center gap-1.5 font-medium" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"></span> SOC</span>
+                    <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['battery'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="battery" checked> Battery</label>
+                    <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" title="State of Charge (%)" style="color:<?= htmlspecialchars($hpPalette['soc'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="soc" checked> SOC</label>
                     <?php endif; ?>
+                    <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="home"> Home</label>
+                    <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="solar"> Solar</label>
+                    <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" title="Net injection to grid (export W)" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="surplus"> Surplus</label>
                 </div>
                 <div id="liveChartLegendExchange" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'exchange' ? '' : 'is-hidden' ?>">
                     <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['grid'], ENT_QUOTES, 'UTF-8') ?>"></span> Grid</span>
@@ -1596,6 +1600,11 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
         l3: <?= json_encode($chartPhases['l3']) ?>
     };
     const hasPhaseChartData = <?= $hasPhaseChartData ? 'true' : 'false' ?>;
+    // A31: Phases series visibility (localStorage + checkbox legend).
+    const phasesSeriesStorageKey = 'hp.phases.series.index';
+    let phasesSeriesPrefs = typeof hpLoadPhasesSeriesPrefs === 'function'
+        ? hpLoadPhasesSeriesPrefs(phasesSeriesStorageKey)
+        : { sum: true, l1: true, l2: true, l3: true, battery: true, soc: true, home: false, solar: false, surplus: false };
 
     function classicChartConfig() {
         // Area + gradient: line + opacity 0 stayed blank after Balance stacked area.
@@ -1755,12 +1764,22 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
      * @param {object} options
      * @returns {object}
      */
-    function appendLiveBatterySoc(options) {
+    /**
+     * @param {object} options
+     * @param {{battery?: boolean, soc?: boolean}|null|undefined} flags When set, gate Battery/SOC (A31 Phases).
+     * @returns {object}
+     */
+    function appendLiveBatterySoc(options, flags) {
         if (!options || !hasBatteryChart) {
             return options;
         }
-        const battPts = finiteXy(batteryPowerSeries);
-        const socPts = finiteXy(batterySocSeries);
+        const wantBatt = !flags || flags.battery !== false;
+        const wantSoc = !flags || flags.soc !== false;
+        if (!wantBatt && !wantSoc) {
+            return options;
+        }
+        const battPts = wantBatt ? finiteXy(batteryPowerSeries) : [];
+        const socPts = wantSoc ? finiteXy(batterySocSeries) : [];
         if (!battPts.length && !socPts.length) {
             return options;
         }
@@ -1789,7 +1808,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             if (s) {
                 delete s.yaxisIndex;
                 if (!s.type) {
-                    if (wasArea || s.name === 'Sum' || s.name === 'Self-sufficient'
+                    if (wasArea || s.name === 'Sum' || s.name === 'Grid total' || s.name === 'Self-sufficient'
                         || s.name === 'Grid' || s.name === 'Surplus') {
                         s.type = 'area';
                     } else {
@@ -1983,21 +2002,68 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     }
 
     function phasesChartConfig() {
+        const prefs = phasesSeriesPrefs;
         const l1 = finiteXy(phasesData.l1);
         const l2 = finiteXy(phasesData.l2);
         const l3 = finiteXy(phasesData.l3);
         const sum = phaseSumXy(l1, l2, l3);
+        const series = [];
+        const colors = [];
+        const strokeW = [];
+        const fillOp = [];
+        // Sum area first so phase lines paint on top.
+        if (prefs.sum) {
+            // L1+L2+L3 = signed net grid (label Grid total; checkbox key stays sum).
+            series.push({ name: 'Grid total', type: 'area', data: sum });
+            colors.push(HP.phase_sum);
+            strokeW.push(1);
+            fillOp.push(0.18);
+        }
+        if (prefs.l1) {
+            series.push({ name: 'L1', type: 'line', data: l1 });
+            colors.push(HP.phase_l1);
+            strokeW.push(2);
+            fillOp.push(1);
+        }
+        if (prefs.l2) {
+            series.push({ name: 'L2', type: 'line', data: l2 });
+            colors.push(HP.phase_l2);
+            strokeW.push(2);
+            fillOp.push(1);
+        }
+        if (prefs.l3) {
+            series.push({ name: 'L3', type: 'line', data: l3 });
+            colors.push(HP.phase_l3);
+            strokeW.push(2);
+            fillOp.push(1);
+        }
+        // Optional Classic overlays (default off).
+        if (prefs.home) {
+            series.push({ name: 'Home', type: 'line', data: finiteXy(classicHome) });
+            colors.push(HP.home);
+            strokeW.push(2);
+            fillOp.push(1);
+        }
+        if (prefs.solar) {
+            series.push({ name: 'Solar', type: 'line', data: finiteXy(classicSolar) });
+            colors.push(HP.solar);
+            strokeW.push(2);
+            fillOp.push(1);
+        }
+        if (prefs.surplus) {
+            const inj = typeof hpNetInjectionXy === 'function'
+                ? hpNetInjectionXy(classicGrid)
+                : [];
+            series.push({ name: 'Surplus', type: 'line', data: inj });
+            colors.push(HP.surplus);
+            strokeW.push(2);
+            fillOp.push(1);
+        }
         return {
-            // Sum area first so phase lines paint on top.
-            series: [
-                { name: 'Sum', type: 'area', data: sum },
-                { name: 'L1', type: 'line', data: l1 },
-                { name: 'L2', type: 'line', data: l2 },
-                { name: 'L3', type: 'line', data: l3 }
-            ],
-            colors: [HP.phase_sum, HP.phase_l1, HP.phase_l2, HP.phase_l3],
-            stroke: { curve: 'straight', width: [1, 2, 2, 2] },
-            fill: { type: 'solid', opacity: [0.18, 1, 1, 1] },
+            series: series,
+            colors: colors,
+            stroke: { curve: 'straight', width: strokeW },
+            fill: { type: 'solid', opacity: fillOp },
             annotations: {
                 yaxis: [{ y: 0, borderColor: '#94a3b8', borderWidth: 1 }]
             },
@@ -2005,7 +2071,8 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             chartType: 'line',
             yMin: undefined,
             autoScaleYaxis: true,
-            tipPhases: true
+            tipPhases: true,
+            phasesPrefs: prefs
         };
     }
 
@@ -2207,22 +2274,28 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     const when = w.globals.seriesX[0] && w.globals.seriesX[0][i] != null
                         ? new Date(w.globals.seriesX[0][i]).toLocaleString()
                         : '';
-                    // Series order: Sum, L1, L2, L3
-                    const ySum = w.globals.series[0] ? w.globals.series[0][i] : null;
-                    const y1 = w.globals.series[1] ? w.globals.series[1][i] : null;
-                    const y2 = w.globals.series[2] ? w.globals.series[2][i] : null;
-                    const y3 = w.globals.series[3] ? w.globals.series[3][i] : null;
-                    const rows = [
-                        ['Sum', ySum, HP.phase_sum],
-                        ['L1', y1, HP.phase_l1],
-                        ['L2', y2, HP.phase_l2],
-                        ['L3', y3, HP.phase_l3]
-                    ];
+                    const colorByName = {
+                        'Grid total': HP.phase_sum,
+                        L1: HP.phase_l1,
+                        L2: HP.phase_l2,
+                        L3: HP.phase_l3,
+                        Home: HP.home,
+                        Solar: HP.solar,
+                        Surplus: HP.surplus
+                    };
+                    const names = (w.globals && w.globals.seriesNames) ? w.globals.seriesNames : [];
                     let body = '';
-                    for (let r = 0; r < rows.length; r++) {
+                    for (let si = 0; si < names.length; si++) {
+                        const name = names[si];
+                        if (name === 'Battery' || name === 'SOC') {
+                            continue;
+                        }
+                        const arr = w.globals.series[si];
+                        const raw = arr ? arr[i] : null;
+                        const color = colorByName[name] || '#64748b';
                         body += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0">'
-                            + '<span style="width:8px;height:8px;border-radius:50%;background:' + rows[r][2] + '"></span>'
-                            + '<span>' + rows[r][0] + ': <strong>' + fmt(rows[r][1]) + '</strong></span></div>';
+                            + '<span style="width:8px;height:8px;border-radius:50%;background:' + color + '"></span>'
+                            + '<span>' + name + ': <strong>' + fmt(raw) + '</strong></span></div>';
                     }
                     body += liveBatterySocTooltipRows(w, i);
                     return '<div style="padding:8px 10px;font-size:12px">'
@@ -2240,8 +2313,16 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
         // Carry stacked/area flags for appendLiveBatterySoc (cfg, not only chart).
         options.stacked = !!cfg.stacked;
         options.chartType = cfg.chartType || 'area';
-        appendLiveBatterySoc(options);
+        if (liveChartView === 'phases' && cfg.phasesPrefs) {
+            appendLiveBatterySoc(options, {
+                battery: !!cfg.phasesPrefs.battery,
+                soc: !!cfg.phasesPrefs.soc
+            });
+        } else {
+            appendLiveBatterySoc(options);
+        }
         // A30: snap W (+ SOC); reuse fitted domain across Exchange/Balance/Classic/Phases.
+        // A31: series toggle clears fitted before paint so beginPaint refits.
         if (typeof hpApplyExplorerPowerYAxis === 'function') {
             let hasBattOverlay = false;
             if (Array.isArray(options.series)) {
@@ -2274,10 +2355,22 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             return;
         }
         if (historyChart) {
+            if (typeof hpStashChartXZoom === 'function') {
+                hpStashChartXZoom(host, historyChart);
+            }
             historyChart.destroy();
             historyChart = null;
         }
         host.innerHTML = '';
+        // Clear bound flag so Y buttons re-bind zoom stash listeners on the new chart.
+        host.removeAttribute('data-hp-yscale-bound');
+        if (liveChartView === 'phases' && (!options.series || options.series.length === 0)) {
+            host.innerHTML = '<p class="text-sm text-slate-400 p-4">No series selected. Enable at least one checkbox above.</p>';
+            return;
+        }
+        if (typeof hpApplyStashedChartXZoom === 'function') {
+            hpApplyStashedChartXZoom(options, host);
+        }
         try {
             historyChart = new ApexCharts(host, options);
             historyChart.render().then(function () {
@@ -2312,12 +2405,49 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
             return;
         }
         liveChartView = next;
+        // A31 lock 10: mode switch clears drag-zoom.
+        if (typeof hpClearChartXZoom === 'function') {
+            hpClearChartXZoom('historyTimelineChart');
+        }
         updateLiveViewChrome();
         syncLiveViewUrl();
         renderLiveHistoryChart();
     }
 
+    /**
+     * A31: sync Phases checkboxes from localStorage; on change save + refit Y + re-render.
+     *
+     * @returns {void}
+     */
+    function bindPhasesSeriesCheckboxes() {
+        const root = document.getElementById('liveChartLegendPhases');
+        if (!root) {
+            return;
+        }
+        if (typeof hpApplyPhasesSeriesToDom === 'function') {
+            hpApplyPhasesSeriesToDom(root, phasesSeriesPrefs);
+        }
+        const inputs = root.querySelectorAll('input[data-hp-phase-series]');
+        for (let i = 0; i < inputs.length; i++) {
+            inputs[i].addEventListener('change', function () {
+                if (typeof hpReadPhasesSeriesFromDom === 'function') {
+                    phasesSeriesPrefs = hpReadPhasesSeriesFromDom(root);
+                }
+                if (typeof hpSavePhasesSeriesPrefs === 'function') {
+                    hpSavePhasesSeriesPrefs(phasesSeriesStorageKey, phasesSeriesPrefs);
+                }
+                // Force Y refit to visible series (A30 freeze otherwise keeps old domain).
+                liveYScale.fitted = null;
+                liveYScale.offset = 0;
+                if (liveChartView === 'phases') {
+                    renderLiveHistoryChart();
+                }
+            });
+        }
+    }
+
     updateLiveViewChrome();
+    bindPhasesSeriesCheckboxes();
     renderLiveHistoryChart();
 
     /**

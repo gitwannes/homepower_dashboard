@@ -1454,7 +1454,7 @@ if ($restartLabel !== '') {
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Marstek - <?= htmlspecialchars($pageTitle, ENT_QUOTES, 'UTF-8') ?></title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="../chart_yaxis.js?v=a30l"></script>
+    <script src="../chart_yaxis.js?v=a31b"></script>
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
 <main class="max-w-6xl mx-auto px-4 py-8 space-y-6">

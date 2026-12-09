@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseA-analytics.md ---
 # Phase A (continued) â Analytics UI + plant config
 
-**Status:** **A4**-**A30** Done. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-07 (**A30** Done / Last DoD — file ready to move offline)  
-**Product pointers:** [`docs/architecture.md`](../architecture.md) - `chart_yaxis.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
+**Status:** **A4**-**A31** Done. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
+**Last updated:** 2026-12-09 (**A31** Done / Last DoD — file ready to move offline)  
+**Product pointers:** [`docs/architecture.md`](../architecture.md) - `chart_yaxis.js` - `chart_phases_series.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
 
@@ -11,6 +11,7 @@
 
 | Id | Status | What |
 |---|---|---|
+| **A31** | Done | Phases series checkboxes + Grid total + keep drag-zoom + Reset view defaults. Product: [`docs/architecture.md`](../architecture.md) |
 | **A30** | Done | Chart window pill + Y-axis snap and arrows. Product: [`docs/architecture.md`](../architecture.md) |
 | **A29** | Done | bugfix: analytics.php graph load (P0/1/2/3/6). Product: [`docs/architecture.md`](../architecture.md) |
 | **A28** | Done | Raw Meter Registers: header timestamp badge. Product: [`docs/architecture.md`](../architecture.md) |
@@ -40,13 +41,60 @@
 | **A26** | Done | bugfix: purge WebBox +4h :00 clones; Virtual best-day yield + integer Y |
 | **A27** | Done | weather period avgs + Records (wind/module/rad) |
 
-**Parallel:** **A14**-**A30** + **A11** + **A23** all Done.
+**Parallel:** **A14**-**A31** + **A11** + **A23** all Done.
 
-**Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** unit-snap Y + arrows (Done 2026-12-07).
+**Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** unit-snap Y + arrows (Done 2026-12-07). **A31** Done: Phases series checkboxes + keep-zoom + Reset view defaults.
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-09 - close A31
+
+> close phase
+
+A31 closed. Last DoD docs audit: `architecture.md`, `README.md`, `roadmap.md`, `pipeline.md`, this file. Track A (A4–A31) fully Done — **manually move** `phaseA-analytics.md` to offline archive when ready (agent will not move it).
+
+### 2026-12-09 - A31 keep-zoom kickoff answers
+
+> 1: all apex graphs
+> 2: confirm
+
+Locks 9–10 written. Waiting `implement`.
+
+### 2026-12-09 - fold + kickoff A31 (keep drag-zoom)
+
+> when I drag my mouse over a graph to zoom-in and I adjust either the checkboxes (in "phases") or adjust the Y-axis (up/down arrows), the graph jumps back to the original zoom - can we keep that zoom?
+> fold into this phase, kickoff this
+
+Folded into **A31** (no new id). Kickoff open Qs below in A31 section. No product code until locks + `implement`.
+
+### 2026-12-09 - implement A31
+
+> Implement the plan as specified...
+
+Kickoff locks written into A31 section; product code follows. Note: plan-card chrome alone is not `implement` per Collaboration veto — operator later clarified; code was kept (no revert).
+
+### 2026-12-09 - kickoff A31 answers
+
+> 1: correct
+> 2: home & solar: same graphs as in the classic graph
+> Production / Consumption / Surplus: take only surplus (injected in net) for now
+> 3: 2B
+> 4: remember localstorage
+> 5 refit
+
+Locks: surfaces index+analytics Phases; Home/Solar = Classic; Surplus = max(0,-grid_net); localStorage; Y refit on toggle; Consumption/Production out.
+
+### 2026-12-08 - triage A31 (Phases series checkboxes)
+
+> triage:
+> checkboxes for all lines in phases (Sum/L1/L2/L3/Battery/SOC): turn the lines on/off (default: all on)
+> add these lines (checkboxes default off):
+> 	Home/Solar
+> 	Surplus/Consumption/Production
+
+Placed **A31** Parallel (letter A, after A30). Not a `bugfix`. No duplicate open item. Kickoff before code.
 
 ### 2026-12-07 - close A30
 
@@ -1705,6 +1753,45 @@ Sofie HAR showed `ajax=range` ~3.9 s TTFB blocking explorer. Shipped **P0/1/2/3/
 ### Verbatim
 
 See Verbatim inbox **2026-11-24 triage/kickoff/HAR/ship/close A29**.
+
+---
+
+## A31 — Phases chart: series checkboxes + optional derived lines
+
+**Status:** Done  
+**Product:** [`docs/architecture.md`](../architecture.md) (Phases checkboxes, Grid total, zoom stash, Reset view)
+
+### Done summary
+
+Phases legends are per-series checkboxes on index + analytics. Defaults: Grid total/L1/L2/L3/Battery/SOC on; Home/Solar/Surplus off. Surplus = net injection. `localStorage` prefs; Y refit on toggle; drag-zoom X kept across rebuilds (`chart_yaxis.js?v=a31b`); Analytics Reset view restores checkbox defaults. Label Grid total (= L1+L2+L3 net grid).
+
+### DoD
+
+- [x] Phases checkboxes on index + analytics with locked defaults
+- [x] Home/Solar/Surplus optional (default off); Surplus = net injection
+- [x] localStorage remember; Y refit on toggle
+- [x] Battery/SOC gated on data
+- [x] Docs: product pointer in `architecture.md`
+- [x] Label Sum → **Grid total**
+- [x] Keep drag-zoom across checkbox / Y-arrow (and Apex rebuilds) per locks 9–10
+- [x] Reset view restores Phases checkbox defaults (lock 11)
+- [x] Last DoD docs audit 2026-12-09
+
+### Locks (record)
+
+| # | Lock |
+|---|---|
+| 1–8 | Phases-only surfaces; defaults; Classic Home/Solar; Surplus=net injection; localStorage; Y refit; Battery/SOC gated; Grid total label |
+| 9–10 | Keep X zoom across Apex rebuilds; clear on window/mode/reload |
+| 11 | Reset view restores checkbox defaults |
+
+### Out of scope (A31)
+
+- Consumption / Production lines; checkboxes on non-Phases views; server-side prefs; Balance formula changes; zoom in `localStorage`
+
+### Verbatim
+
+See Verbatim inbox **2026-12-08 triage** + **2026-12-09 kickoff/implement/close**.
 
 ---
 

@@ -846,7 +846,7 @@ if (isset($_GET['ajax'])) {
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
-    <script src="chart_yaxis.js?v=a30l"></script>
+    <script src="chart_yaxis.js?v=a31b"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -1091,12 +1091,40 @@ if (isset($_GET['ajax'])) {
      * @param {function(): void} remount
      * @returns {void}
      */
+    /**
+     * A31: stash X zoom then destroy before rebuild.
+     *
+     * @param {string} chartKey
+     * @param {HTMLElement|null} host
+     * @returns {void}
+     */
+    function summaryBeforeRemount(chartKey, host) {
+        if (charts[chartKey]) {
+            if (typeof hpStashChartXZoom === 'function') {
+                hpStashChartXZoom(host || chartKey, charts[chartKey]);
+            }
+            charts[chartKey].destroy();
+            charts[chartKey] = null;
+        }
+        if (host) {
+            host.removeAttribute('data-hp-yscale-bound');
+        }
+    }
+
     function summaryApplyY(chartKey, host, options, kind, points, extra, remount) {
         const e = extra || {};
         const state = summaryYState(chartKey);
         const windowKey = e.windowKey || (chartKey + '|' + metric + '|' + bars + '|' + peakAgg);
+        // A31: clear X zoom when metric/period/data key changes; keep across Y-arrow remount.
+        if (state._hpZoomWindowKey && state._hpZoomWindowKey !== windowKey && typeof hpClearChartXZoom === 'function') {
+            hpClearChartXZoom(host || chartKey);
+        }
+        state._hpZoomWindowKey = windowKey;
         if (typeof hpPrepareSingleAxis === 'function') {
             hpPrepareSingleAxis(options, state, windowKey, kind, points, e);
+        }
+        if (typeof hpApplyStashedChartXZoom === 'function') {
+            hpApplyStashedChartXZoom(options, host || chartKey);
         }
         const prevRender = options._hpAfterRender;
         options._hpAfterRender = function () {
@@ -1115,7 +1143,7 @@ if (isset($_GET['ajax'])) {
                             remount();
                         }
                     }
-                });
+                }, charts[chartKey] || null);
             }
         };
     }
@@ -1323,7 +1351,7 @@ if (isset($_GET['ajax'])) {
      */
     function setBarChart(mode, categories, seriesData, name, expected) {
         const host = document.querySelector('#chart-' + mode);
-        if (charts[mode]) { charts[mode].destroy(); charts[mode] = null; }
+        summaryBeforeRemount(mode, host);
         const exp = Array.isArray(expected) ? expected : [];
         const hasExpected = exp.some((v) => v != null && Number(v) > 0);
         const series = [{ name: name, type: 'column', data: seriesData }];
@@ -1363,7 +1391,7 @@ if (isset($_GET['ajax'])) {
 
     function setYearStyleChart(chartKey, hostSel, data, expectedName) {
         const host = document.querySelector(hostSel);
-        if (charts[chartKey]) { charts[chartKey].destroy(); charts[chartKey] = null; }
+        summaryBeforeRemount(chartKey, host);
         // Settings all-zero (or empty): omit PVGIS line entirely — do not draw a flat 0.
         const expected = Array.isArray(data.expected) ? data.expected : [];
         const hasExpected = expected.some((v) => Number(v) > 0);
@@ -1557,7 +1585,7 @@ if (isset($_GET['ajax'])) {
      */
     function setVolumeBars(chartKey, hostSel, categories, values) {
         const host = document.querySelector(hostSel);
-        if (charts[chartKey]) { charts[chartKey].destroy(); charts[chartKey] = null; }
+        summaryBeforeRemount(chartKey, host);
         const label = metric === 'gas' ? 'Gas' : 'Water';
         const color = metric === 'gas' ? '#d97706' : '#06b6d4';
         const options = {
@@ -1588,7 +1616,7 @@ if (isset($_GET['ajax'])) {
      */
     function setGasDayArea(points) {
         const host = document.querySelector('#chart-day');
-        if (charts.day) { charts.day.destroy(); charts.day = null; }
+        summaryBeforeRemount('day', host);
         const options = {
             ...baseChartOptions,
             series: [{ name: 'Gas interval (m3)', data: points }],
@@ -1651,7 +1679,7 @@ if (isset($_GET['ajax'])) {
 
     function setGridBars(chartKey, hostSel, categories, importData, exportData) {
         const host = document.querySelector(hostSel);
-        if (charts[chartKey]) { charts[chartKey].destroy(); charts[chartKey] = null; }
+        summaryBeforeRemount(chartKey, host);
         const picked = gridSeries(importData, exportData);
         const options = {
             ...baseChartOptions,
@@ -1696,7 +1724,7 @@ if (isset($_GET['ajax'])) {
      */
     function setPeakBars(chartKey, hostSel, categories, peakData, yMaxKw) {
         const host = document.querySelector(hostSel);
-        if (charts[chartKey]) { charts[chartKey].destroy(); charts[chartKey] = null; }
+        summaryBeforeRemount(chartKey, host);
         const options = {
             ...baseChartOptions,
             series: [{ name: 'Capacity peak (kW)', data: peakData }],
