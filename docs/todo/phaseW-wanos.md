@@ -1,8 +1,8 @@
 # --- file: docs/todo/phaseW-wanos.md ---
 # Phase W — WanOS bridge
 
-**Status:** **W2 Done** 2026-11-06; **W1** open  
-**Last updated:** 2026-11-08 (**Ops8** host DNS close-out; W2 unchanged)  
+**Status:** **W2 Done** 2026-11-06; **W1** open; **W3** open (triaged 2026-12-09)  
+**Last updated:** 2026-12-09 (**W3** triage: bridge extension + W-budget cap write; placement after **W1**, before **B2g**)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · WanOS repo `docs/integration_power_bridge.md`
 
 ---
@@ -19,6 +19,7 @@ WanOS integration: **W1** Power → WanOS; **W2** WanOS → Power display bridge
 |---|---|---|
 | **W1** | open | Power → WanOS: `-daily` / raw opened / historical + display Power readings in WanOS (shared API key design from W2) |
 | **W2** | **Done** 2026-11-06 | WanOS → Power display bridge + Sensor readings / WebBox→Settings |
+| **W3** | open (triaged) | Bridge extension (WanOS → Power sauna telemetry) + W-budget cap write (Power → WanOS) + WanOS-repo entry. Section below. |
 
 ---
 
@@ -83,4 +84,52 @@ WanOS integration: **W1** Power → WanOS; **W2** WanOS → Power display bridge
 - [x] Operator close-out (**close W2** 2026-11-06)
 - [x] Mark Done in pipeline
 
-**Do not offline-archive this file yet** — **W1** still open.
+---
+
+## W3 — Bridge extension + W-budget cap write (+ WanOS entry) (open, triaged)
+
+**Status:** open (Sequence after **W1**, before **B2g**). Triaged 2026-12-09. No kickoff yet.  
+**Size:** L  
+**Cross-repo:** Power (`homepower_dashboard`) + WanOS (`wanos`). The WanOS-repo pipeline entry is not written from this repo.
+
+**Verbatim (2026-12-09, operator):**
+
+> W3 = bridge extension+W-budget cap write (+wanos entry)
+
+> cap to be built inside wanos: triage a subphase with 2 roads: 1 in homepower, 1 in wanos - we'll dig into this when we are kicking off that - for now: have the cap ready to transmit to wanos in that later phase
+
+### Contract (proposal for kickoff; not locked)
+
+**WanOS → Power (read, extend `/api/bridge/sensors`):**
+
+* `sauna_state`: active / inactive. Define **active** as the sauna element, not the 11001 circuit. The IR heater (750 W) shares the circuit and must not count against the sauna budget.
+* Real W (leak-subtracted).
+* 11001 energy counter, absolute Wh. Pull into the Power DB as its own series.
+* Learned element sum (`w_u + w_v + w_w`, 8424 W). Today it is admin-only at `/api/admin/analytics/element-power`; W3 must expose it to the bridge.
+
+**Not in the contract:** `mod_total`. It is not needed for the control loop; WanOS converts W to modulation internally. Optional later for diagnostics only.
+
+**Power → WanOS (write, new POST):**
+
+* Power budget in W, with a deadman TTL (refreshed each tick by Power).
+* WanOS converts W to modulation and clamps the PID `_max_output`, not a downstream clamp.
+* Cap clears automatically when `sauna_state` is inactive or the TTL expires.
+* Response acknowledges the applied cap and the resulting Real W. Do not add a separate `mod_total` pull.
+
+### Two roads (triage; detail at kickoff)
+
+* **Power road:** pull sauna telemetry into the DB; compute S_budget (see **B2g**); send the W budget.
+* **WanOS road:** new allowlist entries, POST endpoint with write scope for role `bridge` (currently GET-only), PID clamp with TTL, auto-clear on inactive. Plus the WanOS-repo pipeline entry.
+
+### Open for kickoff
+
+* TTL value and refresh cadence.
+* Write auth scope on role `bridge` (today GET-only).
+* Whether the 11001 Wh series is read live or from WanOS history.
+* How `sauna_state` distinguishes sauna from IR at the WanOS level.
+
+No product code until `kickoff W3` + `implement`.
+
+---
+
+**Do not offline-archive this file yet** — **W1** and **W3** still open.

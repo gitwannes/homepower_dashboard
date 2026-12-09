@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1**–**B1d** / **B2a**–**B2c** / **B4**–**B6** / **B99** Done. **B2d** coding (Option D filters + ΔSOC&lt;1%). **B2e** open (`Q1.x`–`Q5.x`, `Q6.1`–`Q6.2` still apply). **B3+** queued. **H5** Parallel.
+**Status:** **B1**–**B1d** / **B2a**–**B2d** / **B4**–**B6** / **B99** Done. **B2h** (filter UX) / **B2e** / **B2f** / **B2g** open. **B3+** queued. **H5** Parallel.
 
-**Last updated:** 2026-12-07 (**B2d** reopen implement)
+**Last updated:** 2026-12-09 (**B2d** close-out; triage **B2h**)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -25,8 +25,11 @@
 * [6f. B2a — Modbus force-charge probe CLI (Done)](#6f-b2a--modbus-force-charge-probe-cli-done)
 * [6g. B2b — Manual Force-Charge product (Done)](#6g-b2b--manual-force-charge-product-done)
 * [6h. B2c — Mode switch + status pane (Done)](#6h-b2c--mode-switch--status-pane-done)
-* [6i. B2d — Charge-cycle history table (reopened)](#6i-b2d--charge-cycle-history-table-reopened)
+* [6i. B2d — Charge-cycle history table (Done)](#6i-b2d--charge-cycle-history-table-done)
+* [6i2. B2h — Charge-cycle filter UX (open, triaged)](#6i2-b2h--charge-cycle-filter-ux-open-triaged)
 * [6j. B2e — Policy engine remainder (open)](#6j-b2e--policy-engine-remainder-open)
+* [6k. B2f — Discharge probe + watchdog revert (open, triaged)](#6k-b2f--discharge-probe--watchdog-revert-open-triaged)
+* [6l. B2g — Budget + peak modes + force-capped submode (open, triaged)](#6l-b2g--budget--peak-modes--force-capped-submode-open-triaged)
 * [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
 * [8. B4 — Pack round-trip loss / rendement (Done)](#8-b4--pack-round-trip-loss--rendement-done)
 * [9. B5 — Force-charge W steps + Pack rate / endurance (Done)](#9-b5--force-charge-w-steps--pack-rate--endurance-done)
@@ -37,7 +40,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2c** / **B4**–**B6** / **B99** / **A30** (Done) → **B2d** (reopened; ahead of **W1**) → `W1` → **B2e** → `B3+` → `Ops7`. Parallel: **H5**.
+**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** / **A30** / **A31** (Done) → **B2h** → **B2f** → `W1` → **B2e** → `W3` → **B2g** → `B3+` → `Ops7`. Parallel: **H5**.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -49,8 +52,11 @@
 | **B2a** | **Done** 2026-12-06 | Probe CLI + dual capture; Q6.4 write map; Q1.3 stays charging. Ops: [`probe_control.md`](../../marstek/probe_control.md). |
 | **B2b** | **Done** 2026-12-06 | Force-charge product. Product: [`architecture.md`](../architecture.md) § Marstek · [`deploy.md`](../deploy.md). |
 | **B2c** | **Done** 2026-12-07 | `/marstek` mode switch + status/pack/technical restructure; RTE cap; open-day Homepower delta; Work mode in Technical. Product: [`architecture.md`](../architecture.md). |
-| **B2d** | coding | Reopen **B2d.15–17** (Option D filters; ΔSOC&lt;1% discard + cleanup). |
+| **B2d** | **Done** 2026-12-09 | Charge-cycle history + Option D filters + ΔSOC&lt;1%. Product: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md). |
+| **B2h** | open (triaged) | Edit / refine Charge cycles table filters on `/marstek`. Section 6i2. |
 | **B2e** | open | Prior **B2** body: Peak Guard / Heavy-Load / BMS cal + remaining Q4.2 states (design locks `Q1`–`Q5` / `Q6.1`–`Q6.2`). |
+| **B2f** | open (triaged) | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death. Section 6k. |
+| **B2g** | open (triaged) | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped). Section 6l. |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 | **B4** | **Done** 2026-12-06 | Pack lifetime lost + RTE on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
 | **B5** | **Done** 2026-12-06 | Force W ±500; Pack %/h + endurance. Product: [`architecture.md`](../architecture.md) § Marstek. |
@@ -463,40 +469,64 @@ Index live battery Done in B1; analytics/summary/top-n → **B1b** (also Done).
 
 ---
 
-## 6i. B2d — Charge-cycle history table (reopened)
+## 6i. B2d — Charge-cycle history table (Done)
 
-**Status:** coding 2026-12-07 — reopen **B2d.15–17** implemented; await smoke / `close B2d`.  
+**Status:** **Done** **2026-12-09** (Last DoD; operator `close phase`).  
 **Size:** M  
 **Product home:** [`docs/architecture.md`](../architecture.md) § Marstek · [`docs/deploy.md`](../deploy.md).
 
-### Shipped (initial 2026-12-07 + reopen)
+### Shipped summary
 
-* Durable `marstek_charge_cycles`; poller open/close; &lt;60 s discard; **ΔSOC &lt;1% discard at close** (**B2d.17**); 1-year prune; page `max-w-6xl`.
-* `/marstek` Charge cycles: **Option D** filters (global search + typed column filters) + in-progress + 100/page.
-* Backfill: `helpers/migrate_b2d_charge_cycles.py`. Purge low ΔSOC: `helpers/migrate_b2d_purge_low_soc_delta_cycles.py` (`--apply` to delete; default dry-run).
-* Locks **B2d.1–B2d.17**.
+* Durable `marstek_charge_cycles` in `meter_history.db`; poller open/close on Charge↔Hold/Discharge; discard &lt;60 s **or** ΔSOC &lt;1% at close; 1-year prune; abandon open on restart.
+* `/marstek` Charge cycles pane (`max-w-6xl`): in-progress above table; closed newest-first; 100/page; **Option D** filters (global search + typed columns); `ajax=cycles`.
+* One-shot: `helpers/migrate_b2d_charge_cycles.py` (backfill; gates match live); `helpers/migrate_b2d_purge_low_soc_delta_cycles.py` (ΔSOC&lt;1% purge). Filter UX polish → **B2h**.
 
-### Verbatim (operator) — reopen 2026-12-07
+### Delivery locks (record)
 
-> reopen B2d: add:
-> - filter on all columns: give proposal
-> - give oneoff script to remove all entries with SOC &lt;1% and change code so that SOC &lt;1% is not logged
+**B2d.1–B2d.17** (incl. Option D **B2d.15**, purge **B2d.16**, ΔSOC discard **B2d.17**).
 
-### Reopen locks (operator 2026-12-07)
+### DoD (Last)
 
-| Id | Lock |
-| :--- | :--- |
-| **B2d.15** | **Option D** = global search (**A**) **+** typed filters per column (**C**) on closed cycles. Typed: Start/End from–to; Elapsed min/max; Reason select; End cause select; SOC start/end/Δ min/max; Δ rem/Δ use min/max; max import min/max; avg + max charge W min/max; peak 15m min/max; Force goal/setpoint min/max + intent id. Global `q`: case-insensitive substring across displayed text fields. Server-side `ajax=cycles`; in-progress unfiltered; Clear filters; page reset to 0 on change; empty = no constraint; keep 100/page. |
-| **B2d.16** | One-shot cleanup script deletes rows with `soc_delta IS NOT NULL AND soc_delta &lt; 1`. Support `--dry-run`. NAS via `run_python.sh`. |
-| **B2d.17** | **ΔSOC &lt; 1% only** (not absolute SOC endpoints). At cycle **close** / backfill finalize: if `soc_delta &lt; 1`, **discard** the row like the &lt;60 s rule. Open may still create a transient open row; it must not become a kept closed cycle. |
+* [x] Product docs match shipped (`architecture.md` / `deploy.md` / `roadmap.md` / `pipeline.md`).
+* [x] Pipeline **Done**; Sequence clear of **B2d**.
+* [x] Phase section trimmed to delivery record + product pointer.
+* [x] Operator accepted via `close phase`.
+* [ ] Migrator delete — **await explicit operator confirmation** (both sites migrated; scripts still in repo until you say delete).
 
-No product code until `implement`.
+### Verbatim (operator) — intake / reopen 2026-12-07
+
+> table with every charge-cycle start-end and the reason why…
+> reopen B2d: filter on all columns… oneoff script… SOC &lt;1%…
+
+---
+
+## 6i2. B2h — Charge-cycle filter UX (open, triaged)
+
+**Status:** open (Sequence **#1**, ahead of **B2f**). Triaged 2026-12-09. No kickoff yet.  
+**Size:** S (triage)  
+**Depends on:** **B2d** Done (Option D filters shipped).
+
+### Verbatim (operator) — intake 2026-12-09
+
+> close phase - triage another phase for editing filters on this table
+
+### Scope (placement only — design at kickoff)
+
+* Edit / refine the Charge cycles **filters** UI and/or behaviour on `/marstek` (built in **B2d.15** Option D).
+* Exact UX changes (which controls, layout, defaults, URL persistence, etc.) locked at **`kickoff B2h`**.
+
+### Out of scope (unless kickoff expands)
+
+* New cycle metrics / detection rules (that stays B2d product + **B2e** policy).
+* Discharge probe / budget modes (**B2f** / **B2g**).
+
+No product code until `kickoff B2h` + `implement`.
 
 ---
 
 ## 6j. B2e — Policy engine remainder (open)
 
-**Status:** open (Sequence after **B2d**)  
+**Status:** open (Sequence after **W1** unless reordered)  
 **Size:** L  
 **Id note:** Operator ordered expand slice “B2c” = prior **B2** body → **B2e**. Design locks `Q1.x`–`Q5.x`, `Q6.1`–`Q6.2` remain authoritative here.
 
@@ -507,6 +537,85 @@ No product code until `implement`.
 * Was the single Sequence row **B2** before the 2026-12-07 expand.
 
 No product code until `kickoff B2e` + `implement` (after **W1** unless operator reorders).
+
+---
+
+## 6k. B2f — Discharge probe + watchdog revert (open, triaged)
+
+**Status:** open (Sequence after **B2h**, before **W1**). Triaged 2026-12-09. No kickoff yet.  
+**Size:** S (probe) + M (watchdog subphases)  
+**Id note:** Operator order 2026-12-09 was `B3`. `B3` is taken by queued **B3+** and `B4` is Done, so the operator confirmed re-lettering to **B2f** (2026-12-09).
+
+**Verbatim (2026-12-09, operator):**
+
+> B3 = discharge probe+watchdog event
+
+> triage all watchdog tasks as subphase
+
+### Verified facts (2026-12-09, operator DB query)
+
+* Native discharge: `MIN(ac_power_w)` = **-2492 W** over 11,479 samples where `ac_power_w < 0` (`marstek_samples_1s`).
+* The same -2492 W floor appears in SOC bands 10–60%. No discharge sample exists at SOC 70–100%.
+* **Not yet proven:** forced discharge write path (`42010=2` / `42021`). Native discharge does not prove that path.
+
+### Scope (subphases; design locked at kickoff)
+
+* **B2f.1** Discharge probe CLI (mirror B2a): `42000=0x55AA`, `42010=2`, `42021=W` steps, read back `30006` and SOC; stop with `42010=0`; restore `43000=1`.
+* **B2f.2** Close the SOC 70–100% gap (sample max discharge at high SOC).
+* **B2f.3** Persist forced-state intent before any forced write so the watchdog knows what to revert.
+* **B2f.4** Watchdog revert when the poller is dead or its heartbeat is stale: restore `43000=1` and `42010=0`. Runs in `marstek/watchdog.sh` (DSM minute task, see H2). It must work with the poller down.
+* **B2f.5** Poller SIGTERM / SIGINT handler: revert Modbus state on clean exit.
+* **B2f.6** Watchdog self-test: kill poller in a test window; verify revert and restart within the watchdog cadence (1 min).
+
+### Open for kickoff
+
+* Probe method for SOC 70–100% (needs a high-SOC state or a controlled test).
+* Whether revert runs from `watchdog.sh` only or also from the poller on startup.
+
+No product code until `kickoff B2f` + `implement`.
+
+---
+
+## 6l. B2g — Budget + peak modes + force-capped submode (open, triaged)
+
+**Status:** open (Sequence after **W3**, before `B3+`). Triaged 2026-12-09. No kickoff yet.  
+**Size:** L  
+**Id note:** Operator order 2026-12-09 was `B4`. `B4` is Done, so the operator confirmed re-lettering to **B2g** and keeping it separate from **B2e** (2026-12-09).
+
+**Verbatim (2026-12-09, operator):**
+
+> B4 = budget + peak modes + force-capped submode
+
+> Top-level structure for the /marstek mode bar: Native (default: Self Consumption, Modbus released) / Peak shaving / Auto / Sauna prep / Force charge (manual goal SOC; charge capped by the same quarter budget). Battery state derived each tick: CHARGE | DISCHARGE | HOLD | NATIVE.
+
+### Verified inputs (2026-12-09)
+
+* Sauna learned element sum **8424 W** (`w_u + w_v + w_w`, WanOS). Passed in via **W3**. Not kWh.
+* Battery max discharge **2492 W** (see 6k). Planning value is 2.5 kW.
+* Standby baseline: planned as mean of nightly medians of house load, 01:00–05:00 local, over the last 20 nights. House load = solar + P1 − battery (charge positive; same definition as `logger.py`). Confirm the 20-night data exists on the NAS at kickoff.
+* Planning ceiling: T = 8424 + S − 2492. S = 320 W gives about 6.25 kW.
+* Sauna pre-charge: 1 h 20 min heat-up at 2.5 kW shave needs about 3.3 kWh, which is about 77% SOC on a 5.12 kWh pack with a 12% floor.
+
+### Scope (triage only; decisions at kickoff)
+
+* Mode bar: Native (default) and Peak shaving with submodes Auto, Sauna prep, Force charge (force moves under Peak shaving, a UI and behaviour change).
+* Quarter budget arbiter: planned T above, and a live cap formula. Proposal, not locked: S_budget = T + B_avail − H_nonsauna, where B_avail = 2.5 kW when SOC ≥ reserve, otherwise 0, and S_budget is clamped to [0, 8424 W].
+* Derived battery state: CHARGE | DISCHARGE | HOLD | NATIVE.
+* Force charge sub-mode: charge capped by the quarter budget.
+* Sauna cap write to WanOS: delivered via **W3** (budget in W, WanOS converts to modulation).
+
+### Boundary with B2e (open)
+
+* **B2e** keeps Peak Guard / Heavy-Load / BMS calibration and the remaining Q4.2 states.
+* **B2g** owns the budget arbiter, mode bar, and the Auto / Sauna prep / Force submodes. Where Peak Guard overlaps the submodes, the boundary is decided at kickoff.
+
+### Open for kickoff
+
+* Confirm the budget formula and the SOC reserve value.
+* Confirm the standby window and statistic (mean of nightly medians vs other).
+* Confirm the B2e / B2g boundary above.
+
+No product code until `kickoff B2g` + `implement`.
 
 ---
 
