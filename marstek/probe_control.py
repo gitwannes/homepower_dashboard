@@ -10,6 +10,10 @@ Usage (ASCII):
   /volume1/web/run_python.sh marstek/probe_control.py failsafe-arm
   /volume1/web/run_python.sh marstek/probe_control.py charge-soc --goal 50
   /volume1/web/run_python.sh marstek/probe_control.py revert
+  /volume1/web/run_python.sh marstek/probe_control.py discharge --export-guard-w 50
+
+B2f.1 discharge: refuses unless watchdog.sh pause covers the whole probe.
+Run ./watchdog.sh pause <minutes> first, then resume after the probe.
 
 Primary control path (community Venus E / Duravolt): RS485 enable + force
 mode/charge setpoint (42000 / 42010 / 42020). Do not also drive 43000.
@@ -18,14 +22,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import sqlite3
 import sys
+import threading
 import time
 import traceback
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from collections import deque
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -47,6 +54,48 @@ _W_REL_TOL = 0.35
 # Goal SOC bounds shared with B2b product locks.
 _SOC_MIN = 40.0
 _SOC_MAX = 95.0
+
+# B2f.1 discharge probe (operator locks 2026-12-09, docs/todo/phaseB-battery.md).
+# Steps are 500 / 1000 / 2000 W only (2500 W dropped: sauna not used in tests).
+DISCHARGE_STEPS_W: Tuple[int, ...] = (500, 1000, 2000)
+# Setpoint stays this far below measured house load (house = solar + grid - battery).
+DISCHARGE_MARGIN_W = 100
+# Setpoint changes (both directions) are limited to this many W per period.
+DISCHARGE_RAMP_MAX_W = 500
+DISCHARGE_RAMP_PERIOD_S = 10.0
+# Start gate and abort floor (hardware floor is 12 %).
+DISCHARGE_SOC_START_PCT = 25.0
+DISCHARGE_SOC_ABORT_PCT = 20.0
+# Without P1 the export guard is blind: abort after this many consecutive misses.
+DISCHARGE_P1_FAIL_LIMIT = 3
+# P1 reader thread refresh period. A value older than the stale limit counts as a miss.
+P1_READER_PERIOD_S = 1.0
+DISCHARGE_P1_STALE_S = 3.0
+# Guard reads only the battery power block (30001+) and SOC (34002) on most ticks.
+DISCHARGE_GUARD_CHUNKS: Tuple[Tuple[int, int, bool], ...] = tuple(
+    c for c in registers.READ_CHUNKS if c[0] in (30001, 34002)
+)
+# One full probe read (logging) every this many ticks; the rest use the guard chunks.
+DISCHARGE_FULL_READ_EVERY = 10
+# Pre-flight: wait this long for a P1 value before refusing to arm.
+DISCHARGE_GATE_P1_WAIT_S = 5.0
+# The pause window must outlast the planned probe by this margin.
+DISCHARGE_PAUSE_MARGIN_S = 120.0
+# Setpoint is quantized to this step (cap jitter still moves it one step at a time).
+DISCHARGE_QUANT_W = 50
+# The hold timer runs while the setpoint is within this many W of the cap. A 50 W cap
+# wobble (run 15) must not restart a 60 s hold. Safety is unaffected: the guard checks every tick.
+DISCHARGE_HOLD_BAND_W = 100
+# House-load estimate: rolling median over this window (s), and minimum samples before a cap decision.
+# Rises use the median (noise filter); drops use the raw estimate, so a load drop is followed at once.
+DISCHARGE_HOUSE_WINDOW_S = 20.0
+DISCHARGE_HOUSE_MIN_SAMPLES = 5
+# Extra time allowed per step beyond ramp + hold before the step aborts.
+DISCHARGE_STEP_SLACK_S = 120.0
+
+# Shared with poller.py / watchdog.sh / failsafe_revert.py (same keys, same meaning).
+FORCED_STATE_KEY = "marstek_forced_state"
+PAUSE_PATH = os.path.join(_SCRIPT_DIR, "watchdog.pause")
 
 
 def _log(msg: str) -> None:
@@ -118,10 +167,10 @@ def _ensure_connected(client: ModbusTcpClient) -> None:
         client.connect()
 
 
-def _read_bucket(client: ModbusTcpClient) -> Dict[int, int]:
-    """Soft-fail probe read plan into addr->raw map."""
+def _read_chunks(client: ModbusTcpClient, chunks: Tuple[Tuple[int, int, bool], ...]) -> Dict[int, int]:
+    """Soft-fail read of (start, count, required) chunks into addr->raw map."""
     bucket: Dict[int, int] = {}
-    for start, count, required in registers.PROBE_READ_CHUNKS:
+    for start, count, required in chunks:
         try:
             _ensure_connected(client)
             regs = client.read_holding_registers(start, count)
@@ -138,6 +187,11 @@ def _read_bucket(client: ModbusTcpClient) -> Dict[int, int]:
         for i, raw in enumerate(regs):
             bucket[start + i] = int(raw) & 0xFFFF
     return bucket
+
+
+def _read_bucket(client: ModbusTcpClient) -> Dict[int, int]:
+    """Full probe read plan (logging/analysis) into addr->raw map."""
+    return _read_chunks(client, registers.PROBE_READ_CHUNKS)
 
 
 def _decode(bucket: Dict[int, int], p1_grid_w: Optional[int]) -> Dict[str, Any]:
@@ -181,6 +235,49 @@ def _charge_looks_ok(commanded_w: float, battery_w_l6: Optional[float]) -> Tuple
     return True, f"batt_l6={battery_w_l6:.0f}W vs cmd={commanded_w:.0f}W"
 
 
+class P1Reader:
+    """B2f.1 latency fix: polls P1 in a background thread.
+
+    The export guard reads the latest cached value, so a slow P1 fetch cannot delay
+    the guard check. A value older than DISCHARGE_P1_STALE_S is reported as None.
+    """
+
+    def __init__(self, p1_ip: str, period_s: float = P1_READER_PERIOD_S) -> None:
+        self._ip: str = p1_ip
+        self._period: float = float(period_s)
+        self._lock = threading.Lock()
+        self._value: Optional[int] = None
+        self._ts: float = 0.0
+        self._halt = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="p1-reader", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._halt.set()
+        # Bounded join: the HTTP fetch has its own 2.5 s timeout.
+        self._thread.join(timeout=self._period + 5.0)
+
+    def latest(self) -> Optional[int]:
+        """Latest P1 watts, or None when unknown or stale."""
+        with self._lock:
+            if self._value is None or (time.time() - self._ts) > DISCHARGE_P1_STALE_S:
+                return None
+            return self._value
+
+    def _run(self) -> None:
+        while not self._halt.is_set():
+            t0 = time.time()
+            value = _fetch_p1_w(self._ip)
+            with self._lock:
+                self._value = value
+                self._ts = time.time()
+            wait_s = self._period - (time.time() - t0)
+            if wait_s > 0:
+                self._halt.wait(wait_s)
+
+
 class ProbeSession:
     """One connected probe session with capture + optional auto-revert."""
 
@@ -197,6 +294,8 @@ class ProbeSession:
         self.p1_ip = p1_ip
         self.interval_s = max(0.2, float(interval_s))
         self.leave_forced = bool(leave_forced)
+        # Optional P1 source (discharge uses the P1Reader cache). None = fetch inline.
+        self.p1_source: Optional[Callable[[], Optional[int]]] = None
         self.step = "init"
         self.commanded_w: Optional[float] = None
         self._stop = False
@@ -207,11 +306,12 @@ class ProbeSession:
     def request_stop(self) -> None:
         self._stop = True
 
-    def sample(self, step: Optional[str] = None) -> Dict[str, Any]:
+    def sample(self, step: Optional[str] = None, fast: bool = False) -> Dict[str, Any]:
+        """One sample. fast=True reads only the guard chunks (battery power, SOC)."""
         if step:
             self.step = step
-        bucket = _read_bucket(self.client)
-        p1 = _fetch_p1_w(self.p1_ip)
+        bucket = _read_chunks(self.client, DISCHARGE_GUARD_CHUNKS) if fast else _read_bucket(self.client)
+        p1 = self.p1_source() if self.p1_source is not None else _fetch_p1_w(self.p1_ip)
         decoded = _decode(bucket, p1)
         self.capture.add_sample(self.step, self.commanded_w, decoded, bucket)
         return decoded
@@ -440,6 +540,398 @@ def cmd_revert(session: ProbeSession) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# B2f.1 discharge probe: pure helpers (unit-testable, no I/O).
+# ---------------------------------------------------------------------------
+def house_load_w(solar_w: float, p1_grid_w: float, battery_w_l6: float) -> float:
+    """Raw house-load estimate: house = solar + grid - battery.
+
+    battery_w_l6 is L6 signed (charge positive), so a discharge (negative) adds to house load.
+    """
+    return float(solar_w) + float(p1_grid_w) - float(battery_w_l6)
+
+
+class HouseLoadWindow:
+    """Rolling median of the raw house-load estimate (B2f.1).
+
+    Smooths cap jitter from solar staleness and P1 / battery read skew. Each sample is
+    stamped with the time it was taken; samples older than window_s are dropped.
+    """
+
+    def __init__(self, window_s: float, min_samples: int) -> None:
+        """Create an empty window; median() returns None until min_samples are held."""
+        self._window_s: float = float(window_s)
+        self._min_samples: int = int(min_samples)
+        self._items: Deque[Tuple[float, float]] = deque()
+
+    def add(self, ts: float, value_w: float) -> None:
+        """Record one raw house-load sample taken at ts (epoch seconds)."""
+        self._items.append((float(ts), float(value_w)))
+        self._prune(float(ts))
+
+    def median(self, now: float) -> Optional[float]:
+        """Median of the samples inside the window, or None if too few are held."""
+        self._prune(float(now))
+        if len(self._items) < self._min_samples:
+            return None
+        vals: List[float] = sorted(v for _, v in self._items)
+        n = len(vals)
+        mid = n // 2
+        if n % 2:
+            return vals[mid]
+        return (vals[mid - 1] + vals[mid]) / 2.0
+
+    def _prune(self, now: float) -> None:
+        """Drop samples older than the window."""
+        cutoff = now - self._window_s
+        while self._items and self._items[0][0] < cutoff:
+            self._items.popleft()
+
+
+def ramp_next_w(current_w: int, desired_w: int, max_delta_w: int) -> int:
+    """Move current toward desired by at most max_delta_w, in either direction."""
+    delta = int(desired_w) - int(current_w)
+    if abs(delta) <= max_delta_w:
+        return int(desired_w)
+    return int(current_w) + (max_delta_w if delta > 0 else -max_delta_w)
+
+
+def ramp_time_s(from_w: int, to_w: int) -> float:
+    """Seconds needed to ramp between two setpoints at the configured limit."""
+    if int(from_w) == int(to_w):
+        return 0.0
+    steps = math.ceil(abs(int(to_w) - int(from_w)) / float(DISCHARGE_RAMP_MAX_W))
+    return float(steps) * DISCHARGE_RAMP_PERIOD_S
+
+
+def plan_duration_s(steps_w: Tuple[int, ...], hold_s: float) -> float:
+    """Planned probe length: ramp + hold per step, then ramp down to zero."""
+    total = 0.0
+    prev = 0
+    for target in steps_w:
+        total += ramp_time_s(prev, int(target)) + float(hold_s)
+        prev = int(target)
+    return total + ramp_time_s(prev, 0)
+
+
+def export_breach(p1_grid_w: Optional[int], guard_w: int) -> bool:
+    """Grid export is negative (P1 import positive). Breach when export exceeds guard_w."""
+    return p1_grid_w is not None and int(p1_grid_w) < -int(guard_w)
+
+
+class _DischargeAbort(Exception):
+    """Safety abort: the probe reverts to Self Consumption and logs the reason."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason: str = reason
+
+
+# ---------------------------------------------------------------------------
+# B2f.1 discharge probe: I/O helpers (pause flag, forced-state record, solar).
+# ---------------------------------------------------------------------------
+def _pause_expiry() -> float:
+    """Epoch expiry from watchdog.pause, or 0.0 when no pause flag is set."""
+    try:
+        with open(PAUSE_PATH, "r", encoding="ascii", errors="replace") as fh:
+            return float(int(fh.read().strip()))
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _forced_state_raw(meter_db: str) -> Optional[str]:
+    """Raw marstek_forced_state value from app_settings, or None when absent."""
+    conn = sqlite3.connect(meter_db, timeout=10)
+    try:
+        row = conn.execute(
+            "SELECT value FROM app_settings WHERE key = ?", (FORCED_STATE_KEY,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return None if row is None else str(row[0])
+
+
+def _write_forced_discharge_record(meter_db: str, discharge_w: int) -> None:
+    """Persist kind=force_discharge BEFORE the first discharge write.
+
+    A crash after this point is reverted by watchdog failsafe or poller startup reconcile.
+    """
+    record: Dict[str, Any] = {
+        "kind": "force_discharge",
+        "intent_id": None,
+        "charge_w": None,
+        "discharge_w": int(discharge_w),
+        "ts": int(time.time()),
+        "pid": os.getpid(),
+    }
+    conn = sqlite3.connect(meter_db, timeout=10)
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (FORCED_STATE_KEY, json.dumps(record)),
+            )
+    finally:
+        conn.close()
+
+
+def _clear_forced_state_db(meter_db: str) -> None:
+    """Delete the forced-state record. Call only after a verified revert."""
+    conn = sqlite3.connect(meter_db, timeout=10)
+    try:
+        with conn:
+            conn.execute("DELETE FROM app_settings WHERE key = ?", (FORCED_STATE_KEY,))
+    finally:
+        conn.close()
+
+
+def _latest_solar_w(meter_db: str) -> int:
+    """Latest logger solar_power (W), same source as poller._latest_solar_w.
+
+    Missing solar counts as 0 (poller parity). A low house estimate lowers the
+    cap, so this errs toward less discharge, not more export.
+    """
+    conn = sqlite3.connect(meter_db, timeout=10)
+    try:
+        row = conn.execute(
+            "SELECT solar_power FROM readings ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None or row[0] is None:
+        return 0
+    return int(row[0])
+
+
+# ---------------------------------------------------------------------------
+# B2f.1 discharge probe: stepped run.
+# ---------------------------------------------------------------------------
+def _discharge_step(
+    session: ProbeSession,
+    meter_db: str,
+    target_w: int,
+    hold_s: float,
+    guard_w: int,
+    pause_end: float,
+    state: Dict[str, Any],
+) -> bool:
+    """Ramp the setpoint toward min(target, cap), then hold it.
+
+    The cap uses the rolling median for rises and the raw estimate for drops (state["house"]).
+    The hold timer runs while the setpoint is within DISCHARGE_HOLD_BAND_W of the cap.
+    Returns True when the step completed. For target > 0, returns False when the
+    cap leaves no headroom (desired 0), so the caller skips that step. For
+    target 0 (ramp-down), returns True once the setpoint reaches 0.
+    Raises _DischargeAbort on any safety condition.
+    """
+    session.step = f"discharge_{target_w}W"
+    budget_s = ramp_time_s(int(state["sp"]), int(target_w)) + hold_s + DISCHARGE_STEP_SLACK_S
+    deadline = time.time() + budget_s
+    hold_started: Optional[float] = None
+    p1_misses = 0
+    step_t0 = time.time()
+    ticks = 0
+    while True:
+        now = time.time()
+        ticks += 1
+        if session._stop:
+            raise _DischargeAbort("stop requested")
+        if pause_end and now >= pause_end:
+            raise _DischargeAbort("maintenance pause expired during probe")
+        if now > deadline:
+            raise _DischargeAbort(f"step {target_w}W exceeded its time budget")
+
+        # Full read on tick 1 and every DISCHARGE_FULL_READ_EVERY ticks; guard chunks otherwise.
+        full_tick = (ticks % DISCHARGE_FULL_READ_EVERY) == 1
+        d = session.sample(fast=not full_tick)
+        soc = d.get("soc_pct")
+        if soc is None:
+            raise _DischargeAbort("SOC unknown")
+        if float(soc) <= DISCHARGE_SOC_ABORT_PCT:
+            raise _DischargeAbort(f"SOC {soc} at or below abort floor {DISCHARGE_SOC_ABORT_PCT}")
+
+        p1 = d.get("p1_grid_w")
+        if p1 is None:
+            p1_misses += 1
+            if p1_misses >= DISCHARGE_P1_FAIL_LIMIT:
+                raise _DischargeAbort("P1 unreadable; export guard blind")
+        else:
+            p1_misses = 0
+        if export_breach(p1, guard_w):
+            raise _DischargeAbort(f"export breach: P1 {p1} W beyond guard {guard_w} W")
+
+        current = int(state["sp"])
+        desired = current
+        known = False
+        if p1 is not None and d.get("battery_w_l6") is not None:
+            try:
+                solar = _latest_solar_w(meter_db)
+            except sqlite3.Error as exc:
+                raise _DischargeAbort(f"solar read failed: {exc}")
+            house_w = house_load_w(float(solar), float(p1), float(d["battery_w_l6"]))
+            window: HouseLoadWindow = state["house"]
+            window.add(now, house_w)
+            smoothed = window.median(now)
+            if smoothed is not None:
+                # Drops follow the raw estimate (min), so a load drop lowers the cap at once.
+                # Rises need the rolling median to confirm, so one noisy sample cannot raise it.
+                cap = min(house_w, smoothed) - DISCHARGE_MARGIN_W
+                quant = int(math.floor(cap / DISCHARGE_QUANT_W)) * DISCHARGE_QUANT_W
+                desired = max(0, min(int(target_w), quant))
+                known = True
+
+        if desired != current and (now - float(state["last_change"])) >= DISCHARGE_RAMP_PERIOD_S:
+            new_sp = ramp_next_w(current, desired, DISCHARGE_RAMP_MAX_W)
+            session.write_reg(
+                registers.REG_FORCE_DISCHARGE_W,
+                new_sp,
+                f"discharge setpoint {new_sp}W (step {target_w}W, cap-desired {desired}W)",
+            )
+            state["sp"] = new_sp
+            state["last_change"] = now
+            # Commanded power uses L6 sign: discharge is negative.
+            session.commanded_w = -float(new_sp)
+
+        sp_now = int(state["sp"])
+        if known and desired <= 0:
+            # No headroom: the setpoint must be exactly 0 (no band near zero, or a skipped
+            # step could leave residual discharge). Ramp-down (target 0) completes here.
+            if sp_now == desired:
+                return int(target_w) <= 0
+            hold_started = None
+        elif known and abs(sp_now - desired) <= DISCHARGE_HOLD_BAND_W:
+            # Hold timer runs inside the band; cap wobble within the band does not restart it.
+            if hold_started is None:
+                hold_started = now
+            if now - hold_started >= hold_s:
+                state["capped"] = desired < int(target_w)
+                # Average loop time: shows whether Modbus reads still dominate the guard latency.
+                state["loop_avg_s"] = (time.time() - step_t0) / float(max(1, ticks))
+                return True
+        else:
+            # Outside the band, or no decision this tick (P1 / battery / window not ready).
+            hold_started = None
+        # Sleep only the rest of the period, so the tick costs max(interval, read time).
+        wait_s = session.interval_s - (time.time() - now)
+        if wait_s > 0:
+            time.sleep(wait_s)
+
+
+def _revert_and_verify_discharge(session: ProbeSession, meter_db: str) -> bool:
+    """Revert to Self Consumption, read back, clear the record only when verified."""
+    session.step = "discharge_revert"
+    try:
+        session.revert_self_consumption()
+    except ModbusTcpError as exc:
+        session.event("fail", f"revert write failed: {exc}; forced-state record kept")
+        return False
+    try:
+        bucket = _read_bucket(session.client)
+    except (ModbusTcpError, OSError) as exc:
+        session.event("fail", f"readback failed: {exc}; forced-state record kept")
+        return False
+    checks: Dict[str, Tuple[Optional[int], int]] = {
+        "42010 force_mode": (bucket.get(registers.REG_FORCE_MODE), registers.FORCE_MODE_STOP),
+        "42021 discharge_w": (bucket.get(registers.REG_FORCE_DISCHARGE_W), 0),
+        "42000 rs485": (bucket.get(registers.REG_RS485_CONTROL), registers.RS485_DISABLE),
+        "43000 work_mode": (bucket.get(registers.REG_WORK_MODE), 1),
+    }
+    bad = [f"{name}={got} (want {want})" for name, (got, want) in checks.items() if got != want]
+    if bad:
+        session.event("fail", "readback mismatch: " + "; ".join(bad) + "; forced-state record kept")
+        return False
+    _clear_forced_state_db(meter_db)
+    session.event("pass", "revert verified; forced-state record cleared")
+    return True
+
+
+def cmd_discharge(
+    session: ProbeSession,
+    meter_db: str,
+    steps_w: Tuple[int, ...],
+    hold_s: float,
+    guard_w: int,
+    pause_end: float,
+) -> int:
+    """Stepped forced discharge: ramp limit, house-load cap, export guard (B2f.1).
+
+    Abort paths revert immediately (no ramp-down). Normal end ramps down to 0, then reverts.
+    """
+    session.step = "discharge_gate"
+    d0 = session.sample()
+    soc0 = d0.get("soc_pct")
+    if soc0 is None or float(soc0) < DISCHARGE_SOC_START_PCT:
+        session.event("fail", f"start gate: soc={soc0} below {DISCHARGE_SOC_START_PCT}%")
+        return 2
+    # Pre-flight (no writes yet): refuse if the grid already exports beyond the guard.
+    # A run that aborts at setpoint 0 would otherwise look like a discharge failure.
+    p1_pre: Optional[int] = None
+    waits = int(DISCHARGE_GATE_P1_WAIT_S / 0.5)
+    for _ in range(max(1, waits)):
+        p1_pre = session.sample(fast=True).get("p1_grid_w")
+        if p1_pre is not None:
+            break
+        time.sleep(0.5)
+    if p1_pre is None:
+        session.event("fail", "start gate: no P1 value; export guard cannot run")
+        return 2
+    if export_breach(p1_pre, guard_w):
+        session.event(
+            "fail",
+            f"start gate: export already beyond guard before arming (P1 {p1_pre} W, guard {guard_w} W)",
+        )
+        return 2
+    if _forced_state_raw(meter_db) is not None:
+        session.event(
+            "fail",
+            "forced-state record already present; let failsafe or startup clear it first",
+        )
+        return 2
+
+    # Record first: any crash after this point is reverted by failsafe or startup reconcile.
+    _write_forced_discharge_record(meter_db, 0)
+    session.event("note", "forced-state record written (force_discharge) before first write")
+    session._force_active = True
+    state: Dict[str, Any] = {
+        "sp": 0,
+        "last_change": time.time() - DISCHARGE_RAMP_PERIOD_S,
+        "capped": False,
+        # One window per run, so the median carries across steps.
+        "house": HouseLoadWindow(DISCHARGE_HOUSE_WINDOW_S, DISCHARGE_HOUSE_MIN_SAMPLES),
+    }
+    outcome = 1
+    try:
+        session.step = "discharge_arm"
+        session.write_reg(registers.REG_RS485_CONTROL, registers.RS485_ENABLE, "RS485 enable 0x55AA")
+        session.write_reg(registers.REG_FORCE_DISCHARGE_W, 0, "discharge setpoint 0W")
+        session.write_reg(
+            registers.REG_FORCE_MODE, registers.FORCE_MODE_DISCHARGE, "force mode discharge"
+        )
+        for target in steps_w:
+            session.event("note", f"step target {target}W hold {hold_s:.0f}s")
+            if not _discharge_step(
+                session, meter_db, int(target), hold_s, guard_w, pause_end, state
+            ):
+                session.event("note", f"step {target}W skipped: cap leaves no headroom")
+                continue
+            session.event(
+                "pass",
+                f"step {target}W held (setpoint {state['sp']}W, capped={state['capped']}, "
+                f"loop_avg={state['loop_avg_s']:.2f}s)",
+            )
+        # Normal end: ramp down to zero, then revert.
+        _discharge_step(session, meter_db, 0, 0.0, guard_w, pause_end, state)
+        outcome = 0
+    except _DischargeAbort as abort:
+        session.event("fail", f"abort: {abort.reason}")
+    except ModbusTcpError as exc:
+        session.event("fail", f"modbus error: {exc}")
+
+    revert_ok = _revert_and_verify_discharge(session, meter_db)
+    return outcome if revert_ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="probe_control.py",
@@ -486,17 +978,52 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"goal SOC percent ({_SOC_MIN}-{_SOC_MAX})",
     )
     p_soc.add_argument("--watts", type=int, default=2000, help="charge watts (default 2000)")
+    p_dis = sub.add_parser(
+        "discharge",
+        help="B2f.1 stepped discharge 500/1000/2000W, house-load capped, export guard",
+    )
+    p_dis.add_argument(
+        "--export-guard-w",
+        type=int,
+        required=True,
+        help="abort when grid export exceeds this many W (positive; 0 = any export aborts)",
+    )
+    p_dis.add_argument(
+        "--discharge-hold-s",
+        type=float,
+        default=60.0,
+        help="hold seconds at each step setpoint (default 60)",
+    )
     sub.add_parser("revert", help="stop force + disable RS485 + self consumption")
     return p
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.cmd == "discharge":
+        if args.force:
+            _log("REFUSE: discharge does not accept --force; pause the poller instead.")
+            return 2
+        if int(args.export_guard_w) < 0:
+            _log("REFUSE: --export-guard-w must be >= 0")
+            return 2
     running, why = _poller_seems_running()
     if running and not args.force:
         _log(f"REFUSE: poller looks running ({why}). Stop it first, or pass --force.")
         _log("  ./marstek/watchdog.sh stop")
         return 2
+    if args.cmd == "discharge":
+        # The pause must outlast the whole probe so DSM ensure cannot restart the poller mid-run.
+        remaining = _pause_expiry() - time.time()
+        need = plan_duration_s(DISCHARGE_STEPS_W, float(args.discharge_hold_s))
+        need += DISCHARGE_PAUSE_MARGIN_S
+        if remaining < need:
+            _log(
+                f"REFUSE: maintenance pause has {max(0.0, remaining):.0f}s left; "
+                f"discharge needs {need:.0f}s."
+            )
+            _log("  ./marstek/watchdog.sh pause <minutes>  (then probe, then ./marstek/watchdog.sh resume)")
+            return 2
 
     settings, meter_db = _load_settings()
     host = (settings.get("marstek_ip") or "").strip()
@@ -508,6 +1035,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except ValueError:
         unit_id = 1
     p1_ip = (settings.get("p1_ip") or "").strip()
+    if args.cmd == "discharge" and not p1_ip:
+        _log("REFUSE: p1_ip empty in Settings; the export guard needs P1.")
+        return 2
 
     capture = ProbeCapture(meter_db, _SCRIPT_DIR)
     run_id, export_dir = capture.start_run(
@@ -531,6 +1061,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     overall = "fail"
     kill_result = ""
     rc = 1
+    p1_reader: Optional[P1Reader] = None
     try:
         client.connect()
         capture.add_event("init", "note", f"connected {host}:502 unit={unit_id}")
@@ -546,6 +1077,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif args.cmd == "charge-soc":
             rc = cmd_charge_soc(
                 session, float(args.goal), int(args.watts), float(args.timeout_s)
+            )
+        elif args.cmd == "discharge":
+            # P1 is polled in its own thread so the export guard never waits on the HTTP fetch.
+            p1_reader = P1Reader(p1_ip)
+            p1_reader.start()
+            session.p1_source = p1_reader.latest
+            rc = cmd_discharge(
+                session,
+                meter_db,
+                DISCHARGE_STEPS_W,
+                float(args.discharge_hold_s),
+                int(args.export_guard_w),
+                _pause_expiry(),
             )
         elif args.cmd == "revert":
             rc = cmd_revert(session)
@@ -582,6 +1126,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         overall = "error"
         rc = 1
     finally:
+        if p1_reader is not None:
+            p1_reader.stop()
         try:
             client.close()
         except Exception:

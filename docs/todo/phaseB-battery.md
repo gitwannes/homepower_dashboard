@@ -55,7 +55,7 @@
 | **B2d** | **Done** 2026-12-09 | Charge-cycle history + Option D filters + ΔSOC&lt;1%. Product: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md). |
 | **B2h** | open (triaged) | Edit / refine Charge cycles table filters on `/marstek`. Section 6i2. |
 | **B2e** | open | Prior **B2** body: Peak Guard / Heavy-Load / BMS cal + remaining Q4.2 states (design locks `Q1`–`Q5` / `Q6.1`–`Q6.2`). |
-| **B2f** | open (triaged) | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death. Section 6k. |
+| **B2f** | coding (B2f.1 / B2f.3 / B2f.4 / B2f.5 / B2f.7 / B2f.8 written 2026-12-09; B2f.1 smoke-tested DS723 runs 8-13, 50 W acceptance run open; B2f.2 / B2f.6 open) | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death. Section 6k. |
 | **B2g** | open (triaged) | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped). Section 6l. |
 | **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 | **B4** | **Done** 2026-12-06 | Pack lifetime lost + RTE on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
@@ -540,7 +540,33 @@ No product code until `kickoff B2e` + `implement` (after **W1** unless operator 
 
 ---
 
-## 6k. B2f — Discharge probe + watchdog revert (open, triaged)
+## 6k. B2f — Discharge probe + watchdog revert (coding: B2f.3 / B2f.4 / B2f.5 / B2f.7 written 2026-12-09)
+
+**Implementation status (2026-12-09, operator `implement`):**
+* **B2f.3 (done in code):** `app_settings.marstek_forced_state` is written before every forced write (charge apply) and deleted only after a verified revert. A failed revert at goal no longer marks the intent `completed`; it stays open and retries each tick. `_fetch_open_intent` takes an `intent_type` argument; `force_discharge` is read by startup reconcile. No discharge write path exists yet (B2f.1).
+* **B2f.4 (done in code):** `marstek/failsafe_revert.py` reverts without the poller and reads back 42010 / 43000. `marstek/watchdog.sh` runs it from `ensure` (before restart), `stop` and `start` only when the record exists. A failed revert keeps the record.
+* **B2f.5 (done in code):** SIGTERM / SIGINT unwind to `run_forever` and revert Modbus state in `finally`. Startup reconcile runs once per process after the first good read: leftover discharge reverted and closed as failed; no open charge reverts (idempotent, Q2); open charge resumes with the record kept.
+* **B2f.7 smoke test (DS723, 2026-12-09 16:33 to 16:36):** PASS for `stop`, `start`, `restart`, `pause 2`, `resume` and `ensure` during and after the pause; `src=cli`, `src=ensure-cli` and `src=dsm` tags confirmed in `poller.log` (the `src=dsm` tag on the 16:32 DSM tick). Open: B2f.5 SIGTERM revert with an open charge (a stop with no charge is a silent no-op by design); one `not_ok` (orphan without lock) at about 16:32, self-healed by `watchdog_sweep_orphans`. Cause [Likely] (log timeline): the DSM minute task and the manual stop/start interleaved, and the lock file was removed while a poller was alive. Fixed in B2f.8.
+* **B2f.8 smoke test (DS723, 2026-12-09 16:40):** PASS for serial `stop`, `ensure`, and `start` (no overlap, one poller, no `poller.lock kept`). Open: the busy-skip path (`ensure` during a manual command) and the 30 s orphan grace.
+* **B2f.8 (written 2026-12-09):** `watchdog.sh` takes a watchdog-wide mutex (`watchdog.lock.d`, mkdir) for every state-changing command; `ensure` skips the tick if the mutex is busy. `clear_lock` keeps `poller.lock` while any poller process is alive. The orphan sweep skips Python pollers younger than 30 s (still starting). Note: `pause` during an active charge ends the charge via the shutdown revert; the startup path resumes it after expiry.
+* **B2f.7 (written 2026-12-09):** `watchdog.sh pause <min>` (1-120 min) writes `marstek/watchdog.pause` (epoch expiry), stops the poller, runs the failsafe if a record exists, and blocks `ensure`/`start` until expiry or `resume`. `poller.py` refuses to start while the flag is active. `log()` writes stdout and `poller.log` with a source tag (`src=cli`, `src=ensure-cli`, `src=dsm`). `ensure` logs only when it acts. The startup wording is fixed (`forced-state record re-set on re-apply`).
+* **B2f.1 (written 2026-12-09; smoke-tested on DS723 2026-12-09, runs 8-13; 50 W acceptance run open):** `marstek/probe_control.py discharge --export-guard-w <W>` runs steps 500 / 1000 / 2000 W (`--discharge-hold-s`, default 60). Each setpoint is capped at `floor((solar + P1 - battery_L6 - 100 W) / 50) * 50` (house = solar + grid - battery, solar from the latest `readings.solar_power`, same source as the poller). Ramp limit 500 W per 10 s in both directions. Abort on SOC <= 20 %, P1 unreadable for 3 polls, or P1 export beyond `--export-guard-w`. Start gate SOC >= 25 %. Refuses `--force`, and refuses unless `watchdog.sh pause` has at least planned length + 120 s left (planned = 260 s at 60 s holds). Writes `marstek_forced_state` (kind `force_discharge`) before the first write. Normal end ramps down to 0 W first. Abort reverts immediately (no ramp). The record is deleted only after readback of 42010=0, 42021=0, 42000=0x55BB, 43000=1. A failed readback keeps the record for the failsafe. `watchdog.sh` `kill_all_pollers` now polls up to `KILL_WAIT_SEC=10` for TERM'd pollers to exit before SIGKILL (replaces the fixed 2 s sleep). Offline simulation (fake Venus, temp folder, not in repo): cap holds 2000 W at 1400 W on a 1500 W house; house drop aborts on export and reverts with the record cleared; a failed 43000 readback keeps the record; pause expiry aborts. Added after the first review (same day): `P1Reader` thread (1 s poll, value older than 3 s treated as unknown); fast sampling on 9 of 10 ticks (2 Modbus chunks, full read on tick 1 and every 10th); compensated sleep so the loop period is `interval_s` minus the tick time; pre-flight gate (polls P1 up to 5 s before any write, rc 2 if P1 is already beyond the guard or unreadable). The pre-flight gate only checks before arming; it does not stop an export swing after arming. Step skipped (not aborted) when the cap leaves no headroom. **Export guard acceptance value: 50 W** (operator decision 2026-12-09). The 42000 = 0x55BB readback is closed by the DS723 runs (record cleared only after the readback matches). Open: solar freshness is unverified (`readings` timestamp is text and not checked). Operator run (DS723, operator runs it; agents do not deploy): `./watchdog.sh pause 8`, then `marstek/probe_control.py discharge --export-guard-w 50` with a steady house load on, then `./watchdog.sh resume`.
+* **B2f.1 DS723 smoke (operator, 2026-12-09, runs 8-13):**
+  * Run 8, guard 50 W: 500 / 1000 / 2000 W held, clean pass (code before the P1 thread and fast reads; loop time not recorded).
+  * Run 9, guard 50 W: abort in `discharge_500W` at arming, P1 -66 W, setpoint 0 W (no setpoint written). Revert verified per operator console.
+  * Run 10, guard 100 W: pass, loop_avg 2.48 s (P1 thread in, full Modbus reads every tick).
+  * Run 11, guard 50 W: pass, loop_avg 1.29-1.31 s (fast reads in).
+  * Run 12, guard 50 W: abort in `discharge_500W` at arming, P1 -75 W, setpoint 0 W. Revert verified per operator console.
+  * Run 13, guard 100 W: pass, loop_avg 1.04-1.05 s (compensated sleep in).
+  * Cause of the 50 W arming aborts (operator statement): ironing caused multi-kW load swings (1-minute history from -61 W to +4242 W). Not a cap or code fault.
+  * **Acceptance threshold: 50 W.** Passes at 50 W exist (runs 8 and 11), but no 50 W run on the sleep-fix code. The 50 W steady-load run is the open acceptance item.
+  * Run 14, guard 50 W: 500 W step passed (loop_avg 1.07 s); 1000 W step aborted at setpoint 600 W, P1 -94 W; revert verified and record cleared (first abort at a non-zero setpoint).
+  * Run 15, guard 50 W: fail, step 500 W exceeded its time budget. The cap hunted 300-400 W, and each 50 W change reset the exact-equality hold timer. No export breach; revert verified.
+  * **Fix (operator `implement`, 2026-12-09):** the hold timer runs while the setpoint is within 100 W of the cap (`DISCHARGE_HOLD_BAND_W`). The house load is the smaller of the raw estimate and a 20 s rolling median (`HouseLoadWindow`, min 5 samples): drops follow at once, rises need the median. The exact-zero rule stays for the no-headroom case. Not yet run on DS723. Trade-off: a rise is followed about 10 s later, so a fast house load drop can trip the 50 W guard more often.
+  * Open: the guard is a single-sample trip (no debounce). Add a two-consecutive-breach debounce only if the steady-load run aborts at arming (needs `implement`). Abort at a high setpoint is untested: all aborts so far were at 0 W.
+* **Not done:** B2f.2 (SOC 70-100%), B2f.6 discharge case (charge case PASS 2026-12-09 15:52; pause and logging paths PASS per B2f.7 smoke test).
+* **Behaviour (confirmed by operator 2026-12-09, option "resume"):** every poller start writes the Self Consumption revert when no charge is open, so a native work-mode change is reset on each restart (locked Q2). A watchdog revert during an open charge is followed by a re-apply on restart, so the failsafe pauses a charge for about one minute rather than stopping it. **B2f.6 test expectation:** revert in the log, then re-apply after restart while the charge intent is open.
+* **Failsafe test run (2026-12-09, DS723, charge id=7 500 W goal 75%):** `kill -9` on the poller at about 15:51. Watchdog restarted it at 15:52:05. `[failsafe] OK revert: force_mode 42010=0 work_mode 43000=1`. Startup resumed id=7 at 15:52:07 (soc 70.0). **PASS for the revert-then-resume path.** Startup wording fixed 2026-12-09 (see B2f.7 above). **Completion PASS (2026-12-09, DS723):** charge id=7 reached soc 75.0 at 16:27:46 and logged `completed`; the completed line is written only after the revert succeeds and the forced-state record is deleted. The `marstek_forced_state` row is absent in `app_settings` (operator query, empty result). Clean SIGTERM (B2f.5) still to verify.
 
 **Status:** open (Sequence **#1**, ahead of **W1**). Triaged 2026-12-09. Kicked off 2026-12-09 (decisions locked below; proposals and insights still need operator ack; no product code; `implement` not given).  
 **Size:** S (probe) + M (watchdog subphases)  
@@ -611,9 +637,8 @@ Epoch for Dec 6 20:00 CET is 1796583600 (use for `ts >= ...` in SQL).
 * **Prereqs:** B2a probe CLI, B2b/B5 force-charge path, H2/H3 watchdog and heartbeat: all Done. No blocking prereq.
 * **Discharge probe does not exist.** `marstek/probe_control.py` has a charge ladder (`enable_force_charge`) and `cmd_revert`. No discharge enable method. B2f.1 is new code.
 * **Revert helper exists:** `marstek/control.py` `revert_self_consumption` writes `42010=0`, `42021=0`, `42000` disable, `43000=1`. Reusable.
-* **Poller has no SIGTERM handler.** `marstek/poller.py` does not import `signal`. A TERM kills the process without Modbus revert. The outer `finally` only flushes samples and closes the client.
-* **Watchdog kills without revert.** `marstek/watchdog.sh` `kill_all_pollers` sends TERM, sleeps 2 s, then KILL. It runs from `ensure` (stale heartbeat / orphans), `stop`, `restart`, and the `start` sweep. Every path leaves the device in its last forced state.
-* **Startup does not revert.** On start, the poller only resumes an open `force_charge` intent (`_fetch_open_intent` filters on `force_charge`). A discharge intent type would be ignored today.
+* **[Stale at 2026-12-09 kickoff close; superseded by B2f.4 / B2f.5]** the poller had no SIGTERM handler and the watchdog killed without revert; startup did not revert. Current state: SIGTERM / SIGINT handler and `finally` revert are in `poller.py`; the failsafe runs from `watchdog.sh`; startup reconcile handles leftover discharge.
+* **Resolved in B2f.1 (code, not smoke-tested):** `kill_all_pollers` waits up to `KILL_WAIT_SEC=10` (bounded poll) before SIGKILL, replacing the fixed 2 s sleep.
 * **Watchdog is bash.** It cannot write Modbus itself. Revert needs a Python entry point via `run_python.sh` (already a variable in `watchdog.sh`).
 * **Forced discharge is not zero-sum.** Forced charge imports from the grid at setpoint. By the same logic, forced discharge at 2500 W with 300 W house load exports about 2.2 kW to the grid. `[Likely]`, not yet measured.
 
@@ -639,15 +664,28 @@ Epoch for Dec 6 20:00 CET is 1796583600 (use for `ts >= ...` in SQL).
 ### Kickoff update (2026-12-09, operator)
 
 * **Maintenance pause:** approved (`watchdog.sh pause <minutes>`, expiring flag; `ensure` and poller respect it).
-* **Battery state (operator-reported):** SOC **6.8%** (operator screenshot of the `/marstek` STATUS panel, 2026-12-09), below the 12% hardware floor and the 20% abort floor. Internal check: remaining 0.35 kWh = 6.8% × 5.12 kWh; headroom 4.77 kWh = 93.2% × 5.12 kWh; both consistent. Panel shows Battery state **Hold**, Endurance @ 2500 W 00:00, Useful remaining 0.00 kWh. Not read from DB or live JSON; local `marstek/poller.log` ends 2026-12-07.
-  * **Consequence:** the discharge probe is blocked at this SOC. Nothing may discharge the pack until SOC is confirmed.
-  * **Before any command:** confirm the device state directly (SOC, work mode, fault register, whether a force-charge intent is open). An SOC below the 12% floor is either a real deep discharge, a BMS or fault state, or a sensor or reading issue. Each needs a different response.
+* **Battery state (superseded 2026-12-09 15:10):** the 6.8% reading (operator screenshot, earlier 2026-12-09) is superseded. The DB showed 8.6% at 13:00, and the operator confirmed 8.6% manually. The pack was then force-charged to 80% (intent 6, completed 15:10:44), and it is now about 73% after the heater test. The blocker no longer applies.
+  * **Historical note:** the 6.8% reading and the "Hold, 0.00 kWh useful" panel state were never read from the DB. The idle-drain investigation (§6k) explains the drop: about 4.8 W of internal standby draw, not AC output.
 * **Probe start gate (locked 2026-12-09):** start only at SOC ≥ 25%. Full ladder (500 / 1000 / 2000 / 2500 W, about 60 s each) uses about 0.1 kWh, about 2% SOC on a 5.12 kWh pack, so 25% leaves margin above the 20% abort.
 
 ### Kickoff Q&A (2026-12-09, watchdog cadence and probe interaction)
 
 * **Watchdog `ensure` every minute: still needed.** It is the only component that runs when the poller is dead, so it is the only place a post-SIGKILL or crash revert can happen. The 1-minute DSM Task Scheduler interval is the floor, so worst-case revert latency is about 60 s plus revert time. Healthy path stays exit 0 with no Modbus traffic. The revert branch fires only on a dead-poller transition.
 * **Probe vs watchdog conflict (new, pending ack):** `probe_control.py` refuses to run while the poller heartbeat or lock looks live. Its documented fix is `watchdog.sh stop`, but the minute `ensure` then restarts the poller within about 60 s. Proposal: a maintenance pause (`watchdog.sh pause <minutes>`) that writes an expiring flag. `ensure` and the poller respect it, and the probe and kill test run inside that window. Approved 2026-12-09 (see Kickoff update).
+
+### B2f.1 kickoff answers (2026-12-09, operator)
+
+* **2500 W step:** dropped. The probe runs up to 2000 W. The sustained 2492 W ceiling rests on the Dec 6 native data. The sauna rule stands.
+* **Export margin:** the discharge setpoint must stay at least 100 W below measured house load.
+* **Export guard breach:** abort. Revert to Self Consumption and end the probe.
+* **Ramp limit:** setpoint changes are capped at 500 W per 10 s.
+* **Kill-wait fix (locked 2026-12-09):** included in B2f.1. The fixed 2 s wait in `kill_all_pollers` becomes a bounded poll of about 10 s, then SIGKILL, then the watchdog revert.
+
+* **Persistence:** `marstek_forced_state` (kind `force_discharge`) is written before every discharge write and cleared only after a verified revert. The B2f.4 failsafe and B2f.5 startup reconcile rely on it.
+* **Results storage:** the existing `probe_store.ProbeCapture`.
+* **CLI shape:** new subcommand `discharge` in `marstek/probe_control.py`, reusing `ProbeSession`.
+* **Window:** operator runs `watchdog.sh pause N`, then the probe, then `resume`. No bare `stop`.
+* **Not verified until device test:** the discharge write path (`42010=2`, `42021`). Code can be written and unit-checked, but the operator must confirm on the device.
 
 ### Scope (subphases; design locked at kickoff)
 
@@ -672,7 +710,7 @@ Epoch for Dec 6 20:00 CET is 1796583600 (use for `ts >= ...` in SQL).
   * Revert results are logged with readback values and OK/FAIL.
   * Unbounded log growth is accepted for now. Future logging approach is a separate triage item (placement pending, see Open).
 * **`marstek/poller.py` `_log` stderr change** (write failure printed to stderr): kept as-is. It is a product edit made before `implement`; it stays pending until `implement` is given.
-* **Battery state:** SOC 6.8% accepted as the current reading (see Kickoff update).
+* **Battery state:** the 6.8% reading previously listed here is superseded; see "Battery state (superseded 2026-12-09 15:10)" below.
 
 ### Locked proposals (2026-12-09, operator ack "ack both")
 
@@ -704,21 +742,49 @@ Epoch for Dec 6 20:00 CET is 1796583600 (use for `ts >= ...` in SQL).
 
 ### Operator actions (2026-12-09)
 
-* **Force charge in progress:** 2500 W to goal **80%**, started by the operator around 12:20–12:26 CET. Start time and the poller state at start are not yet recorded.
-  * Stored energy to 80%: about 3.75 kWh, about 4.6 kWh from grid at 81.5% RTE. [Likely]
+* **Force charge (complete):** intent 6, 2500 W to goal 80%, applied 13:30:04, completed 15:10:44 at SOC 80.0 (`poller.log`). Charge cycle 19 closed with `end_cause` = goal, `soc_end` 80.0, no overshoot.
+  * The revert was poller-side: AC went to 0 within about 1 s of completion. Confirmed on the 1 s data. [Certain]
+  * **Known gap (code, `marstek/poller.py` ~line 819-830):** if the revert raises a Modbus error at completion, the code logs it and still sets the intent to `completed`. Nothing retries. The cancel path does retry. A poller or Modbus loss at 80% leaves the device charging at 2500 W. Fix belongs in B2f.3 / B2f.4. [Certain]
   * No failsafe is in place: B2f.4 (watchdog revert) is not built. Documented device behaviour: on connection loss the pack keeps the last forced state. [Certain]
-  * Whether the 80% goal stop is poller-side or device-side is not verified. If poller-side, a poller loss means charging continues past 80%. [Guessing]
+  * **Post-completion:** the pack discharged to house load under Self Consumption. Grid export was about 50 to 90 W at that point. [Certain, from 1 s data]
+
+### Locked decisions (2026-12-09, operator)
+
+* **Q5 export cap vs probe ladder (locked: option (a) + (c)):**
+  * The discharge ladder (500 / 1000 / 2000 / 2500 W) runs only under a real load present, with each setpoint capped at measured house load minus a margin. Zero export by design. Q4 stands.
+  * The 2,500 W ceiling is taken from the Dec 6 native data (`marstek_samples_1s`, 2492 W held about 60 min under about 9 kW home load, no sustained export). It is not re-proved with the probe.
+  * Option (b) (bounded probe-only export) was rejected: it revises the no-flush rule.
+  * Load sources for the ladder: the 1.9 kW electric heater (measured at the meter, 2026-12-09 15:17) covers 500 to 2000 W steps. The sauna covers 2500 W, but the sauna is not used during tests (next bullet).
+* **House-load definition (locked, operator):** P1 import plus battery discharge, as the poller computes it. The sauna counts as house load.
+  * **Wording confirmed (operator, 2026-12-09):** "minus PV" was dubious. The correct formula is `house = solar + grid - battery` (PV is added; battery positive when charging, negative when discharging; grid positive = import). Matches `index.php`, `logger.py`, and `marstek/poller.py`. Closed.
+* **Sauna rule (locked, operator):** the sauna is not used during a test, whether charge or discharge. A probe run never includes a sauna load.
+
+### Heater test (2026-12-09, 15:16 to 15:31, manual, Self Consumption)
+
+Load step: 1.9 kW electric heater, measured at the meter (grid step +1,889 W at 15:17:25). No Modbus writes; the test used the native mode only.
+
+| Time | Event | Battery (W) | Grid (W) | House (W) |
+|---|---|---|---|---|
+| 15:16:25 | Pre-test ramp-down | -1,296 | -881 (export) | 483 |
+| 15:17:05–15:17:15 | Baseline | -358 to -350 | -67 to -9 | 359–440 |
+| 15:17:25 | Heater on | -350 | +1,889 | 2,338 |
+| 15:18:45 | Battery still at baseline | -350 | +1,842 | 2,277 |
+| 15:18:50 | Battery responds | -2,067 | +497 | 2,649 |
+| 15:19:05–15:22:45 | Steady state | -2,177 to -2,313 | +20 to +60 (avg about +40) | 2,260–2,410 |
+| 15:23:00–15:23:15 | Heater off, battery still discharging | -2,341 | -1,861 to -1,915 | 455–519 |
+| 15:23:20 | Battery ramp-down | -526 | -519 | 36 |
+| 15:23:25–15:31:20 | Baseline | -465 to -403 | -50 to +95 | 370–450 |
+
+* **Step-up lag:** about 90 s with the battery at baseline. Grid carried about 1.9 kW, roughly 46 Wh imported.
+* **Steady state:** grid stayed between -50 and +60 W, average about +40 W import.
+* **Step-down export:** the battery was still at about 2.3 kW for about 20 s after the heater went off. Grid exported about 1.9 kW for that time, roughly 10 Wh. This breaks the no-export rule for that window.
+* **SOC:** 78.3% at the start, 74.7% at 15:23, 73.3% at 15:31.
+* **Design implication:** native Self Consumption does not hold a clean zero-grid balance on load steps in either direction. The forced path needs a ramp limit and an export guard. This feeds the B2f.1 design.
 
 ### Open for kickoff
 
-* **Q5 export-cap conflict (must decide):** see the options under Insights. Blocks the probe's measurement plan.
-  * (a) define house load and run the ladder only when load is high;
-  * (b) allow a bounded probe-only export (revises Q4);
-  * (c) measure only up to the load present, and take the 2500 W ceiling from the native data already in the DB.
-  * Evidence 2026-12-09: the be90 CSV (Sun 6 Dec) shows the 2492 W ceiling held for about 60 min under about 9 kW home load, with no sustained export. Option (c) gets stronger. The sauna is on be90, so a probe during a sauna session is a real option for option (a). Operator to decide.
-  * Not decided. The forced path still needs a ramp limit (see BE90 evidence).
-* **House-load definition** (needed for any option): is it P1 import + battery discharge − PV, and does the sauna count?
-* **Sauna during a charge:** is the sauna running at this moment? Peak risk while charging at 2500 W.
+* **Probe kickoff remaining:** no open decisions in this phase file after the Q5 and house-load locks above (house-load wording confirmed 2026-12-09).
+* **Sauna during a charge:** resolved above (sauna not used during any test).
 * Placement of the future-logging triage item: decided (H6, after B2g; see `pipeline.md`).
 
 No product code until `implement`.

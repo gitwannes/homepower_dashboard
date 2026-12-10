@@ -10,6 +10,11 @@
 #   ./watchdog.sh start
 #   ./watchdog.sh stop            # kill all poller PIDs (lock + /proc); clear lock; reset HB
 #   ./watchdog.sh restart         # stop then start
+#   ./watchdog.sh pause <min>     # B2f.7 maintenance window (1-120 min): stop poller, block ensure/start
+#   ./watchdog.sh resume          # clear the pause early (ensure restarts within 1 min)
+# B2f.7 logging: every action line goes to stdout AND poller.log with a source tag:
+#   src=cli (manual command), src=ensure-cli (ensure run by hand), src=dsm (DSM minute task, no TTY).
+#   ensure logs only when it acts (no healthy-cycle or no-IP lines).
 #
 # DSM Task Scheduler (same on be90 / sofie when app root is /volume1/web):
 #   Every 1m: /volume1/web/run_python.sh /volume1/web/logger.py -poll
@@ -22,6 +27,9 @@
 #   - Missing poller, duplicate/orphan PIDs, or stale heartbeat file (>30s) -> sweep, then start one
 #   - Inactive-but-configured: may start (poller idles)
 #   - Always backgrounds a new poller and exits (do not hold the DSM task forever)
+# B2f.4: if app_settings marstek_forced_state is set (poller died while forcing), ensure
+#   and stop run failsafe_revert.py (Modbus revert WITHOUT the poller) before any restart.
+#   Healthy path never calls it. A failed revert keeps the record; poller startup retries.
 # H3: heartbeat SoT is marstek/poller.heartbeat (file), not app_settings.
 #
 # ensure exit codes (DSM "abnormal" mail = any non-zero):
@@ -36,7 +44,13 @@
 
 set -euo pipefail
 
-log() { echo "[marstek-watchdog] $*"; }
+# B2f.7: stdout (DSM mail/console) AND poller.log, both with the source tag.
+log() {
+    local line
+    line="$(date '+%Y-%m-%d %H:%M:%S') [watchdog src=${SRC}] $*"
+    echo "[marstek-watchdog] $*"
+    { echo "${line}" >> "${LOG_FILE}"; } 2>/dev/null || true
+}
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WEB_ROOT="${HP_WEB_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
@@ -45,8 +59,19 @@ LOCK_FILE="${SCRIPT_DIR}/poller.lock"
 HEARTBEAT_FILE="${SCRIPT_DIR}/poller.heartbeat"
 LOG_FILE="${SCRIPT_DIR}/poller.log"
 POLLER_PY="${SCRIPT_DIR}/poller.py"
+FAILSAFE_PY="${SCRIPT_DIR}/failsafe_revert.py"
+PAUSE_FILE="${SCRIPT_DIR}/watchdog.pause"
 RUN_PYTHON="${WEB_ROOT}/run_python.sh"
+SRC="cli"       # B2f.7 source tag, refined after argument parsing
+PAUSE_MIN=""    # B2f.7 minutes argument for `pause`
 STALE_SEC=30
+# B2f.8: watchdog-wide mutex (mkdir). Every state-changing command holds it.
+WD_LOCK_DIR="${SCRIPT_DIR}/watchdog.lock.d"
+WD_LOCK_HELD=0
+# B2f.8: a python poller younger than this is still starting; the orphan sweep leaves it alone.
+POLLER_START_GRACE_SEC=30
+# B2f.1: max seconds kill_all_pollers waits for TERM'd pollers to exit before SIGKILL.
+KILL_WAIT_SEC=10
 VERBOSE=0
 CMD=""
 
@@ -60,6 +85,8 @@ Usage:
   ./watchdog.sh start           start poller if not already healthy
   ./watchdog.sh stop            kill all poller PIDs; clear lock; reset heartbeat keys
   ./watchdog.sh restart         stop then start
+  ./watchdog.sh pause <min>     maintenance window, 1-120 min (stops poller; blocks ensure/start)
+  ./watchdog.sh resume          clear maintenance pause early
 
 DSM: /volume1/web/marstek/watchdog.sh ensure
 Exit (ensure): 0 healthy/no-op; 3 recovered (restarted OK); 1 hard fail; 2 bad args.
@@ -81,13 +108,23 @@ for _arg in "$@"; do
             fi
             CMD="help"
             ;;
-        ensure|status|start|stop|restart)
+        ensure|status|start|stop|restart|pause|resume)
             if [[ -n "${CMD}" && "${CMD}" != "help" ]]; then
                 log "ERROR: multiple commands ('${CMD}' and '${_arg}')"
                 usage
                 exit 2
             fi
             CMD="${_arg}"
+            ;;
+        [0-9]*)
+            # Only `pause` takes a numeric argument (minutes).
+            if [[ "${CMD}" == "pause" && -z "${PAUSE_MIN}" ]]; then
+                PAUSE_MIN="${_arg}"
+            else
+                log "ERROR: unexpected numeric argument '${_arg}'"
+                usage
+                exit 2
+            fi
             ;;
         *)
             log "ERROR: unknown argument '${_arg}'"
@@ -105,6 +142,13 @@ fi
 need_cmd() {
     command -v "$1" >/dev/null 2>&1 || { log "ERROR: missing command: $1"; exit 1; }
 }
+
+# B2f.7 source tag: DSM minute task = ensure without a TTY; ensure by hand = ensure-cli.
+if [[ "${CMD}" == "ensure" && ! -t 1 ]]; then
+    SRC="dsm"
+elif [[ "${CMD}" == "ensure" ]]; then
+    SRC="ensure-cli"
+fi
 
 need_cmd sqlite3
 need_cmd date
@@ -190,6 +234,51 @@ setting_delete() {
     sql "DELETE FROM app_settings WHERE key = '${key}';" >/dev/null
 }
 
+# B2f.8: watchdog-wide mutex. CLI commands and the DSM minute task both change poller state
+# (stop, start, clear lock, sweep). Without this they interleave: see the 2026-12-09 16:32 incident.
+# mkdir is atomic. The owner pid is written inside the dir; a dir whose owner is gone is stale.
+# Acquire is re-entrant (restart = stop + start in one process).
+wd_lock_acquire() {
+    local wait_sec="$1"
+    local waited=0 owner="" dir_mtime=0
+    if [[ "${WD_LOCK_HELD}" -eq 1 ]]; then
+        return 0
+    fi
+    while ! mkdir "${WD_LOCK_DIR}" 2>/dev/null; do
+        owner="$(tr -d '[:space:]' < "${WD_LOCK_DIR}/pid" 2>/dev/null || true)"
+        if [[ "${owner}" =~ ^[0-9]+$ ]]; then
+            if [[ ! -d "/proc/${owner}" ]]; then
+                log "watchdog mutex stale (owner pid ${owner} gone); reclaiming"
+                rm -rf "${WD_LOCK_DIR}" 2>/dev/null || true
+            fi
+        else
+            # Owner pid not written yet (creator between mkdir and echo) or creator died early.
+            dir_mtime="$(stat -c %Y "${WD_LOCK_DIR}" 2>/dev/null || echo 0)"
+            if [[ $(( $(date +%s) - dir_mtime )) -gt 60 ]]; then
+                log "watchdog mutex has no owner pid for over 60s; reclaiming"
+                rm -rf "${WD_LOCK_DIR}" 2>/dev/null || true
+            fi
+        fi
+        if [[ "${waited}" -ge "${wait_sec}" ]]; then
+            log "watchdog busy (owner pid ${owner:-unknown}); gave up after ${waited}s"
+            return 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    echo "$$" > "${WD_LOCK_DIR}/pid"
+    WD_LOCK_HELD=1
+    return 0
+}
+
+wd_lock_release() {
+    if [[ "${WD_LOCK_HELD}" -eq 1 ]]; then
+        rm -rf "${WD_LOCK_DIR}" 2>/dev/null || true
+        WD_LOCK_HELD=0
+    fi
+}
+trap wd_lock_release EXIT
+
 read_lock_pid() {
     if [[ -f "${LOCK_FILE}" ]]; then
         tr -d '[:space:]' < "${LOCK_FILE}" || true
@@ -241,6 +330,44 @@ is_python_poller() {
         *"run_python.sh"*) return 1 ;;
     esac
     return 0
+}
+
+# B2f.8: age in whole seconds of /proc/<pid> from the stat starttime field.
+# Unreadable or unparsable = 0 (treated as young, so it is not swept).
+proc_age_s() {
+    local pid="$1" stat_line="" start_ticks="" up="" hz=""
+    stat_line="$(cat "/proc/${pid}/stat" 2>/dev/null || true)"
+    if [[ -z "${stat_line}" ]]; then
+        echo 0
+        return 0
+    fi
+    # Drop "pid (comm) " so field 3 (state) is $1; starttime (field 22) is then $20.
+    stat_line="${stat_line##*) }"
+    # Intentional word splitting of the stat fields.
+    # shellcheck disable=SC2086
+    set -- ${stat_line}
+    start_ticks="${20:-}"
+    up="$(cut -d. -f1 /proc/uptime 2>/dev/null || true)"
+    hz="$(getconf CLK_TCK 2>/dev/null || echo 100)"
+    if ! [[ "${start_ticks}" =~ ^[0-9]+$ && "${up}" =~ ^[0-9]+$ && "${hz}" =~ ^[0-9]+$ && "${hz}" -gt 0 ]]; then
+        echo 0
+        return 0
+    fi
+    echo $(( up - start_ticks / hz ))
+}
+
+# B2f.8: echo the space-separated subset of the given PIDs older than POLLER_START_GRACE_SEC.
+mature_pids() {
+    local pid
+    local out=()
+    # Intentional word splitting of the PID list.
+    # shellcheck disable=SC2086
+    for pid in $1; do
+        if [[ "$(proc_age_s "${pid}")" -ge "${POLLER_START_GRACE_SEC}" ]]; then
+            out+=("${pid}")
+        fi
+    done
+    echo "${out[*]:-}"
 }
 
 # Print space-separated list of all live PIDs (wrapper + python) belonging to this poller.
@@ -382,9 +509,24 @@ kill_all_pollers() {
     done
     velapsed "kill_all_pollers.sigterm" "${t}"
 
+    # B2f.1: bounded poll for TERM'd pollers to exit (their finally-block revert runs in that
+    # window). Returns as soon as no target PID remains; SIGKILL below only for survivors.
     t="$(_now_ms)"
-    sleep 2
-    velapsed "kill_all_pollers.sleep_2_after_term" "${t}"
+    local waited=0 still=""
+    while [[ "${waited}" -lt "${KILL_WAIT_SEC}" ]]; do
+        still=""
+        for p in "${targets[@]}"; do
+            if [[ -d "/proc/${p}" ]]; then
+                still+=" ${p}"
+            fi
+        done
+        if [[ -z "${still}" ]]; then
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    velapsed "kill_all_pollers.kill_wait_after_term" "${t}"
 
     # Re-scan in case a wrapper spawned a child right as TERM landed.
     local survivors=()
@@ -429,7 +571,15 @@ kill_all_pollers() {
     return 0
 }
 
+# B2f.8: never unlink poller.lock while a poller process is alive. A live poller holds flock on
+# that inode; a new file would let a second poller take a second lock (two Modbus writers).
 clear_lock() {
+    local live=""
+    live="$(find_all_poller_pids)"
+    if [[ -n "${live}" ]]; then
+        log "poller.lock kept: poller pid(s) still alive (${live})"
+        return 0
+    fi
     rm -f "${LOCK_FILE}"
 }
 
@@ -449,6 +599,24 @@ reset_poller_state() {
     velapsed "reset_poller_state" "${t}"
 }
 
+# B2f.4: failsafe revert when a forced-state record exists. Runs failsafe_revert.py
+# without the poller. Output goes to poller.log. Never fails the watchdog: a failed
+# revert keeps the record, and the poller startup reconcile (B2f.5) retries it.
+failsafe_if_forced() {
+    local st
+    st="$(setting_get marstek_forced_state | tr -d '\r')"
+    if [[ -z "${st}" ]]; then
+        return 0
+    fi
+    log "forced state present; failsafe revert before start"
+    if "${RUN_PYTHON}" "${FAILSAFE_PY}" >> "${LOG_FILE}" 2>&1; then
+        log "failsafe revert finished (see poller.log)"
+    else
+        log "WARN: failsafe revert failed; forced state kept (poller startup will retry)"
+    fi
+    return 0
+}
+
 launch_poller() {
     local reason="$1"
     local ts t
@@ -456,9 +624,7 @@ launch_poller() {
     t="$(_now_ms)"
     setting_set "marstek_poller_last_restart_ts" "${ts}"
     setting_set "marstek_poller_last_restart_reason" "${reason}"
-    {
-        echo "$(date '+%Y-%m-%d %H:%M:%S') [watchdog] start poller reason=${reason}"
-    } >> "${LOG_FILE}" 2>/dev/null || true
+    log "start poller reason=${reason}"
     export MARSTEK_START_REASON="${reason}"
     nohup env MARSTEK_START_REASON="${reason}" "${RUN_PYTHON}" "${POLLER_PY}" >> "${LOG_FILE}" 2>&1 &
     log "poller launched pid=$! reason=${reason}"
@@ -518,12 +684,19 @@ cmd_stop() {
     fi
     kill_all_pollers "manual_stop"
     reset_poller_state "manual_stop"
+    # B2f.4: a SIGKILLed poller may have left forced state; revert it now.
+    failsafe_if_forced
     log "stopped; zero poller processes left; lock cleared; heartbeat file cleared"
     vtotal
 }
 
 cmd_start() {
     refresh_state "start.refresh_state"
+    if pause_active; then
+        log "start refused: maintenance pause active (run resume to clear)"
+        vtotal
+        exit 1
+    fi
     if [[ -z "${marstek_ip}" ]]; then
         log "marstek_ip empty; no start"
         vtotal
@@ -539,7 +712,47 @@ cmd_start() {
         kill_all_pollers "manual_start_sweep"
         clear_lock
     fi
+    failsafe_if_forced
     launch_poller "manual_start"
+    vtotal
+}
+
+# B2f.7 maintenance pause: flag file with expiry epoch. ensure, start and the poller respect it.
+pause_active() {
+    local exp now
+    [[ -f "${PAUSE_FILE}" ]] || return 1
+    exp="$(tr -d '[:space:]' < "${PAUSE_FILE}" 2>/dev/null || true)"
+    [[ "${exp}" =~ ^[0-9]+$ ]] || return 1
+    now="$(date +%s)"
+    [[ "${now}" -lt "${exp}" ]]
+}
+
+cmd_pause() {
+    if [[ -z "${PAUSE_MIN}" || ! "${PAUSE_MIN}" =~ ^[0-9]+$ || "${PAUSE_MIN}" -lt 1 || "${PAUSE_MIN}" -gt 120 ]]; then
+        log "ERROR: pause needs minutes between 1 and 120 (example: pause 30)"
+        usage
+        exit 2
+    fi
+    refresh_state "pause.refresh_state"
+    local exp
+    exp=$(( $(date +%s) + PAUSE_MIN * 60 ))
+    echo "${exp}" > "${PAUSE_FILE}"
+    log "pause requested: ${PAUSE_MIN} min, expires epoch ${exp}"
+    kill_all_pollers "maintenance_pause"
+    reset_poller_state "maintenance_pause"
+    # B2f.4: a poller killed mid-force leaves a record; revert it before the window opens.
+    failsafe_if_forced
+    log "pause executed: poller stopped, ensure/start blocked until expiry or resume"
+    vtotal
+}
+
+cmd_resume() {
+    if [[ -f "${PAUSE_FILE}" ]]; then
+        rm -f "${PAUSE_FILE}"
+        log "resume requested: pause flag cleared; ensure restarts the poller within 1 min"
+    else
+        log "resume: no pause flag; nothing to do"
+    fi
     vtotal
 }
 
@@ -550,8 +763,12 @@ cmd_restart() {
 
 cmd_ensure() {
     refresh_state "ensure.refresh_state"
+    # B2f.7: a maintenance pause blocks the restart silently (ensure logs only when it acts).
+    if pause_active; then
+        vtotal
+        exit 0
+    fi
     if [[ -z "${marstek_ip}" ]]; then
-        log "marstek_ip empty; no start"
         vtotal
         exit 0
     fi
@@ -562,13 +779,19 @@ cmd_ensure() {
     t_gate="$(_now_ms)"
     if [[ -n "${lock_pid}" ]] && is_our_poller "${lock_pid}" && [[ -z "${orphan_pids}" && "${hb_ts}" -gt 0 && "${hb_age}" -le "${STALE_SEC}" ]]; then
         velapsed "ensure.health_gate" "${t_gate}"
-        log "heartbeat fresh (${hb_age}s, pid=${lock_pid}); ok"
         vtotal
         exit 0
     fi
     velapsed "ensure.health_gate" "${t_gate}"
 
     local reason
+    # B2f.8: young orphans are still starting (they take poller.lock or exit within seconds).
+    # Do not sweep them; re-check on the next tick.
+    if [[ -n "${orphan_pids}" && -z "$(mature_pids "${orphan_pids}")" ]]; then
+        log "orphan python poller(s) ${orphan_pids} younger than ${POLLER_START_GRACE_SEC}s (still starting); not swept"
+        vtotal
+        exit 0
+    fi
     if [[ -n "${orphan_pids}" ]]; then
         kill_all_pollers "watchdog_orphan_sweep"
         clear_lock
@@ -593,6 +816,8 @@ cmd_ensure() {
         exit 0
     fi
 
+    # B2f.4: revert leftover forced state BEFORE the poller restarts.
+    failsafe_if_forced
     log "starting poller (${reason})"
     launch_poller "${reason}"
     vtotal
@@ -600,6 +825,21 @@ cmd_ensure() {
     log "recovered (${reason}); exit 3"
     exit 3
 }
+
+# B2f.8: one state-changing command at a time. status is read-only and takes no mutex.
+# ensure never waits: if a manual command holds the mutex, this tick is skipped and the next tick retries.
+case "${CMD}" in
+    status)
+        ;;
+    ensure)
+        if ! wd_lock_acquire 0; then
+            exit 0
+        fi
+        ;;
+    *)
+        wd_lock_acquire 60 || exit 1
+        ;;
+esac
 
 case "${CMD}" in
     ensure)
@@ -616,6 +856,12 @@ case "${CMD}" in
         ;;
     restart)
         cmd_restart
+        ;;
+    pause)
+        cmd_pause
+        ;;
+    resume)
+        cmd_resume
         ;;
     *)
         log "ERROR: unknown command '${CMD}'"

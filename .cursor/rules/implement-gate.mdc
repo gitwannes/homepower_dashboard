@@ -18,7 +18,7 @@ Five commands (account SSoT): **`triage`**, **`kickoff`**, **`implement`**, **`g
 Do not edit until authorized above:
 
 - Dashboard PHP, JS, CSS, HTML, and Python that ships
-- Synology / deploy-related product artifacts covered by this repo’s other rules (e.g. [synology-python.mdc](synology-python.mdc)) — still need `implement`
+- Synology-related product artifacts in this git clone (e.g. scripts documented by [synology-python.mdc](synology-python.mdc)) — still need `implement`. That authorizes **clone edits only**, never NAS deploy/sync.
 
 Leave domain rules such as `history-5min-derived.mdc` as-is; they do not authorize edits by themselves.
 

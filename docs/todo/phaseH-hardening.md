@@ -1,8 +1,8 @@
 <!-- --- file: docs/todo/phaseH-hardening.md --- -->
 # Phase H — Operational & Settings Hardening
 
-**Status:** **H1**–**H4** Done; **H5** open (Parallel); **H6** open (Sequence, after **B2g**)  
-**Last updated:** 2026-12-09 (**H6** triage)  
+**Status:** **H1**–**H4** Done; **H5** open (Parallel); **H6** open (Sequence, after **B2g**); **H7** open (Sequence, after **B2h**)  
+**Last updated:** 2026-12-09 (**H7** triage)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/power-notes.md`](../power-notes.md) · `marstek/poller.py` · `marstek/watchdog.sh` · `backup/power_db_backup.sh` · `settings.php`
 
 ---
@@ -23,10 +23,25 @@ Operational reliability, configuration/probe boundary safety, error diagnostics,
 | **H4** | Done 2026-12-04 | M | bugfix: throttle live_json 20s + Ops5 30min ceiling + timings/`-v`/log |
 | **H5** | open (Parallel) | M | Settings: LAN detect P1 / Marstek / WebBox when offline; allow applying found IP |
 | **H6** | open (Sequence, after **B2g**) | TBD | Logging approach for future features (how we log across the system; not Marstek-only). Triage only; size TBD at kickoff |
+| **H7** | open (Sequence, after **B2h**) | TBD | bugfix: index hero formula consistency (Solar + Grid - Battery = Home). Size TBD at kickoff |
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-09 — H7 triage (hero formula consistency)
+
+> I want this formula in the UI to always be consistent - triage this check & fix in another phase
+
+**Placement:** **H7** (bugfix, Operational hardening). Letter set by operator: next free H id after **H6**. Sequence row after **B2h** (operator answer; ahead of **Ops7**). Scope: one item (operator answer). Not **B2f** (operator asked for another phase).
+
+**Verified context (triage only, not root cause):**
+- Hero formula lives in `index.php` (`home = max(0, solar + grid - battery)`, battery signed charge + / discharge -). Same formula in `logger.py` and `marstek/poller.py`. Shipped as **B1c2** (Done) in [`phaseB-battery.md`](phaseB-battery.md).
+- Screenshot 2026-12-07 14:02:03 poll: solar 646 W, grid -2034 W, battery +258 W; formula residual -1646 W; Home clamped to 0 W. Not consistent with the balance.
+- Screenshot 2026-12-07 13:57:02 poll: solar 746, grid -622, battery -1541, Home 1665 W (balances). Home-feed share bar shows Solar 45% + Battery 93% = 138%.
+
+**Open for kickoff (not decided here):** what "always consistent" means for a negative residual (clamp, flag, or show the residual), whether the cause is sample timing vs stale grid/solar vs sign/scale, and the share-bar fix (`hp_home_feed_shares_w` not yet read). No product code until `kickoff H7` + `implement`.
+
 
 ### 2026-12-09 — H6 triage (future logging approach)
 

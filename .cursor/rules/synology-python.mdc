@@ -5,7 +5,9 @@ alwaysApply: true
 
 # Synology Python runner
 
-When running Python scripts **on the Synology host** (SSH, Task Scheduler, operator CLI on the NAS):
+Operator / Task Scheduler reference only. Agents do **not** deploy or sync to the NAS (User Rule **Deploy / sync - operator only**). Do not `scp`/`rsync`/`p1-sync` app trees into `/volume1/web`.
+
+When the **operator** runs Python on the Synology host (SSH, Task Scheduler, operator CLI on the NAS):
 
 ```bash
 /volume1/web/run_python.sh rollup.py -purge_webbox_plus4h

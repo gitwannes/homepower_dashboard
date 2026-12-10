@@ -18,11 +18,16 @@ B2b/B5: consumes marstek_intent force_charge (PHP UI) via Modbus write path from
 B5: intent charge_w (500-2500); Pack %/h + max-discharge endurance in live JSON.
 B6: marstek_samples_1s.solar_w from readings (~5 s); /marstek Live sliding graph.
 B2d: charge-cycle open/close into marstek_charge_cycles (1 year retention).
+B2f.3: forced-state record (app_settings marstek_forced_state) written BEFORE any forced write;
+       a failed revert at goal keeps the intent open and retries (no silent completed).
+B2f.5: startup reconcile of leftover forced state; SIGTERM/SIGINT revert Modbus state on exit.
+       Watchdog failsafe (B2f.4) lives in failsafe_revert.py and reads the same record.
 """
 from __future__ import annotations
 
 import json
 import os
+import signal
 import sqlite3
 import sys
 import time
@@ -54,6 +59,8 @@ LOCK_PATH = os.path.join(_SCRIPT_DIR, "poller.lock")
 LOG_PATH = os.path.join(_SCRIPT_DIR, "poller.log")
 # H3: watchdog health SoT (not meter_history.app_settings).
 HEARTBEAT_PATH = os.path.join(_SCRIPT_DIR, "poller.heartbeat")
+# B2f.7: maintenance pause flag written by `watchdog.sh pause <minutes>` (epoch expiry).
+PAUSE_PATH = os.path.join(_SCRIPT_DIR, "watchdog.pause")
 RAW_RETENTION_SEC = 30 * 24 * 3600
 RAW_SOFT_CAP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 # B6 Live now graph needs near-1 s freshness; 20 s batch left a visible lag vs wall-clock axis.
@@ -275,7 +282,8 @@ def _set_setting(meter_db: str, key: str, value: str) -> bool:
         raise
 
 
-def _get_setting(meter_db: str, key: str) -> str:
+def _get_setting(meter_db: str, key: str, strict: bool = False) -> str:
+    """Read one app_settings value. strict=True re-raises locked/busy (no silent "")."""
     import sqlite3
 
     try:
@@ -289,10 +297,77 @@ def _get_setting(meter_db: str, key: str) -> str:
         finally:
             conn.close()
     except sqlite3.OperationalError as exc:
-        if _is_db_locked(exc):
+        if _is_db_locked(exc) and not strict:
             _log_db_locked(f"get_setting:{key}", exc)
             return ""
         raise
+
+
+# B2f.3: app_settings key for the forced-state record. Written BEFORE any forced Modbus
+# write; deleted only after a verified revert. Watchdog failsafe (B2f.4) and startup
+# reconcile (B2f.5) use it to decide what to revert.
+FORCED_STATE_KEY = "marstek_forced_state"
+
+
+def _delete_setting(meter_db: str, key: str) -> bool:
+    """Delete one app_settings row. Soft-fails on locked/busy; False = still present."""
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(meter_db, timeout=30)
+        try:
+            site_config.ensure_schema(conn)
+            with conn:
+                conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+        finally:
+            conn.close()
+        return True
+    except sqlite3.OperationalError as exc:
+        if _is_db_locked(exc):
+            _log_db_locked(f"delete_setting:{key}", exc)
+            return False
+        raise
+
+
+def _set_forced_state(
+    meter_db: str, kind: str, intent_id: Optional[int], charge_w: Optional[int]
+) -> bool:
+    """Persist forced-state BEFORE a forced write. False = not persisted; skip the write."""
+    record = {
+        "kind": kind,
+        "intent_id": intent_id,
+        "charge_w": charge_w,
+        "ts": int(time.time()),
+        "pid": os.getpid(),
+    }
+    return _set_setting(meter_db, FORCED_STATE_KEY, json.dumps(record))
+
+
+def _clear_forced_state(meter_db: str) -> bool:
+    """Remove forced-state after a verified revert. False = still present (safe to retry)."""
+    return _delete_setting(meter_db, FORCED_STATE_KEY)
+
+
+def _get_forced_state(meter_db: str) -> Optional[Dict[str, Any]]:
+    """Parsed forced-state record or None. Strict: raises on locked DB (no guessing)."""
+    raw = _get_setting(meter_db, FORCED_STATE_KEY, strict=True).strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {"kind": "unknown", "raw": raw}
+    if isinstance(data, dict):
+        return data
+    return {"kind": "unknown", "raw": raw}
+
+
+def _forced_state_present(meter_db: str) -> bool:
+    """True when a forced-state record exists. Lock-safe: unknown counts as present (conservative)."""
+    try:
+        return bool(_get_setting(meter_db, FORCED_STATE_KEY, strict=True).strip())
+    except sqlite3.OperationalError:
+        return True
 
 
 def _read_sample(client: ModbusTcpClient) -> Dict[str, Any]:
@@ -583,8 +658,14 @@ def _retention(raw_conn: Any, raw_path: str) -> None:
         raise
 
 
-def _fetch_open_intent(meter_db: str) -> Optional[Dict[str, Any]]:
-    """Latest force_charge row in pending/active/cancel_requested."""
+def _fetch_open_intent(
+    meter_db: str, intent_type: str = "force_charge", strict: bool = False
+) -> Optional[Dict[str, Any]]:
+    """Latest row of intent_type in pending/active/cancel_requested.
+
+    strict=True re-raises locked/busy instead of returning None, so a caller cannot
+    mistake "DB busy" for "no open intent" (B2f.5 startup reconcile).
+    """
     try:
         conn = sqlite3.connect(meter_db, timeout=10)
         try:
@@ -593,16 +674,17 @@ def _fetch_open_intent(meter_db: str) -> Optional[Dict[str, Any]]:
                 """
                 SELECT id, intent_type, target_soc_pct, status, created_at, applied_at, charge_w
                 FROM marstek_intent
-                WHERE intent_type = 'force_charge'
+                WHERE intent_type = ?
                   AND status IN ('pending', 'active', 'cancel_requested')
                 ORDER BY id DESC
                 LIMIT 1
-                """
+                """,
+                (intent_type,),
             ).fetchone()
         finally:
             conn.close()
     except sqlite3.OperationalError as exc:
-        if _is_db_locked(exc):
+        if _is_db_locked(exc) and not strict:
             _log_db_locked("fetch_open_intent", exc)
             return None
         raise
@@ -803,6 +885,7 @@ def _handle_force_charge_intent(
     if status == "cancel_requested":
         try:
             msk_control.revert_self_consumption(client)
+            _clear_forced_state(meter_db)
             _set_intent_status(meter_db, intent_id, "cancelled")
             _log(f"force_charge id={intent_id} cancelled -> Self Consumption")
         except ModbusTcpError as exc:
@@ -815,17 +898,31 @@ def _handle_force_charge_intent(
             _log(f"force_charge id={intent_id} failed: missing target_soc_pct")
             try:
                 msk_control.revert_self_consumption(client)
+                _clear_forced_state(meter_db)
             except ModbusTcpError:
+                # Record kept: startup reconcile / watchdog failsafe retries the revert.
                 pass
             return None, None
 
         # Goal already reached (e.g. SOC rose before apply).
         if soc is not None and float(soc) >= float(goal):
-            if applied_intent_id == intent_id or status == "active":
+            # B2f.3: revert FIRST, mark completed only after the revert is confirmed.
+            # A failed revert keeps the intent open and the record set; the next tick retries.
+            # (Previously the intent was marked completed even on revert failure: never retried.)
+            if (
+                applied_intent_id == intent_id
+                or status == "active"
+                or _forced_state_present(meter_db)
+            ):
                 try:
                     msk_control.revert_self_consumption(client)
                 except ModbusTcpError as exc:
-                    _log(f"force_charge complete revert failed id={intent_id}: {exc}")
+                    _log(
+                        f"force_charge complete revert failed id={intent_id}: {exc} "
+                        "(intent stays open; retry next tick)"
+                    )
+                    return applied_intent_id, applied_charge_w
+            _clear_forced_state(meter_db)
             _set_intent_status(meter_db, intent_id, "completed", set_applied=True)
             _log(f"force_charge id={intent_id} completed soc={soc} goal={goal}")
             return None, None
@@ -837,6 +934,10 @@ def _handle_force_charge_intent(
             or applied_charge_w != want_w
         )
         if need_apply:
+            # B2f.3: persist forced-state BEFORE the forced write. If it cannot be stored,
+            # skip the write this tick (the intent stays pending and is retried).
+            if not _set_forced_state(meter_db, "force_charge", intent_id, want_w):
+                return applied_intent_id, applied_charge_w
             try:
                 msk_control.apply_force_charge(client, want_w)
                 _set_intent_status(meter_db, intent_id, "active", set_applied=True)
@@ -890,6 +991,92 @@ def _handle_probe_request(meter_db: str, client: Optional[ModbusTcpClient]) -> N
     _set_setting(meter_db, "marstek_probe_done_ts", str(int(time.time())))
 
 
+def _maintenance_pause_active() -> bool:
+    """B2f.7: True while a `watchdog.sh pause` flag holds an unexpired epoch. Missing/bad = not paused."""
+    try:
+        with open(PAUSE_PATH, "r", encoding="ascii", errors="replace") as fh:
+            raw = fh.read().strip()
+    except OSError:
+        return False
+    try:
+        expires = int(raw)
+    except ValueError:
+        return False
+    return time.time() < expires
+
+
+class _StopRequested(BaseException):
+    """SIGTERM / SIGINT unwind. BaseException so `except Exception` cannot swallow it (B2f.5)."""
+
+    def __init__(self, signame: str) -> None:
+        super().__init__(signame)
+        self.signame: str = signame
+
+
+def _on_stop_signal(signum: int, _frame: Any) -> None:
+    """Signal handler: unwind run_forever so the finally block reverts Modbus state."""
+    raise _StopRequested(signal.Signals(signum).name)
+
+
+def _startup_reconcile(meter_db: str, client: ModbusTcpClient) -> None:
+    """B2f.3 / B2f.5: decide what a (re)started poller does with leftover forced state.
+
+    - Leftover force_discharge (record or open intent): revert, close intent as failed.
+      A discharge never resumes after a restart.
+    - No open force_charge: revert (idempotent, locked Q2), clear record.
+    - Open force_charge: leave it; the intent handler resumes it, record kept.
+
+    Raises ModbusTcpError on a failed revert (caller retries on the next read) and
+    sqlite3.OperationalError when the DB is busy (strict reads: no decision on a locked DB).
+    """
+    state = _get_forced_state(meter_db)
+    charge_open = _fetch_open_intent(meter_db, "force_charge", strict=True)
+    discharge_open = _fetch_open_intent(meter_db, "force_discharge", strict=True)
+    discharge_leftover = discharge_open is not None or (
+        state is not None and state.get("kind") == "force_discharge"
+    )
+    if discharge_leftover:
+        msk_control.revert_self_consumption(client)
+        if discharge_open is not None:
+            _set_intent_status(meter_db, int(discharge_open["id"]), "failed")
+        _clear_forced_state(meter_db)
+        _log("startup: leftover force_discharge reverted to Self Consumption; intent closed failed")
+        return
+    if charge_open is None:
+        msk_control.revert_self_consumption(client)
+        _clear_forced_state(meter_db)
+        _log("startup: no open force_charge; reverted to Self Consumption (idempotent)")
+        return
+    # The record is re-set by the intent handler right before the re-apply (_set_forced_state),
+    # so it may be absent here (e.g. the watchdog failsafe already deleted it).
+    _log(
+        f"startup: open force_charge id={charge_open['id']} resumes via intent handler; "
+        "forced-state record re-set on re-apply"
+    )
+
+
+def _shutdown_revert(
+    meter_db: str, client: Optional[ModbusTcpClient], applied_intent_id: Optional[int]
+) -> None:
+    """B2f.5: revert Modbus forced state on clean exit (SIGTERM / SIGINT / marstek_ip cleared).
+
+    Best-effort and never raises. On failure the record is kept, so the watchdog
+    failsafe (B2f.4) or the next poller start retries. Without a Modbus session
+    (client None) the record is left for the failsafe.
+    """
+    if applied_intent_id is None and not _forced_state_present(meter_db):
+        return
+    if client is None:
+        _log("shutdown: forced state present but no Modbus session; left for watchdog failsafe")
+        return
+    try:
+        msk_control.revert_self_consumption(client)
+        _clear_forced_state(meter_db)
+        _log("shutdown: reverted to Self Consumption")
+    except Exception as exc:
+        _log(f"shutdown: revert failed ({exc}); forced state kept for watchdog failsafe")
+
+
 def run_forever() -> None:
     import sqlite3
 
@@ -897,6 +1084,11 @@ def run_forever() -> None:
     settings, stored, meter_db = _settings_bundle()
     if not (settings.get("marstek_ip") or "").strip():
         print("marstek_ip empty; poller not starting.", flush=True)
+        sys.exit(0)
+
+    # B2f.7: a maintenance pause (probe / kill test window) keeps the poller from starting.
+    if _maintenance_pause_active():
+        print("marstek maintenance pause active; poller not starting.", flush=True)
         sys.exit(0)
 
     lock_fd = _acquire_lock()
@@ -930,6 +1122,8 @@ def run_forever() -> None:
     solar_last_fetch = 0.0
     link_ok = False
     stop = False
+    # B2f.5: startup reconcile runs once per process, after the first good Modbus read.
+    startup_reconciled = False
     # B2b/B5: which force_charge intent id + watts we have applied in this process.
     applied_force_intent_id: Optional[int] = None
     applied_force_charge_w: Optional[int] = None
@@ -939,6 +1133,9 @@ def run_forever() -> None:
     last_force_intent_id: Optional[int] = None
     last_force_intent_status: Optional[str] = None
 
+    # B2f.5: SIGTERM/SIGINT unwind through the finally block (Modbus revert on exit).
+    signal.signal(signal.SIGTERM, _on_stop_signal)
+    signal.signal(signal.SIGINT, _on_stop_signal)
     try:
         while not stop:
             try:
@@ -1027,6 +1224,10 @@ def run_forever() -> None:
                     try:
                         assert client is not None
                         sample = _read_sample(client)
+                        if not startup_reconciled:
+                            # B2f.3/B2f.5: ModbusTcpError / sqlite busy retry on next pass.
+                            _startup_reconcile(meter_db, client)
+                            startup_reconciled = True
                         link_ok = True
                         live = _build_live_payload(sample, ts, p1_cache, solar_cache)
                         do_live, live_sig = _should_write_live_warehouse(
@@ -1198,6 +1399,9 @@ def run_forever() -> None:
                     elapsed = time.time() - loop_start
                     sleep_for = max(0.05, 1.0 - elapsed)
                     time.sleep(sleep_for)
+            except _StopRequested as stop_exc:
+                _log(f"marstek poller stopped ({stop_exc.signame})")
+                stop = True
             except KeyboardInterrupt:
                 _log("marstek poller stopped (KeyboardInterrupt)")
                 stop = True
@@ -1219,6 +1423,8 @@ def run_forever() -> None:
                 _flush_samples(raw_conn, pending)
             except Exception:
                 pass
+        # B2f.5: clean exit reverts forced Modbus state (no-op when nothing is forced).
+        _shutdown_revert(meter_db, client, applied_force_intent_id)
         if client is not None:
             client.close()
         try:

@@ -49,8 +49,29 @@ From `/volume1/web` or `/volume1/web/marstek`:
 | `failsafe-arm` | Charge at low W (default 500); on Ctrl+C **leaves forced** (no auto-revert). Watch the pack, then run `revert`. |
 | `charge-soc --goal N` | Charge at 2000 W until SOC ≥ N (40–95), then revert. |
 | `revert` | Stop force + clear setpoints + Self Consumption. |
+| `discharge --export-guard-w N` | Stepped forced discharge 500 / 1000 / 2000 W, house-load capped, export guard N W. Needs a watchdog pause; see below. |
 
-Useful flags: `--interval 1.0`, `--hold-s 45`, `--low-w 500`, `--high-w 2000`, `--force` (override poller-alive refuse; unsafe).
+Useful flags: `--interval 1.0`, `--hold-s 45`, `--low-w 500`, `--high-w 2000`, `--force` (override poller-alive refuse; unsafe; not accepted by `discharge`).
+
+## Discharge probe (B2f.1)
+
+Forced discharge with a house-load cap and an export guard. Acceptance export guard is **50 W** (operator decision 2026-12-09). Use the watchdog pause, not `stop`, so the DSM `ensure` task cannot restart the poller mid-run:
+
+```bash
+/volume1/web/marstek/watchdog.sh pause 8
+/volume1/web/run_python.sh marstek/probe_control.py discharge --export-guard-w 50
+/volume1/web/marstek/watchdog.sh resume
+```
+
+- The pause must have at least the planned run length + 120 s left (planned = 260 s at the default 60 s hold). Otherwise the probe refuses to start.
+- Run with a steady house load on (e.g. a heater). Ironing or other large loads caused export swings of several kW during the 2026-12-09 runs.
+- Steps: 500, 1000, 2000 W. Each setpoint is capped at the house load minus 100 W (floored to 50 W). House load is the smaller of the raw estimate and a 20 s rolling median (drops are followed at once, rises need the median to confirm). A step whose cap leaves no headroom is skipped. Ramp limit 500 W per 10 s in both directions. Hold per step: `--discharge-hold-s` (default 60); the hold timer runs while the setpoint is within 100 W of the cap.
+- Start gate: SOC >= 25 %. Pre-flight: P1 must be readable within 5 s and not already beyond the guard. A `marstek_forced_state` record already present also refuses.
+- Abort, revert immediately (no ramp-down): SOC <= 20 %; P1 unreadable on 3 consecutive polls; P1 export beyond the guard on any single sample; step over its time budget; pause expiry; stop signal.
+- Normal end: ramp to 0 W, then revert.
+- Revert verifies readback: `42010=0`, `42021=0`, `42000=0x55BB`, `43000=1`. The forced-state record is cleared only after that readback matches. If it does not, the record stays for the watchdog failsafe.
+- Exit codes: 0 pass; 1 abort or revert not verified; 2 refused before any write.
+- Guard trips on single samples (no debounce). Known limit: an export swing after arming trips the guard, it is not prevented.
 
 ## After probing
 

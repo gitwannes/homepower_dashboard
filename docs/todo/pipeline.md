@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-09 (**A32** Done, DST test waived; **B2d** Done; **B2f** kicked off; **H6** triaged; Sequence **B2f** → **W1** → **B2e** → **W3** → **B2g** → **H6** → **B2h** → **Ops7**; Parallel **H5**)
+**Last updated:** 2026-12-09 (**A32** Done, DST test waived; **B2d** Done; **B2f.1** DS723 smoke runs 8-13 recorded (acceptance guard **50 W**; 50 W steady-load run open); **B2f** kickoff locked (Q5 = option a+c; sauna not used during tests); **H6** triaged; **H7** triaged (hero formula consistency bugfix); Sequence **B2f** → **W1** → **B2e** → **W3** → **B2g** → **H6** → **B2h** → **H7** → **Ops7**; Parallel **H5**)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -98,14 +98,15 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | # | Status | Size | Id | What | Detail |
 |---|---|---|---|---|---|
-| 1 | open | S | **B2f** | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death (subphases) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 1 | coding (B2f.1 / B2f.3 / B2f.4 / B2f.5 / B2f.7 / B2f.8 written 2026-12-09; B2f.1 smoke-tested DS723 runs 8-13, 50 W acceptance run open; B2f.2 / B2f.6 open) | S | **B2f** | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death (subphases B2f.1–B2f.8; B2f.3/B2f.4 first) | [`phaseB-battery.md`](phaseB-battery.md) |
 | 2 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | 3 | open | L | **B2e** | Battery policy engine remainder (Peak Guard / Heavy-Load / BMS cal; prior **B2** body) | [`phaseB-battery.md`](phaseB-battery.md) |
 | 4 | open | L | **W3** | Bridge extension (sauna state / Real W / 11001 Wh / element sum) + W-budget cap write + WanOS entry | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | 5 | open | L | **B2g** | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped) | [`phaseB-battery.md`](phaseB-battery.md) |
 | 6 | open | TBD | **H6** | Logging approach for future features (triage; size TBD at kickoff) | [`phaseH-hardening.md`](phaseH-hardening.md) |
 | 7 | open | S | **B2h** | Edit / refine Charge cycles table filters (`/marstek`) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 8 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
+| 8 | open | TBD | **H7** | bugfix: index hero formula consistency (Solar + Grid - Battery = Home; no silent clamp to 0 W on negative residual; home-feed share bar summing to 138%) | [`phaseH-hardening.md`](phaseH-hardening.md) |
+| 9 | open | M | **Ops7** | `notifier.py` (roadmap Phase 3) | [`roadmap.md`](../roadmap.md) |
 **Queued in letter B (after B2g):** **B3+** euro / dry-run — [`phaseB-battery.md`](phaseB-battery.md).  
 **Note:** Done **B2a**–**B2d**. Open letter B: **B2h**, **B2e**, **B2f**, **B2g**. **B3**/**B4** ids not reused (B3+ queued, B4 Done); operator "B3"/"B4" → **B2f**/**B2g** (2026-12-09).
 
@@ -137,4 +138,4 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 | **B** | Marstek battery: B1–B1d / **B2a**–**B2d** / **B4**–**B6** / **B99** Done; **B2h**, **B2e**, **B2f**, **B2g** open; B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** and **W3** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| **H** | Operational & Settings hardening (**H1**–**H4** Done; **H5** Parallel open; **H6** Sequence open after **B2g**) | [`phaseH-hardening.md`](phaseH-hardening.md) |
+| **H** | Operational & Settings hardening (**H1**–**H4** Done; **H5** Parallel open; **H6** Sequence open after **B2g**; **H7** Sequence open after **B2h**) | [`phaseH-hardening.md`](phaseH-hardening.md) |

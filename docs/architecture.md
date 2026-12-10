@@ -142,6 +142,15 @@ Optional Venus battery observe (no policy writes yet — control is **B2**). Reg
 | Analytics / Summary / Top-N | Battery history when warehouse has samples in range. Analytics: Battery W + SOC% secondary axis on all views; Balance uses battery in house load (null battery ⇒ without battery for that slot). Gap: bridge ≤2 missing slots. Summary **Battery** metric + Top-N charge/discharge rankings. Inactive + history → chip **`Battery inactive`**. Never configured / no battery data → hide battery chrome. |
 | Backup | Ops5: **D**/**M** = `meter_history.db` only; **W** (Sunday) also `marstek_raw.db` when present (`HP_BACKUP_MARSTEK_RAW=0` excludes raw). |
 
+### Marstek: observed behaviour and known limits (2026-12-09)
+
+- **Sign convention (verified against 1 s data):** `ac_power_w` positive = charge, negative = discharge. `dc_power_w` positive = discharge, negative = charge. During AC discharge below -300 W, DC averages about +590 W.
+- **House load:** the poller computes `house = solar + P1 grid - battery` (battery positive when charging). P1 grid positive = import.
+- **Force charge completion:** at SOC at or above the goal, the poller reverts to Self Consumption and sets the intent to `completed`. The revert is poller-side (AC drops to 0 within about 1 s). **Known gap:** if the revert raises a Modbus error, the intent is still set to `completed` and nothing retries. The cancel path does retry. Tracked in [`docs/todo/phaseB-battery.md`](todo/phaseB-battery.md) §6k (B2f.3 / B2f.4).
+- **Native Self Consumption on load steps:** a 1.9 kW step up gave about 90 s of grid import before the battery responded. A 1.9 kW step down gave about 20 s of export, about 10 Wh. Steady state held within about -50 to +60 W.
+- **Idle standby drain:** with AC at 0 W, the pack lost about 4.8 W internally (DC discharge), about 0.1 SOC points per hour, from Dec 6 to Dec 9. The lifetime discharge counter did not move. The 12% floor does not stop it.
+- **Not logged:** `temp_c` is hard-coded to NULL (no temperature register mapped). `inv_state` reads 39xxx values during Dec 7 13:15 to 17:13, which looks like a register misread.
+
 Delivery locks / soak checklist / B2 design: [`docs/todo/phaseB-battery.md`](todo/phaseB-battery.md). Deploy tasks: [`deploy.md`](deploy.md).
 
 ## UI map
