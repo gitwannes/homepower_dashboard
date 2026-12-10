@@ -2,8 +2,10 @@
 # --- file: find_p1.py ---
 """Scan a local IPv4 subnet to locate HomeWizard P1 smart meter dongles.
 
-Checks both /api (device identity) and /api/v1/data (live DSMR payload),
-and inspects the currently configured p1_ip from meter_history.db when present.
+Checks both /api (device identity) and /api/v1/data (live DSMR payload).
+/api timeout alone is not fatal: /api/v1/data is still tried (logger/poller path).
+A successful configured p1_ip check from meter_history.db counts as a hit so
+scan-load misses do not report FAIL while the meter is ONLINE.
 Zero pip dependencies; Python 3.9+ compatible; plain ASCII console output.
 
 Synology usage:
@@ -149,8 +151,14 @@ def _parse_json_dict(text: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _inspect_configured_host(host: str, timeout: float) -> str:
-    """Explain what currently answers at the configured p1_ip."""
+def _inspect_configured_host(
+    host: str, timeout: float
+) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Explain what currently answers at the configured p1_ip.
+
+    Returns (status_line, data_payload). data_payload is set when /api/v1/data
+    returned a live HomeWizard P1 JSON body (same path as logger/poller).
+    """
     url = f"http://{host}/api/v1/data"
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
@@ -158,8 +166,12 @@ def _inspect_configured_host(host: str, timeout: float) -> str:
             body = resp.read(16384).decode("utf-8", errors="replace")
             payload = _parse_json_dict(body)
             if payload and "active_power_w" in payload:
-                return f"ONLINE HomeWizard P1 ({payload.get('active_power_w')} W)"
-            return f"HTTP {resp.status}, but response is not a HomeWizard P1 JSON payload"
+                line = f"ONLINE HomeWizard P1 ({payload.get('active_power_w')} W)"
+                return line, payload
+            return (
+                f"HTTP {resp.status}, but response is not a HomeWizard P1 JSON payload",
+                None,
+            )
     except urllib.error.HTTPError as exc:
         server = exc.headers.get("Server", "") if exc.headers else ""
         auth = exc.headers.get("WWW-Authenticate", "") if exc.headers else ""
@@ -169,24 +181,37 @@ def _inspect_configured_host(host: str, timeout: float) -> str:
         if auth:
             extra_parts.append(f"WWW-Authenticate={auth}")
         extra = f" ({', '.join(extra_parts)})" if extra_parts else ""
-        return f"HTTP {exc.code} {exc.reason}{extra} - NOT a ready P1 endpoint"
+        return f"HTTP {exc.code} {exc.reason}{extra} - NOT a ready P1 endpoint", None
     except socket.timeout:
-        return f"Timed out after {timeout:.1f}s (no HTTP response on port 80)"
+        return f"Timed out after {timeout:.1f}s (no HTTP response on port 80)", None
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
-        return f"Unreachable on HTTP port 80 ({reason})"
+        return f"Unreachable on HTTP port 80 ({reason})", None
     except Exception as exc:
-        return f"Probe error ({exc})"
+        return f"Probe error ({exc})", None
+
+
+def _hit_from_p1_data(ip: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    """Build a scan-style hit from a known-good /api/v1/data payload."""
+    return {
+        "kind": "p1_ready",
+        "ip": ip,
+        "info": {},
+        "data": data,
+        "data_status": 200,
+        "error": None,
+    }
 
 
 def _probe_candidate(ip: str, timeout: float) -> Optional[Dict[str, Any]]:
-    """Probe a single IPv4 host for HomeWizard Energy API endpoints."""
+    """Probe a single IPv4 host for HomeWizard Energy API endpoints.
+
+    /api is preferred for identity, but a concurrent /24 scan often times it out
+    while /api/v1/data (logger/poller path) still answers. Do not hard-bail on
+    /api failure alone.
+    """
     api_status, _api_headers, api_body = _http_get(f"http://{ip}/api", timeout)
     api_json = _parse_json_dict(api_body) if api_body else None
-
-    # Fast exit if port 80 did not respond at all on /api
-    if api_status == 0:
-        return None
 
     is_hw_info = bool(
         api_json and ("product_type" in api_json or "api_version" in api_json)
@@ -196,8 +221,11 @@ def _probe_candidate(ip: str, timeout: float) -> Optional[Dict[str, Any]]:
 
     data_status = 0
     data_json: Optional[Dict[str, Any]] = None
-    # Query /api/v1/data if /api looked like HomeWizard or returned 404/200
-    if is_hw_info or api_status in (200, 403, 404):
+    # Query live data when /api looks like HomeWizard, returned a normal HTTP
+    # status, or timed out / failed entirely (status 0) - P1 may still answer
+    # on /api/v1/data under scan load.
+    should_fetch_data = is_hw_info or api_status in (0, 200, 403, 404)
+    if should_fetch_data:
         data_status, _data_headers, data_body = _http_get(
             f"http://{ip}/api/v1/data", timeout
         )
@@ -207,6 +235,10 @@ def _probe_candidate(ip: str, timeout: float) -> Optional[Dict[str, Any]]:
             if isinstance(err_candidate, dict) and "id" in err_candidate:
                 hw_error_obj = err_candidate
                 is_hw_disabled = True
+
+    # Both /api and /api/v1/data unreachable - not a candidate.
+    if api_status == 0 and data_status == 0:
+        return None
 
     is_p1_data = bool(
         data_json
@@ -266,8 +298,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=1.5,
-        help="Per-request HTTP timeout in seconds (default: 1.5).",
+        default=2.5,
+        help="Per-request HTTP timeout in seconds (default: 2.5).",
     )
     parser.add_argument(
         "--workers",
@@ -283,6 +315,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     configured_ip, db_path = _load_configured_p1_ip()
     local_ip = _detect_local_ipv4()
+    # Dedicated configured-IP check gets a bit more headroom than the /24 sweep.
+    configured_timeout = max(args.timeout, 3.0)
+    configured_data: Optional[Dict[str, Any]] = None
 
     if db_path:
         print(f"Settings DB         : {db_path}")
@@ -292,7 +327,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"Host LAN IPv4       : {local_ip or '(unknown)'}")
 
     if configured_ip:
-        status_line = _inspect_configured_host(configured_ip, max(args.timeout, 2.0))
+        status_line, configured_data = _inspect_configured_host(
+            configured_ip, configured_timeout
+        )
         print(f"Check {configured_ip.ljust(14)}: {status_line}")
 
     fallback_ips: List[str] = []
@@ -329,6 +366,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             res = fut.result()
             if res is not None:
                 found.append(res)
+
+    # Scan-load false negatives: retry the configured host alone, then fall back
+    # to the successful /api/v1/data inspect payload so ONLINE never becomes FAIL.
+    if configured_ip:
+        already = any(str(r.get("ip")) == configured_ip for r in found)
+        if not already:
+            dedicated = _probe_candidate(configured_ip, configured_timeout)
+            if dedicated is not None:
+                found.append(dedicated)
+            elif configured_data is not None:
+                found.append(_hit_from_p1_data(configured_ip, configured_data))
 
     found.sort(key=lambda item: ipaddress.IPv4Address(str(item["ip"])))
 

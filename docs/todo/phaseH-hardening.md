@@ -56,6 +56,20 @@ Related context (not H6 scope): the B2f.7 logging decisions for `poller.log` are
 > when P1 meter is offline, in settings: run P1 detection and when found: allow P1 IP to be changed to this
 > 	also detection like P1 for marstek & webbox?
 
+This is the output for the 'Sofie' plant - we need P1 meter with ID 314C475A30353734333137323430 -- we also need to select the correct one if both get a new IP address
+[ OK ] #1 Found P1 Meter (HWE-P1) at 192.168.0.252 [matches Settings p1_ip]
+       * Endpoint      : http://192.168.0.252/api/v1/data
+       * Dongle S/N    : 5c2faf1b784a (FW 6.0503)
+       * Smart Meter   : Fluvius 253967035_D | DSMR v50 | ID 3153414733323030323733303533
+       * Wi-Fi         : klepkens (100%)
+       * Active Power  : 125 W
+[ OK ] #2 Found P1 Meter (HWE-P1) at 192.168.0.254 [NEW IP - Settings still has 192.168.0.252]
+       * Endpoint      : http://192.168.0.254/api/v1/data
+       * Dongle S/N    : 5c2faf0065bc (FW 6.0503)
+       * Smart Meter   : LGF5E360 | DSMR v50 | ID 314C475A30353734333137323430
+       * Wi-Fi         : klepkens (100%)
+       * Active Power  : 3270 W
+
 **Placement:** **H5** (Settings / probe affinity). Parallel — independent of **W1** / **B2**. Kickoff locks discovery method, UX (detect button vs auto), and apply-IP confirm flow. No product code until `kickoff H5` + `implement`.
 
 ### 2026-12-04 — close H4

@@ -3,7 +3,7 @@
 
 Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Delivery backlog: [`todo/pipeline.md`](todo/pipeline.md).
 
-**Last checked:** 2026-12-01 (**H1** Settings Save hardening; `find_p1.py` LAN discovery)
+**Last checked:** 2026-12-10 (`find_p1.py`: /api/v1/data fallthrough + configured-IP hit; default timeout 2.5s)
 
 ---
 
