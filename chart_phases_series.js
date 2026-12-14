@@ -1,7 +1,8 @@
 // --- file: chart_phases_series.js ---
 /**
- * A31: Phases view series checkboxes — defaults, localStorage, net-injection Surplus.
+ * A31: Phases view series checkboxes - defaults, localStorage, net-injection Surplus.
  * A33: viewframe kWh / SOC sentences for the analytics Phases checkboxes.
+ * A33b: SOC same-sign run totals on the finite chart polyline (no 1 pp floor).
  * Surfaces: index + analytics Phases only. The energy helpers are analytics-only.
  */
 (function (global) {
@@ -347,8 +348,11 @@
     }
 
     /**
-     * SOC charge and discharge in percentage points. Steps under 1 point are ignored.
-     * Both samples must sit inside the visible range. The starting percent is not added.
+     * SOC charge and discharge in percentage points (A33b).
+     * Walks the same finite polyline the chart draws (null / non-finite y omitted),
+     * clipped to [startMs, endMs]. Same-sign sample-to-sample deltas form one run;
+     * a sign flip ends the run. No per-sample or per-run 1 pp floor. The starting
+     * percent is not added - only deltas.
      *
      * @param {Array<{x: number, y: number|null}>|*} points
      * @param {number} startMs
@@ -358,36 +362,51 @@
     function hpSocRunTotals(points, startMs, endMs) {
         var charge = 0;
         var discharge = 0;
-        if (!Array.isArray(points)) {
+        if (!Array.isArray(points) || !(endMs > startMs)) {
             return { charge: 0, discharge: 0 };
         }
-        var prev = null;
+        /** @type {Array<{x: number, y: number}>} */
+        var poly = [];
         for (var i = 0; i < points.length; i++) {
             var p = points[i];
             if (!p || p.x === null || p.x === undefined || !Number.isFinite(Number(p.x))) {
-                prev = null;
                 continue;
             }
-            var finite = p.y !== null && p.y !== undefined && Number.isFinite(Number(p.y));
-            if (!finite) {
-                prev = null;
+            if (p.y === null || p.y === undefined || !Number.isFinite(Number(p.y))) {
                 continue;
             }
             var x = Number(p.x);
-            var y = Number(p.y);
-            if (
-                prev
-                && prev.x >= startMs && prev.x <= endMs
-                && x >= startMs && x <= endMs
-            ) {
-                var delta = y - prev.y;
-                if (delta >= 1) {
-                    charge += delta;
-                } else if (delta <= -1) {
-                    discharge += -delta;
-                }
+            if (x < startMs || x > endMs) {
+                continue;
             }
-            prev = { x: x, y: y };
+            poly.push({ x: x, y: Number(p.y) });
+        }
+        if (poly.length < 2) {
+            return { charge: 0, discharge: 0 };
+        }
+        var runSum = 0;
+        for (var j = 1; j < poly.length; j++) {
+            var delta = poly[j].y - poly[j - 1].y;
+            if (Math.abs(delta) < 1e-12) {
+                continue;
+            }
+            if (runSum === 0) {
+                runSum = delta;
+            } else if ((runSum > 0) === (delta > 0)) {
+                runSum += delta;
+            } else {
+                if (runSum > 0) {
+                    charge += runSum;
+                } else {
+                    discharge += -runSum;
+                }
+                runSum = delta;
+            }
+        }
+        if (runSum > 0) {
+            charge += runSum;
+        } else if (runSum < 0) {
+            discharge += -runSum;
         }
         return { charge: charge, discharge: discharge };
     }

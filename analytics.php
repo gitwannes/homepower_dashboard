@@ -404,7 +404,7 @@ $defaultCompare2 = $twoDaysAgo;
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
     <script src="chart_yaxis.js?v=a31b"></script>
-    <script src="chart_phases_series.js?v=a33a"></script>
+    <script src="chart_phases_series.js?v=a33b"></script>
     <script src="chart_csv.js?v=a32a"></script>
     <script src="chart_datetime.js?v=a33a"></script>
     <style>

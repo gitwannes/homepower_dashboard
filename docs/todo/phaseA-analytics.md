@@ -1,8 +1,8 @@
 # --- file: docs/todo/phaseA-analytics.md ---
 # Phase A (continued) â Analytics UI + plant config
 
-**Status:** **A4**-**A32** Done. **A33** open (Parallel). (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-14 (**A33** code written, not closed)  
+**Status:** **A4**-**A33b** Done. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
+**Last updated:** 2026-12-14 (**A33b** closed)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) - `chart_yaxis.js` - `chart_phases_series.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
@@ -11,7 +11,8 @@
 
 | Id | Status | What |
 |---|---|---|
-| **A33** | open (Parallel, code written 2026-12-14) | Phases viewframe energy lines + shared window snap (Today renamed to 1 day). See section A33 |
+| **A33b** | Done (2026-12-14) | bugfix: Phases SOC energy line — same-sign run totals + same polyline as chart (amends A33 L11). See section A33b |
+| **A33** | Done (2026-12-14) | Phases viewframe energy lines + shared window snap (Today renamed to 1 day). See section A33 |
 | **A32** | Done (2026-12-09; autumn DST test waived by operator) | Settings 1-min readings CSV: column 1 `Timestamp` as `YYYY-MM-DD HH:MM:SS` local; Plant ID in filename. Chart day CSV folded in (L8-L10). See section A32 |
 | **A31** | Done | Phases series checkboxes + Grid total + keep drag-zoom + Reset view defaults. Product: [`docs/architecture.md`](../architecture.md) |
 | **A30** | Done | Chart window pill + Y-axis snap and arrows. Product: [`docs/architecture.md`](../architecture.md) |
@@ -43,13 +44,32 @@
 | **A26** | Done | bugfix: purge WebBox +4h :00 clones; Virtual best-day yield + integer Y |
 | **A27** | Done | weather period avgs + Records (wind/module/rad) |
 
-**Parallel:** **A14**-**A31** + **A11** + **A23** + **A32** all Done. **A33** open (Parallel).
+**Parallel:** **A14**-**A33b** + **A11** + **A23** + **A32** all Done. No open A Parallel.
 
 **Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** unit-snap Y + arrows (Done 2026-12-07). **A31** Done: Phases series checkboxes + keep-zoom + Reset view defaults.
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-14 - triage/kickoff A33b (SOC run totals align with chart)
+
+Operator (screenshots of Phases 7 d Battery+SOC; start SOC 12%, end 9,9%):
+
+> 7day graph - 2 screenshots: 1 SOC in the beginning (12%), 1 at the end (9,9%) - so the "charged 105,9% - discharged 38,9% = charged 67%" is not correct - should be 2,1% - also charged seems not correct: seems te be more & fore sure discharge is not correct
+> check
+
+Follow-up (day-3 peak ~80% -> ~10% vs discharged 38,9% for the whole week):
+
+> I think only the SOC is the issue - but even woth the 1% rule, you clearly see that the discharge is a lot more than 38,9% - the 2nd peak (3rd day in the graph) shows a decline from around 80% to around 10M, this is a lot more than 1%
+
+Agreed direction (operator):
+
+> "accumulate same-sign runs" must be the rule - will that fix the numbers and align it with visual? if not or not completely: give proposal which does
+
+> ok, kickoff this solution (fold into A33b)
+
+Placed **A33b** (letter A, analytics track, Parallel bugfix under A33). Amends A33 L11 only. Watt kWh lines out of scope.
 
 ### 2026-12-14 - triage A33 (phases viewframe totals + window snap)
 
@@ -1935,12 +1955,14 @@ See Verbatim inbox **2026-12-08 triage** + **2026-12-09 kickoff/implement/close*
 
 ## A33 - Phases viewframe energy lines + window snap
 
-**Status:** open (Parallel). Kickoff locked 2026-12-14. Code written 2026-12-14. Not closed.  
+**Status:** Done (closed 2026-12-14). Kickoff locked 2026-12-14. Code written 2026-12-14.  
 **Placement:** Parallel (operator 2026-12-14). Letter A. See [`pipeline.md`](pipeline.md).  
 **Size:** M  
-**Product:** [`docs/architecture.md`](../architecture.md) (analytics explorer window + Phases lines). Updated 2026-12-14. Phase not closed.
+**Product:** [`docs/architecture.md`](../architecture.md) (analytics explorer window + Phases lines).  
 
-Triage answers and kickoff answers are in the verbatim inbox (2026-12-14). Code written 2026-12-14 (`implement`). Not closed.
+**Shipped summary:** Power-chart preset snap (15 min–24 h floor; 7 d midnight-to-midnight); chip word `1 day`; Phases energy sentences (trapezoid kWh + SOC body). SOC per-sample 1 pp rule was **superseded by A33b** before A33 close. Gas/water and weather keep end-at-now except the shared `1 day` chip.
+
+Triage / kickoff answers stay in the verbatim inbox (2026-12-14).
 
 ### Locks (kickoff 2026-12-14)
 
@@ -1956,15 +1978,52 @@ Triage answers and kickoff answers are in the verbatim inbox (2026-12-14). Code 
 | L8 | One line per checked series, under the Phases checkbox row, checkbox order. Skip unchecked series and skip Battery or SOC when that control is hidden. Lines refresh on preset, pan, zoom, and checkbox toggle. Pattern: `{Name}, {range}, {chip}, {body}`. Chip text matches the button (`15 min`, `1 h`, `2 h`, `6 h`, `24 h`, `1 day`, `7 d`) and is omitted when the pill is off. Names match the checkboxes (`Grid total`, `L1`, `L2`, `L3`, `Battery`, `SOC`, `Home`, `Solar`, `Surplus`). |
 | L9 | kWh is a trapezoid of the visible watt polyline, clipped to the visible range. A missing sample breaks the line; that gap adds nothing. No segment is drawn across a null. One decimal, comma, space before the unit (`5,0 kWh`, `2,5 kWh`). Both sides zero: `0 kWh`. |
 | L10 | Grid total, L1, L2, L3: above 0 is withdrawn, below 0 is injected. Battery: above 0 is charged, below 0 is discharged. Surplus is already injection only: `injected`. Home and Solar count only positive watts; a negative sample adds nothing. Home body word is `used`. Solar body word is `generated`. Both sides non-zero: `{a} X - {b} Y = {winner} Z`, winner is the larger raw total. Equal and non-zero: `= net 0 kWh`. One side only: no equation and no word Total. |
-| L11 | SOC is percent, not kWh. Sum sample-to-sample rises and falls. Do not count the starting percent. Ignore a step whose absolute change is smaller than 1 percentage point. A slow ramp of 0.4 point steps that totals several points therefore counts as nothing. Both sides: `charged 20% - discharged 50% = discharged 30%`. Equal and non-zero: `= net 0%`. Both zero: `0%`. One decimal comma, drop a trailing `,0`, no space before `%`. |
+| L11 | SOC is percent, not kWh. Sum sample-to-sample rises and falls. Do not count the starting percent. Ignore a step whose absolute change is smaller than 1 percentage point. A slow ramp of 0.4 point steps that totals several points therefore counts as nothing. Both sides: `charged 20% - discharged 50% = discharged 30%`. Equal and non-zero: `= net 0%`. Both zero: `0%`. One decimal comma, drop a trailing `,0`, no space before `%`. **Superseded by A33b** (same-sign runs + same polyline as chart). |
 | L12 | Compare the raw totals, then format. A net that rounds to `0,0` still uses the winning side's word when the raw totals differ. |
 | L13 | Out of scope: snapping or range-text rules on the gas/water card and `weather.php` (those windows stay rolling; only the chip word changed), index live chart, meter-register kWh, changing `hpFmtDateTime`. Amended 2026-12-14. |
 
-### DoD (for implement)
+### DoD (close-out 2026-12-14)
 
-- [ ] L1-L13 match the running top chart (math checked in node 2026-12-14; page not opened in a browser). `php -l` on this machine's PHP 8.2.36 is clean for `analytics.php`, `explorer_chart.php`, `weather.php`, and `index.php`. Synology's PHP version is still unknown. Snap helpers were executed under Europe/Brussels on that 8.2 CLI and matched the locked 15 min / 1 h / 6 h / 24 h / 7 d examples.
-- [x] Product doc [`docs/architecture.md`](../architecture.md) and the explorer line in [`docs/roadmap.md`](../roadmap.md) updated 2026-12-14
-- [x] `implement` started 2026-12-14
+- [x] L1–L13 (except L11 → **A33b**) shipped; snap helpers checked 2026-12-14; `php -l` clean on this machine's PHP 8.2.36 for touched PHP
+- [x] Product docs updated 2026-12-14 (`architecture.md`, `roadmap.md`)
+- [x] `close phase` for **A33** 2026-12-14 (operator: A33 closed; SOC follow-up is **A33b**)
+
+---
+
+## A33b - bugfix: Phases SOC energy line (same-sign runs)
+
+**Status:** Done (closed 2026-12-14). Kickoff locked 2026-12-14. `implement` 2026-12-14.  
+**Placement:** Parallel under letter A. See [`pipeline.md`](pipeline.md).  
+**Size:** S  
+**Product:** [`docs/architecture.md`](../architecture.md) (analytics Phases SOC line).
+
+**Shipped summary:** Phases SOC sentence uses same-sign run totals on the finite chart polyline (`hpSocRunTotals` in `chart_phases_series.js?v=a33b`); no 1 pp floor. Supersedes A33 L11. Watt kWh lines unchanged. Delivery locks L1–L7 and kickoff Q1 stay below for archive.
+
+### Locks (kickoff 2026-12-14)
+
+| # | Lock |
+|---|---|
+| L1 | SOC only. Grid / L1–L3 / Battery / Home / Solar / Surplus kWh math and sentence shape stay as A33 L9–L10 / L12. |
+| L2 | Replace A33 L11 per-sample 1 pp gate. SOC totals = **same-sign run** sums: consecutive sample-to-sample deltas of the same sign accumulate into one run; a sign flip or end of the clipped polyline ends the run. Do not add the starting percent as a charge. |
+| L3 | Walk the **same finite `{x,y}` polyline** the Phases SOC series uses for Apex (null / non-finite y omitted, time order preserved), clipped to the visible `[startMs, endMs]` the energy lines already use. Chart and SOC sentence share that path. |
+| L4 | Sentence body and formatting stay A33: `charged X - discharged Y = {winner} Z` / one side only / `net 0%` / `0%`; one decimal comma, drop trailing `,0`, no space before `%`. Compare raw totals then format (A33 L12). |
+| L5 | After L2–L3, on a contiguous visible path, `charged - discharged` equals last SOC minus first SOC on that polyline (modulo float). Day-3-scale descents count in full as discharge runs. |
+| L6 | Out of scope: Battery W ↔ SOC % cross-check via pack kWh, index live chart, changing Apex gap rendering beyond sharing the finite series for totals, gas/water / weather. |
+| L7 | **No 1 pp floor** on samples or on finished runs (operator 2026-12-14). Count every same-sign run. |
+
+### Kickoff Q&A
+
+| # | Answer |
+|---|---|
+| Q1 | No 1% floor is needed — locked as L7. |
+
+### DoD (close-out 2026-12-14)
+
+- [x] Q1 answered and locked (L7) before code
+- [x] `hpSocRunTotals` rewritten: finite polyline + same-sign runs; no 1 pp floor; script cache `?v=a33b`
+- [x] Architecture / roadmap Phases SOC wording match shipped behaviour
+- [x] Operator closed phase 2026-12-14 (`close A33b`)
+- [x] `close phase` executed 2026-12-14
 
 ---
 
