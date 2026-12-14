@@ -203,6 +203,8 @@ expected_monthly
 
 **Analytics explorer (A29):** windows ≤24 h keep mixed 1-min/5-min (rule V); windows longer than 24 h (incl. 7d) chart from `history_5min` only. `ajax=range` is pan-bounds only and must not block the explorer fetch.
 
+**Analytics power window (A33, code written, not closed):** 15 min, 1 h, 2 h, 6 h, and 24 h floor both ends to the local quarter or hour. 7 d is local midnight through local midnight, exclusive. The chip word is `1 day` (preset id `today`). Gas/water and weather use that word. Their other chips stay end-at-now. Drag-zoom and pan keep the real minutes.
+
 ---
 
 ## Full (re)build

@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-09 (**A32** Done, DST test waived; **B2d** Done; **B2f.1** DS723 smoke runs 8-13 recorded (acceptance guard **50 W**; 50 W steady-load run open); **B2f** kickoff locked (Q5 = option a+c; sauna not used during tests); **H6** triaged; **H7** triaged (hero formula consistency bugfix); Sequence **B2f** → **W1** → **B2e** → **W3** → **B2g** → **H6** → **B2h** → **H7** → **Ops7**; Parallel **H5**)
+**Last updated:** 2026-12-14 (**A33** code written, Parallel, not closed; product docs aligned to the `1 day` chip and power-chart-only snap; **A32** Done, DST test waived; **B2d** Done; **B2f.1** DS723 smoke runs 8-13 recorded (acceptance guard **50 W**; 50 W steady-load run open); **B2f** kickoff locked (Q5 = option a+c; sauna not used during tests); **H6** triaged; **H7** triaged (hero formula consistency bugfix); Sequence **B2f** → **W1** → **B2e** → **W3** → **B2g** → **H6** → **B2h** → **H7** → **Ops7**; Parallel **A33**, **H5**)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -52,7 +52,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **Ops6** | Task Scheduler daily 00:05 `rollup.py -daily` — **2026-10-28** — [`roadmap.md`](../roadmap.md) · [`deploy.md`](../deploy.md) |
 | **A16** | Per-phase W on `readings` + logger scale to `active_power` — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **A17** | Per-phase W on `history_5min` via downsample — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
-| **A19** | Analytics explorer: calendar-day **Today** preset (default) — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
+| **A19** | Analytics explorer: calendar-day preset (default; chip later renamed **1 day**, id `today`, A33) — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **A18** | UI: Phases view on index + analytics; CSV phase cols — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **A20** | Settings locked-by-default; Unlock timed window; Save-if-dirty; CSV outside admin pane — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **A15** | Settings save: probe + `*_active`; homepage errors; AJAX stay-unlocked on fail — **2026-10-29** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
@@ -116,6 +116,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | Status | Size | Id | What | Detail |
 |---|---|---|---|---|
+| open | M | **A33** | Phases viewframe energy lines + shared window snap (Today renamed to 1 day). Code written 2026-12-14, not closed | [`phaseA-analytics.md`](phaseA-analytics.md) |
 | open | M | **H5** | Settings: LAN detect P1 / Marstek / WebBox when offline; apply found IP | [`phaseH-hardening.md`](phaseH-hardening.md) |
 ---
 
@@ -134,7 +135,7 @@ Open Ops rows are also in **Sequence** (same ids). Done Ops stay in **Done** onl
 | Letter | Affinity | File |
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
-| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A32** Done — move file offline when convenient) |
+| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A32** Done; **A33** open, Parallel) |
 | **B** | Marstek battery: B1–B1d / **B2a**–**B2d** / **B4**–**B6** / **B99** Done; **B2h**, **B2e**, **B2f**, **B2g** open; B3+ after | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** Done; **W1** and **W3** open) | [`phaseW-wanos.md`](phaseW-wanos.md) |

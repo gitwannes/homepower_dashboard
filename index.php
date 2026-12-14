@@ -420,8 +420,8 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
     <script src="chart_yaxis.js?v=a31b"></script>
-    <script src="chart_datetime.js?v=dt1"></script>
-    <script src="chart_phases_series.js?v=a31a"></script>
+    <script src="chart_datetime.js?v=a33a"></script>
+    <script src="chart_phases_series.js?v=a33a"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex flex-col; }

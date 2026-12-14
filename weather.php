@@ -787,7 +787,7 @@ $recordUnits = [
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
     <script src="chart_yaxis.js?v=a31b"></script>
     <script src="chart_csv.js?v=a32a"></script>
-    <script src="chart_datetime.js?v=dt1"></script>
+    <script src="chart_datetime.js?v=a33a"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }

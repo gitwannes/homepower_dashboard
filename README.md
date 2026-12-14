@@ -38,9 +38,9 @@ Never put real LAN IPs or site nicknames in committed files.
 | `logger.py` | 1-minute poll / hot DB writer |
 | `index.php` | Live dashboard. 2-hour pulse; Exchange / Balance / Classic / Phases (A31 series checkboxes); unit-snap W/SOC Y-axis + arrows + keep drag-zoom (`chart_yaxis.js`); optional gas/water rate charts |
 | `settings.php` | Admin password; Unlock + countdown; selective parallel Save probes + `*_active` (AJAX; fail keeps unlock); Clear secrets; DB backup/restore; 1-min CSV (no password) |
-| `analytics.php` | Explorer (Today default + rolling presets, day pan, mixed 1/5-min ≤24h / 5-min only >24h, Exchange default), deferred two-day compare; unit-snap Y-axis + arrows, freeze on mode switch (A30); Phases checkboxes + keep-zoom + Reset view defaults (A31) |
+| `analytics.php` | Explorer (`1 day` chip, preset id `today`, plus rolling presets, day pan, mixed 1/5-min ≤24h / 5-min only >24h, Exchange default), deferred two-day compare; unit-snap Y-axis + arrows, freeze on mode switch (A30); Phases checkboxes + keep-zoom + Reset view defaults (A31); power-chart window snap + Phases kWh lines (A33, not closed). Gas/water shares the `1 day` chip; its other windows stay end-at-now |
 | `summary.php` | Week / month / year / All years (last). Solar / grid / Capacity peak / gas / water; solar week/month PVGIS daily-share line |
-| `weather.php` | Weather explorer; Week / Month / Year / All years averages; Records (wind speed, module hi/lo, radiation) |
+| `weather.php` | Weather explorer (chips `1 day` / `24 h` / `7 d`; id `today`; 24 h and 7 d end at now); Week / Month / Year / All years averages; Records (wind speed, module hi/lo, radiation) |
 | `topn.php` | Best/worst solar, grid net, Capacity peak months, gas highest, water high/low; Virtual 'best-day' on solar; weather records on weather.php |
 | `importer.py` / `import_dashboard.php` | WebBox Mean XML and daily archives → staging tables |
 | `fluvius_import.py` | Fluvius CSV in `import_queue/fluvius/` → `fluvius_interval` (Settings EANs only) |

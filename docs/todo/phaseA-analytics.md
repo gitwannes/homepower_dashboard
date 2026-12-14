@@ -1,8 +1,8 @@
 # --- file: docs/todo/phaseA-analytics.md ---
 # Phase A (continued) â Analytics UI + plant config
 
-**Status:** **A4**-**A31** Done. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-09 (**A31** Done / Last DoD — file ready to move offline)  
+**Status:** **A4**-**A32** Done. **A33** open (Parallel). (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
+**Last updated:** 2026-12-14 (**A33** code written, not closed)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) - `chart_yaxis.js` - `chart_phases_series.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
@@ -11,6 +11,7 @@
 
 | Id | Status | What |
 |---|---|---|
+| **A33** | open (Parallel, code written 2026-12-14) | Phases viewframe energy lines + shared window snap (Today renamed to 1 day). See section A33 |
 | **A32** | Done (2026-12-09; autumn DST test waived by operator) | Settings 1-min readings CSV: column 1 `Timestamp` as `YYYY-MM-DD HH:MM:SS` local; Plant ID in filename. Chart day CSV folded in (L8-L10). See section A32 |
 | **A31** | Done | Phases series checkboxes + Grid total + keep drag-zoom + Reset view defaults. Product: [`docs/architecture.md`](../architecture.md) |
 | **A30** | Done | Chart window pill + Y-axis snap and arrows. Product: [`docs/architecture.md`](../architecture.md) |
@@ -32,7 +33,7 @@
 | **A16** | Done | Per-phase W on `readings` + logger. Product: [`docs/architecture.md`](../architecture.md) |
 | **A17** | Done | Rollup: per-phase W into `history_5min`. Product: [`docs/architecture.md`](../architecture.md) |
 | **A18** | Done | UI: Phases view + Sum mountain; CSV phase cols. Product: [`docs/architecture.md`](../architecture.md) |
-| **A19** | Done | Analytics explorer: calendar-day **Today** preset (default). Product: [`docs/architecture.md`](../architecture.md) |
+| **A19** | Done | Analytics explorer: calendar-day preset (default). Visible chip is **1 day** since A33 (id stays `today`). Product: [`docs/architecture.md`](../architecture.md) |
 | **A20** | Done | Settings locked-by-default / Unlock timed window. Product: [`docs/architecture.md`](../architecture.md) |
 | **A21** | Done | Raw Meter Registers: virtual meters + optional rows. Product: [`docs/architecture.md`](../architecture.md) |
 | **A22** | Done | bugfix: analytics load; Virtual 'best-day' -> Top-N; PVGIS week/month |
@@ -42,13 +43,56 @@
 | **A26** | Done | bugfix: purge WebBox +4h :00 clones; Virtual best-day yield + integer Y |
 | **A27** | Done | weather period avgs + Records (wind/module/rad) |
 
-**Parallel:** **A14**-**A31** + **A11** + **A23** all Done. **A32** open (Parallel).
+**Parallel:** **A14**-**A31** + **A11** + **A23** + **A32** all Done. **A33** open (Parallel).
 
 **Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** unit-snap Y + arrows (Done 2026-12-07). **A31** Done: Phases series checkboxes + keep-zoom + Reset view defaults.
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-14 - triage A33 (phases viewframe totals + window snap)
+
+> in the analytics page, top graph, "phases" selection - for every checkbox/line that is active, can you add the total kWh in that viewframe - if both positive & negative, add both + the total - also add graph & view - so eg "Solar - 14/12/2026 - 1 day - Total 2,5kWh generated" - the "1 day" is the selection at top: 15 min, 1 h, 2 h, 6 h, 24 h, Today, 7 d
+> (rename "Today" to "1 day")
+> (and if "1 day" is selected: change "14/12/2026 00:00 -> 14/12/2026 23:59" to "14/12/2026")
+> (if 7d: start at 00:00 and end at 00:00 - so change "07/12/2026 07:54 -> 14/12/2026 07:54" to "07/12/2026 -> 14/12/2026")
+> (for 1h, 2h and 6h: only inter-day and only full hours: so not "14/12/2026 06:56 -> 14/12/2026 07:56" but "14/12/2026 06:00 -> 07:00"
+> (for 15min: same but only full quarters)
+>
+> For Grid Total, L1, L2 and L3: both injection and withdrawal are possible
+> For Battery: "charge and discharge"
+> For SOC: state total charge and discharge%
+> For Home: only total "usage"
+> For Solar: only total "Generation"
+> gor Surplus: "only total "Injection"
+>
+> so eg
+> "Grid Total, 14/12/2026 01:51 -> 14/12/2026 07:51, 6h, withdrawn 5kWh - injected 2,5 kWh = withdrawn 2,5kWh"
+> "Battery, 07/12/2026 -> 14/12/2026, 7d, charged 4kWh - discharged 5kWh = discharged 1kWh"
+> "Surplus, 14/12/2026 06:00 -> 07:00, 1h, injected 1kWh"
+
+Operator answers the same day (form selections, not a kickoff):
+
+> snap: Snap the chart window too. Data, label, and kWh all use 06:00-07:00. Minutes after the last full boundary are left out.
+> 7d: 07/12 00:00 through 14/12 00:00. Today after midnight is not in the chart.
+> SOC: charged 20% - discharged 50% = discharged 30% (count every charge and every discharge run - not counting the initial %)
+> zoom: The visible zoomed range. If the preset pill is off, omit the preset word (1 h, 6 h, 1 day, ...).
+> scope: Rename Today to 1 day and apply the range rules on the shared toolbar (all four views). Energy lines only on Phases. Gas/water card and the index chart stay as they are.
+> band: Parallel, beside the current sequence (same pattern as A32)
+
+Placed **A33** (letter A, analytics track, Parallel). Next free A id. The `A33` comments in `analytics.php` are the gas/water card, which shipped inside Done **A32**; this id is the new item. Not a reopen of **A19** / **A30** / **A31**.
+
+### 2026-12-14 - kickoff A33 answers
+
+> 24 h: Floor both ends to the hour: 13/12 07:00 through 14/12 07:00. Label 13/12/2026 07:00 -> 14/12/2026 07:00
+> kWh: Time-weighted integral between consecutive real samples (trapezoid). A gap adds nothing. Split by sign. One decimal, comma, space: 2,5 kWh
+> zoom and forward pan: The real minutes. Same day: 14/12/2026 06:17 -> 06:49. kWh uses that exact span. A forward pan may end at now
+> SOC: Ignore a step smaller than 1 percentage point
+> Home and Solar negatives: Adds nothing. Only positive watts count as usage or generation
+> lines: Use that pattern and that placement
+
+Locks L1-L13 written in section A33. Waiting `implement`.
 
 ### 2026-12-09 - A32 chart CSV export
 
@@ -795,7 +839,7 @@ Balance vs Classic on `index.php` and `analytics.php` (default Balance). Three p
 
 ### Done summary
 
-Analytics owns the power explorer: rolling presets 15 m-7 d, **Reset view**, pan, deep links (`range`, `from`/`to`, `view`). Index is a fixed **2 h** live pulse with Analytics link. Modes on both pages: **Exchange** (default), **Balance**, **Classic**. Mixed resolution rule **V**. Telemetry table removed from index; **Download 1-min CSV** on Settings. **A19** later made calendar-day **Today** the explorer default (see architecture).
+Analytics owns the power explorer: rolling presets 15 m-7 d, **Reset view**, pan, deep links (`range`, `from`/`to`, `view`). Index is a fixed **2 h** live pulse with Analytics link. Modes on both pages: **Exchange** (default), **Balance**, **Classic**. Mixed resolution rule **V**. Telemetry table removed from index; **Download 1-min CSV** on Settings. **A19** later made the calendar-day preset the explorer default. The visible chip is **1 day** since A33 (see architecture).
 
 ### DoD
 
@@ -1303,11 +1347,11 @@ Shipped: **Phases** on index (2 h) and analytics (mixed 1/5-min); light **Sum** 
 **Status:** Done (closed 2026-10-29)
 **Size:** **S**
 **Depends on:** none (**A5b** Done)
-**Product:** [`docs/architecture.md`](../architecture.md) (analytics explorer Today default)
+**Product:** [`docs/architecture.md`](../architecture.md) (analytics explorer calendar-day default; chip word is **1 day** since A33, id stays `today`)
 
 ### Shipped summary
 
-Calendar-day **Today** preset (chip after 24 h, before 7 d) is the explorer default for Exchange / Balance / Classic. Axis = local midnight to next midnight (DST length as-is). Day pan with -> disabled on today and <- disabled on earliest day in `history_5min` U `readings`. `?date=` matches that behaviour. Reset view -> Today. Rolling presets kept.
+Calendar-day preset (chip after 24 h, before 7 d) is the explorer default for Exchange / Balance / Classic. Axis = local midnight to next midnight (DST length as-is). Day pan with -> disabled on today and <- disabled on earliest day in `history_5min` U `readings`. `?date=` matches that behaviour. Reset view loads that day. Rolling presets kept. A33 renamed the visible chip from Today to **1 day**. The preset id is still `today`.
 
 ### DoD
 
@@ -1865,7 +1909,7 @@ See Verbatim inbox **2026-12-08 triage** + **2026-12-09 kickoff/implement/close*
 - **Close held 2026-12-09** (`close phase`): operator chose hold. A32 stays `coding` until the autumn DST test and the BE90/Sofie smoke are confirmed. Last DoD docs audit runs at real close, not now.
 - **Implemented 2026-12-09 (operator `implement`), not run:** seconds dropped from on-screen labels. `DD/MM/YYYY HH:MM`: `index.php` peak/gas/water/WanOS timestamps and footer `Last poll`; `marstek/index.php` cycle table and pack restart (was ISO). Time-only `HH:MM`: `index.php` header `Last poll` badge and "Page loaded at" tooltip; `marstek/index.php` chart axis and tooltip (was `HH:mm:ss`). Unchanged by decision: system-log CSV (`index.php`) and readings CSV (`settings.php`).
 - **Scope additions 2026-12-09, code written, not run:**
-  - Gas/water card (`analytics.php`): own window via `ajax=utility`, same toolbar as the Grid (chips, arrows, Reset view = Today, window label; source in tooltip). Does not touch the Grid chart.
+  - Gas/water card (`analytics.php`): own window via `ajax=utility`, same toolbar as the Grid (chips, arrows, Reset view = calendar day, window label; source in tooltip). Does not touch the Grid chart. Chip word is **1 day** since A33.
   - Gas rate: `gw_counter_to_rate_spread_points` spreads each counter step over the time since the previous step; flat counter holds no rate; gap over 15 min or counter decrease = null. Live 2 h pulse (`gw_live_rate_series`) still uses the instantaneous rate, so its spikes remain. Decision open.
   - Date-time display: `DD/MM/YYYY HH:MM` 24h via `chart_datetime.js` (`hpFmtDateTime`) on `index.php`, `analytics.php`, `weather.php` (window labels, tooltips, weather range label). Storage and CSV timestamps unchanged.
 - Chart export filename: PROVISIONAL `energy_day_<PLANT>_YYYYMMDD.csv` (not confirmed by operator).
@@ -1887,9 +1931,40 @@ See Verbatim inbox **2026-12-08 triage** + **2026-12-09 kickoff/implement/close*
 - [x] Operator smoke on BE90 and Sofie - **OK, operator 2026-12-09**
 - [x] `close phase` - executed 2026-12-09 (operator waived the DST item)
 
-### Verbatim
+---
 
-See Verbatim inbox **2026-12-09 - triage A32** and **2026-12-09 - kickoff A32 answers**.
+## A33 - Phases viewframe energy lines + window snap
+
+**Status:** open (Parallel). Kickoff locked 2026-12-14. Code written 2026-12-14. Not closed.  
+**Placement:** Parallel (operator 2026-12-14). Letter A. See [`pipeline.md`](pipeline.md).  
+**Size:** M  
+**Product:** [`docs/architecture.md`](../architecture.md) (analytics explorer window + Phases lines). Updated 2026-12-14. Phase not closed.
+
+Triage answers and kickoff answers are in the verbatim inbox (2026-12-14). Code written 2026-12-14 (`implement`). Not closed.
+
+### Locks (kickoff 2026-12-14)
+
+| # | Lock |
+|---|---|
+| L1 | Analytics top chart gets the snapped preset windows and the range text. Energy lines exist only while Phases is selected. Preset id stays `today` (bookmarks unchanged). `hpFmtDateTime` stays `DD/MM/YYYY HH:MM`; A33 range text is a separate formatter. Amended 2026-12-14: the chip word `1 day` is shared (see L2). |
+| L2 | Chip label `Today` becomes `1 day` everywhere `hp_explorer_chart_presets()` is shown: power chart, gas/water card, and `weather.php`. Reset view on the power chart and the gas/water card still loads the calendar day; both tooltips read `1 day 00:00-23:59`. Weather Reset has no tooltip. Index `Today's Yield` / `Solar Generated Today` stay. Amended 2026-12-14 (operator: same word on weather and gas/water). |
+| L3 | A click on 15 min, 1 h, 2 h, 6 h, or 24 h snaps the loaded window. Raw end is now, raw start is end minus the preset length. Floor both ends to the local quarter (15 min) or the local hour (the others). Length is unchanged because each preset is a whole number of those steps. Example: 07:56 and 1 h becomes 06:00-07:00. 24 h at 14/12 07:56 becomes 13/12 07:00 through 14/12 07:00. Minutes after the last full boundary are not in the chart. |
+| L4 | A click on 7 d: raw end is now, raw start is 7 days earlier. Start becomes local midnight of the raw start's date. End becomes local midnight of the raw end's date, exclusive. Now 14/12 07:54 loads 07/12 00:00 through 14/12 00:00. Samples at or after that end midnight are out, so today after midnight is not in the chart. |
+| L5 | `1 day` keeps today's calendar-day window (local 00:00 through 23:59:59, existing day bounds). Any full calendar-day window, including a panned day, prints as `DD/MM/YYYY` with no clock. |
+| L6 | Toolbar range text, all four views. Same text is reused inside each Phases line. Same calendar day that is not a full day: `DD/MM/YYYY HH:MM -> HH:MM`. Crosses midnight: `DD/MM/YYYY HH:MM -> DD/MM/YYYY HH:MM`. A midnight-to-midnight 7-day window: `DD/MM/YYYY -> DD/MM/YYYY`. Full calendar day: L5. |
+| L7 | Drag-zoom and pan use the real minutes. kWh uses that exact visible span. Same-day text still drops the end date (`14/12/2026 06:17 -> 06:49`). A forward pan may end at now. Pan still shifts by the current span; it does not re-floor. The preset word is omitted when that pill is off. A preset click still replaces the window (existing refetch clears the drag-zoom). |
+| L8 | One line per checked series, under the Phases checkbox row, checkbox order. Skip unchecked series and skip Battery or SOC when that control is hidden. Lines refresh on preset, pan, zoom, and checkbox toggle. Pattern: `{Name}, {range}, {chip}, {body}`. Chip text matches the button (`15 min`, `1 h`, `2 h`, `6 h`, `24 h`, `1 day`, `7 d`) and is omitted when the pill is off. Names match the checkboxes (`Grid total`, `L1`, `L2`, `L3`, `Battery`, `SOC`, `Home`, `Solar`, `Surplus`). |
+| L9 | kWh is a trapezoid of the visible watt polyline, clipped to the visible range. A missing sample breaks the line; that gap adds nothing. No segment is drawn across a null. One decimal, comma, space before the unit (`5,0 kWh`, `2,5 kWh`). Both sides zero: `0 kWh`. |
+| L10 | Grid total, L1, L2, L3: above 0 is withdrawn, below 0 is injected. Battery: above 0 is charged, below 0 is discharged. Surplus is already injection only: `injected`. Home and Solar count only positive watts; a negative sample adds nothing. Home body word is `used`. Solar body word is `generated`. Both sides non-zero: `{a} X - {b} Y = {winner} Z`, winner is the larger raw total. Equal and non-zero: `= net 0 kWh`. One side only: no equation and no word Total. |
+| L11 | SOC is percent, not kWh. Sum sample-to-sample rises and falls. Do not count the starting percent. Ignore a step whose absolute change is smaller than 1 percentage point. A slow ramp of 0.4 point steps that totals several points therefore counts as nothing. Both sides: `charged 20% - discharged 50% = discharged 30%`. Equal and non-zero: `= net 0%`. Both zero: `0%`. One decimal comma, drop a trailing `,0`, no space before `%`. |
+| L12 | Compare the raw totals, then format. A net that rounds to `0,0` still uses the winning side's word when the raw totals differ. |
+| L13 | Out of scope: snapping or range-text rules on the gas/water card and `weather.php` (those windows stay rolling; only the chip word changed), index live chart, meter-register kWh, changing `hpFmtDateTime`. Amended 2026-12-14. |
+
+### DoD (for implement)
+
+- [ ] L1-L13 match the running top chart (math checked in node 2026-12-14; page not opened in a browser). `php -l` on this machine's PHP 8.2.36 is clean for `analytics.php`, `explorer_chart.php`, `weather.php`, and `index.php`. Synology's PHP version is still unknown. Snap helpers were executed under Europe/Brussels on that 8.2 CLI and matched the locked 15 min / 1 h / 6 h / 24 h / 7 d examples.
+- [x] Product doc [`docs/architecture.md`](../architecture.md) and the explorer line in [`docs/roadmap.md`](../roadmap.md) updated 2026-12-14
+- [x] `implement` started 2026-12-14
 
 ---
 

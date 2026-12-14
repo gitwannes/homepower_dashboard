@@ -17,6 +17,15 @@ hp_publish_pac($hp['settings']);
 $dbFile = $hp['db'];
 $chartView = hp_chart_view();
 $explorerWindow = hp_explorer_window();
+// A33: snap the power explorer only. Weather and ajax=utility keep rolling windows.
+if (empty($explorerWindow['custom']) && ($explorerWindow['preset'] ?? '') !== '' && ($explorerWindow['preset'] ?? '') !== 'today') {
+    $a33Snap = hp_explorer_snap_preset_bounds(time(), (string)$explorerWindow['preset']);
+    if ($a33Snap !== null) {
+        $explorerWindow['start'] = $a33Snap['start'];
+        $explorerWindow['end'] = $a33Snap['end'];
+        $explorerWindow['day_mode'] = false;
+    }
+}
 $hpSettings = $hp['settings'];
 $hpStored = $hp['stored'] ?? null;
 $marstekConfigured = hp_integration_filled($hpSettings, 'marstek');
@@ -138,10 +147,15 @@ if (isset($_GET['ajax'])) {
             if ($viewRaw === 'classic' || $viewRaw === 'balance' || $viewRaw === 'phases') {
                 $view = $viewRaw;
             }
+            // A33: a 7-day midnight window ends on the exclusive midnight. SQL is <= end.
+            $seriesEnd = (int)$win['end'];
+            if (hp_explorer_is_seven_day_midnight_span((int)$win['start'], $seriesEnd) && $seriesEnd > (int)$win['start']) {
+                $seriesEnd -= 1;
+            }
             $payload = hp_explorer_mixed_series(
                 $pdo,
                 $win['start'],
-                $win['end'],
+                $seriesEnd,
                 'sanitize_pac_w'
             );
             $fiveMinOnly = !empty($payload['five_min_only'])
@@ -390,9 +404,9 @@ $defaultCompare2 = $twoDaysAgo;
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.54.1"></script>
     <script src="chart_yaxis.js?v=a31b"></script>
-    <script src="chart_phases_series.js?v=a31a"></script>
+    <script src="chart_phases_series.js?v=a33a"></script>
     <script src="chart_csv.js?v=a32a"></script>
-    <script src="chart_datetime.js?v=dt1"></script>
+    <script src="chart_datetime.js?v=a33a"></script>
     <style>
         body { background-color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
         .card { @apply bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col; }
@@ -546,7 +560,7 @@ $defaultCompare2 = $twoDaysAgo;
                 <button type="button" id="explorerPanFwd" class="nav-arrow" onclick="panExplorer(1)" title="Next day / pan forward" aria-label="Pan forward">
                     <i data-lucide="chevron-right" class="w-5 h-5"></i>
                 </button>
-                <button type="button" class="jump-btn" onclick="resetExplorerView()" title="Today 00:00-23:59">Reset view</button>
+                <button type="button" class="jump-btn" onclick="resetExplorerView()" title="1 day 00:00-23:59">Reset view</button>
                 <span id="explorerWindowLabel" class="text-[11px] text-slate-500 font-mono ml-1"></span>
             </div>
             <div id="explorerBalanceLegend" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'balance' ? '' : 'is-hidden' ?>">
@@ -579,6 +593,7 @@ $defaultCompare2 = $twoDaysAgo;
                 <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" style="color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="solar"> Solar</label>
                 <label class="inline-flex items-center gap-1.5 font-medium cursor-pointer" title="Net injection to grid (export W)" style="color:<?= htmlspecialchars($hpPalette['surplus'], ENT_QUOTES, 'UTF-8') ?>"><input type="checkbox" class="rounded border-slate-300" data-hp-phase-series="surplus"> Surplus</label>
             </div>
+            <div id="explorerPhasesEnergy" class="mt-1 flex flex-col gap-0.5 text-[11px] leading-snug text-slate-600 <?= $chartView === 'phases' ? '' : 'is-hidden' ?>"></div>
             <div id="explorerClassicLegend" class="flex flex-wrap items-center gap-3 text-xs <?= $chartView === 'classic' ? '' : 'is-hidden' ?>">
                 <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['home'], ENT_QUOTES, 'UTF-8') ?>"></span> Home</span>
                 <span class="inline-flex items-center gap-1.5 font-medium" style="color:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:<?= htmlspecialchars($hpPalette['solar'], ENT_QUOTES, 'UTF-8') ?>"></span> Solar</span>
@@ -627,7 +642,7 @@ $defaultCompare2 = $twoDaysAgo;
             <button type="button" id="utilityPanFwd" class="nav-arrow" onclick="panUtility(1)" title="Next calendar day / pan forward" aria-label="Pan forward">
                 <i data-lucide="chevron-right" class="w-5 h-5"></i>
             </button>
-            <button type="button" class="jump-btn" onclick="resetUtilityView()" title="Today 00:00-23:59">Reset view</button>
+            <button type="button" class="jump-btn" onclick="resetUtilityView()" title="1 day 00:00-23:59">Reset view</button>
             <!-- A33: window timestamps (same format as the Grid label); data source is in the tooltip. -->
             <span id="utilityWindowLabel" class="text-[11px] text-slate-500 font-mono ml-1"></span>
         </div>
@@ -805,6 +820,8 @@ $defaultCompare2 = $twoDaysAgo;
         '7d': 7 * 24 * 3600
     };
     let explorerCustom = <?= $explorerWindow['custom'] ? 'true' : 'false' ?>;
+    /** Visible drag-zoom in ms, or null when the chart shows the loaded window. */
+    let explorerZoomMs = null;
     let explorerDayMode = <?= !empty($explorerWindow['day_mode']) ? 'true' : 'false' ?>;
     let explorerPayload = null;
     /** @type {'gas'|'water'} */
@@ -889,6 +906,161 @@ $defaultCompare2 = $twoDaysAgo;
         fwd.title = atToday ? 'Already on today' : 'Next calendar day';
     }
 
+    /**
+     * Remember a drag-zoom that is narrower than the loaded window.
+     * A zoom that matches the loaded window clears the memory.
+     *
+     * @returns {void}
+     */
+    function noteExplorerZoomFromChart() {
+        if (!chartIntraday || !chartIntraday.w || !chartIntraday.w.globals) {
+            return;
+        }
+        const min = Number(chartIntraday.w.globals.minX);
+        const max = Number(chartIntraday.w.globals.maxX);
+        const full0 = explorerStart * 1000;
+        const full1 = explorerEnd * 1000;
+        if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+            explorerZoomMs = null;
+            return;
+        }
+        if (Math.abs(min - full0) < 2000 && Math.abs(max - full1) < 2000) {
+            explorerZoomMs = null;
+            return;
+        }
+        explorerZoomMs = { start: min, end: max };
+    }
+
+    /**
+     * @returns {{start: number, end: number}} milliseconds
+     */
+    function explorerVisibleMs() {
+        noteExplorerZoomFromChart();
+        if (explorerZoomMs) {
+            return explorerZoomMs;
+        }
+        return { start: explorerStart * 1000, end: explorerEnd * 1000 };
+    }
+
+    /**
+     * Raw series for one Phases checkbox, nulls kept so a gap adds no energy.
+     *
+     * @param {string} key
+     * @returns {Array<{x: number, y: number|null}>}
+     */
+    function phaseSeriesForEnergy(key) {
+        const data = explorerPayload || {};
+        const ph = data.phases || {};
+        const classic = data.classic || {};
+        if (key === 'sum' && typeof hpPhaseSumWithGaps === 'function') {
+            return hpPhaseSumWithGaps(ph.l1, ph.l2, ph.l3);
+        }
+        if (key === 'l1' || key === 'l2' || key === 'l3') {
+            return ph[key] || [];
+        }
+        if (key === 'battery') {
+            return data.battery || [];
+        }
+        if (key === 'soc') {
+            return data.soc || [];
+        }
+        if (key === 'home') {
+            return classic.home || [];
+        }
+        if (key === 'solar') {
+            return classic.solar || [];
+        }
+        if (key === 'surplus' && typeof hpSurplusWithGaps === 'function') {
+            return hpSurplusWithGaps(classic.grid);
+        }
+        return [];
+    }
+
+    /**
+     * One sentence per checked Phases series, under the checkbox row.
+     *
+     * @param {number} startMs
+     * @param {number} endMs
+     * @returns {void}
+     */
+    function paintPhasesEnergy(startMs, endMs) {
+        const host = document.getElementById('explorerPhasesEnergy');
+        if (!host) {
+            return;
+        }
+        host.textContent = '';
+        if (dayChartView !== 'phases' || typeof hpFormatSplitBody !== 'function') {
+            return;
+        }
+        const root = document.getElementById('explorerPhasesLegend');
+        const chip = (!explorerCustom && explorerPreset && typeof hpPhasesChipLabel === 'function')
+            ? hpPhasesChipLabel(explorerPreset)
+            : '';
+        const range = typeof hpFmtExplorerRange === 'function'
+            ? hpFmtExplorerRange(startMs, endMs)
+            : '';
+        const specs = [
+            { key: 'sum', name: 'Grid total', kind: 'split', pos: 'withdrawn', neg: 'injected' },
+            { key: 'l1', name: 'L1', kind: 'split', pos: 'withdrawn', neg: 'injected' },
+            { key: 'l2', name: 'L2', kind: 'split', pos: 'withdrawn', neg: 'injected' },
+            { key: 'l3', name: 'L3', kind: 'split', pos: 'withdrawn', neg: 'injected' },
+            { key: 'battery', name: 'Battery', kind: 'split', pos: 'charged', neg: 'discharged' },
+            { key: 'soc', name: 'SOC', kind: 'soc' },
+            { key: 'home', name: 'Home', kind: 'positive', word: 'used' },
+            { key: 'solar', name: 'Solar', kind: 'positive', word: 'generated' },
+            { key: 'surplus', name: 'Surplus', kind: 'positive', word: 'injected' }
+        ];
+        for (let i = 0; i < specs.length; i++) {
+            const spec = specs[i];
+            const input = root
+                ? root.querySelector('input[data-hp-phase-series="' + spec.key + '"]')
+                : null;
+            if (!input || !input.checked) {
+                continue;
+            }
+            const label = input.closest('label');
+            if (label && label.classList.contains('is-hidden')) {
+                continue;
+            }
+            const points = phaseSeriesForEnergy(spec.key);
+            let body = '';
+            if (spec.kind === 'soc' && typeof hpSocRunTotals === 'function') {
+                const runs = hpSocRunTotals(points, startMs, endMs);
+                body = hpFormatSplitBody(runs.charge, runs.discharge, 'charged', 'discharged', 'pct');
+            } else if (spec.kind === 'positive' && typeof hpTrapezoidKwh === 'function') {
+                const energy = hpTrapezoidKwh(points, startMs, endMs, 'positive');
+                body = hpFormatSplitBody(energy.pos, 0, spec.word, spec.word, 'kwh');
+            } else if (typeof hpTrapezoidKwh === 'function') {
+                const energy = hpTrapezoidKwh(points, startMs, endMs, 'split');
+                body = hpFormatSplitBody(energy.pos, energy.neg, spec.pos, spec.neg, 'kwh');
+            }
+            const parts = [spec.name, range];
+            if (chip) {
+                parts.push(chip);
+            }
+            parts.push(body);
+            const row = document.createElement('div');
+            row.textContent = parts.join(', ');
+            host.appendChild(row);
+        }
+    }
+
+    /**
+     * Toolbar range text for all four views, plus Phases energy lines.
+     *
+     * @returns {void}
+     */
+    function refreshExplorerRangeAndEnergy() {
+        const vis = explorerVisibleMs();
+        const label = document.getElementById('explorerWindowLabel');
+        if (label) {
+            label.textContent = typeof hpFmtExplorerRange === 'function'
+                ? hpFmtExplorerRange(vis.start, vis.end)
+                : (hpFmtDateTime(vis.start) + ' -> ' + hpFmtDateTime(vis.end));
+        }
+        paintPhasesEnergy(vis.start, vis.end);
+    }
+
     function syncExplorerUrl() {
         const url = new URL(window.location.href);
         url.searchParams.delete('date');
@@ -930,11 +1102,7 @@ $defaultCompare2 = $twoDaysAgo;
             btn.classList.toggle('text-slate-600', !on);
             btn.classList.toggle('border-slate-200', !on);
         });
-        const label = document.getElementById('explorerWindowLabel');
-        if (label) {
-            label.textContent = hpFmtDateTime(explorerStart * 1000)
-                + ' -> ' + hpFmtDateTime(explorerEnd * 1000);
-        }
+        refreshExplorerRangeAndEnergy();
         updateExplorerPanButtons();
     }
 
@@ -1048,6 +1216,8 @@ $defaultCompare2 = $twoDaysAgo;
         if (balLeg) balLeg.classList.toggle('is-hidden', dayChartView !== 'balance');
         if (exLeg) exLeg.classList.toggle('is-hidden', dayChartView !== 'exchange');
         if (phLeg) phLeg.classList.toggle('is-hidden', dayChartView !== 'phases');
+        const phEnergy = document.getElementById('explorerPhasesEnergy');
+        if (phEnergy) phEnergy.classList.toggle('is-hidden', dayChartView !== 'phases');
         if (clsLeg) clsLeg.classList.toggle('is-hidden', dayChartView !== 'classic');
         paintExplorerBatteryChrome(explorerPayload);
     }
@@ -1577,9 +1747,58 @@ $defaultCompare2 = $twoDaysAgo;
         return out;
     }
 
+    /**
+     * Floor a unix second to the local hour (step >= 3600) or local quarter.
+     * Local wall clock, not unix modulo.
+     *
+     * @param {number} sec
+     * @param {number} stepSeconds
+     * @returns {number}
+     */
+    function floorLocalSec(sec, stepSeconds) {
+        const d = new Date(sec * 1000);
+        d.setSeconds(0, 0);
+        if (stepSeconds >= 3600) {
+            d.setMinutes(0);
+        } else {
+            d.setMinutes(Math.floor(d.getMinutes() / 15) * 15);
+        }
+        return Math.floor(d.getTime() / 1000);
+    }
+
+    /**
+     * A33 preset snap. 7 d is midnight-to-midnight, end exclusive.
+     * Other rolling presets floor both ends. Today is not snapped here.
+     *
+     * @param {string} rangeId
+     * @param {number} nowSec
+     * @returns {{start: number, end: number}|null}
+     */
+    function snapPresetWindow(rangeId, nowSec) {
+        if (rangeId === '7d') {
+            const rawStart = nowSec - EXPLORER_PRESET_SECONDS['7d'];
+            const startD = new Date(rawStart * 1000);
+            startD.setHours(0, 0, 0, 0);
+            const endD = new Date(nowSec * 1000);
+            endD.setHours(0, 0, 0, 0);
+            const start = Math.floor(startD.getTime() / 1000);
+            const end = Math.floor(endD.getTime() / 1000);
+            return end > start ? { start: start, end: end } : null;
+        }
+        const seconds = EXPLORER_PRESET_SECONDS[rangeId];
+        if (!seconds) {
+            return null;
+        }
+        const step = rangeId === '15m' ? 900 : 3600;
+        const start = floorLocalSec(nowSec - seconds, step);
+        const end = floorLocalSec(nowSec, step);
+        return end > start ? { start: start, end: end } : null;
+    }
+
     function setExplorerPreset(rangeId) {
         explorerPreset = rangeId;
         explorerCustom = false;
+        explorerZoomMs = null;
         if (rangeId === 'today') {
             const day = localCalendarDayBounds(TODAY_ISO);
             explorerStart = day.start;
@@ -1589,9 +1808,16 @@ $defaultCompare2 = $twoDaysAgo;
             return;
         }
         explorerDayMode = false;
-        const seconds = EXPLORER_PRESET_SECONDS[rangeId] || (6 * 3600);
-        explorerEnd = Math.floor(Date.now() / 1000);
-        explorerStart = explorerEnd - seconds;
+        const now = Math.floor(Date.now() / 1000);
+        const snapped = snapPresetWindow(rangeId, now);
+        if (snapped) {
+            explorerStart = snapped.start;
+            explorerEnd = snapped.end;
+        } else {
+            const seconds = EXPLORER_PRESET_SECONDS[rangeId] || (6 * 3600);
+            explorerEnd = now;
+            explorerStart = explorerEnd - seconds;
+        }
         loadExplorer();
     }
 
@@ -2127,6 +2353,11 @@ $defaultCompare2 = $twoDaysAgo;
                         onDown: function () { nudgeExplorerY(-1); }
                     }, chartIntraday);
                 }
+                if (chartIntraday && typeof chartIntraday.addEventListener === 'function') {
+                    chartIntraday.addEventListener('zoomed', function () {
+                        refreshExplorerRangeAndEnergy();
+                    });
+                }
                 syncExplorerUrl();
             });
         } catch (err) {
@@ -2152,6 +2383,7 @@ $defaultCompare2 = $twoDaysAgo;
 
     async function loadExplorer() {
         // A31 lock 10: window window / refetch clears drag-zoom (mode switch too).
+        explorerZoomMs = null;
         if (typeof hpClearChartXZoom === 'function') {
             hpClearChartXZoom('chart-intraday');
         }
@@ -2295,7 +2527,7 @@ $defaultCompare2 = $twoDaysAgo;
     }
 
     /**
-     * A33: Reset view on the gas/water card = Today 00:00-23:59 (same as the Grid).
+     * A33: Reset view on the gas/water card = 1 day, 00:00-23:59 (same day window as the Grid). The chip label is 1 day. The card window stays rolling.
      *
      * @returns {void}
      */
@@ -2329,7 +2561,8 @@ $defaultCompare2 = $twoDaysAgo;
     }
 
     /**
-     * A33: window timestamps on the card label (same format as the Grid label).
+     * Gas/water card timestamps stay DD/MM/YYYY HH:MM -> DD/MM/YYYY HH:MM.
+     * The power explorer uses hpFmtExplorerRange instead (A33).
      *
      * @returns {void}
      */

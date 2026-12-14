@@ -23,7 +23,8 @@ function hp_sql_datetime(int $ts): string
 }
 
 /**
- * Explorer range chips: live rolling presets with Today after 24 h (A19).
+ * Explorer range chips: live rolling presets with the calendar-day chip after 24 h (A19).
+ * The visible word is "1 day"; the preset id stays "today" (A33).
  *
  * @return array<string, array{label: string, seconds: int, kind: string}>
  */
@@ -35,7 +36,7 @@ function hp_explorer_chart_presets(): array
         '2h' => ['label' => '2 h', 'seconds' => 2 * 3600, 'kind' => 'rolling'],
         '6h' => ['label' => '6 h', 'seconds' => 6 * 3600, 'kind' => 'rolling'],
         '24h' => ['label' => '24 h', 'seconds' => 24 * 3600, 'kind' => 'rolling'],
-        'today' => ['label' => 'Today', 'seconds' => 0, 'kind' => 'day'],
+        'today' => ['label' => '1 day', 'seconds' => 0, 'kind' => 'day'],
         '7d' => ['label' => '7 d', 'seconds' => 7 * 24 * 3600, 'kind' => 'rolling'],
     ];
 }
@@ -219,6 +220,97 @@ function hp_explorer_window(?int $now = null): array
         'custom' => false,
         'day_mode' => false,
     ];
+}
+
+/**
+ * Local midnight at or before $ts. Uses the wall clock, not unix-modulo (UTC).
+ */
+function hp_explorer_local_midnight(int $ts): int
+{
+    $floor = strtotime(date('Y-m-d', $ts) . ' 00:00:00');
+    return $floor === false ? $ts : $floor;
+}
+
+/**
+ * True when $ts is exactly local 00:00:00.
+ */
+function hp_explorer_is_local_midnight(int $ts): bool
+{
+    return date('H:i:s', $ts) === '00:00:00';
+}
+
+/**
+ * Floor a local timestamp to the previous hour ($stepSeconds >= 3600) or quarter.
+ * Unix modulo would floor to UTC and shift Brussels by the offset.
+ */
+function hp_explorer_floor_local(int $ts, int $stepSeconds): int
+{
+    $ymd = date('Y-m-d', $ts);
+    $hour = (int)date('G', $ts);
+    if ($stepSeconds >= 3600) {
+        $out = strtotime(sprintf('%s %02d:00:00', $ymd, $hour));
+        return $out === false ? $ts : $out;
+    }
+    $quarter = intdiv((int)date('i', $ts), 15) * 15;
+    $out = strtotime(sprintf('%s %02d:%02d:00', $ymd, $hour, $quarter));
+    return $out === false ? $ts : $out;
+}
+
+/**
+ * A33 snap for the analytics power explorer. Weather and the gas/water card
+ * do not call this; they keep rolling end=now.
+ *
+ * 15 min floors both ends to the local quarter. 1 h, 2 h, 6 h, and 24 h floor
+ * to the local hour. 7 d runs from local midnight of (now - 7 days) through
+ * local midnight of today, exclusive.
+ *
+ * @return array{start: int, end: int}|null
+ */
+function hp_explorer_snap_preset_bounds(int $now, string $preset): ?array
+{
+    if ($preset === '7d') {
+        $start = hp_explorer_local_midnight($now - (7 * 24 * 3600));
+        $end = hp_explorer_local_midnight($now);
+        if ($end <= $start) {
+            return null;
+        }
+        return ['start' => $start, 'end' => $end];
+    }
+    $seconds = [
+        '15m' => 15 * 60,
+        '1h' => 3600,
+        '2h' => 2 * 3600,
+        '6h' => 6 * 3600,
+        '24h' => 24 * 3600,
+    ];
+    if (!isset($seconds[$preset])) {
+        return null;
+    }
+    $step = $preset === '15m' ? 900 : 3600;
+    $rawEnd = $now;
+    $start = hp_explorer_floor_local($rawEnd - $seconds[$preset], $step);
+    $end = hp_explorer_floor_local($rawEnd, $step);
+    if ($end <= $start) {
+        return null;
+    }
+    return ['start' => $start, 'end' => $end];
+}
+
+/**
+ * True for a 7-local-day window whose ends are both local midnight.
+ * The end midnight is exclusive in the analytics query (SQL is inclusive).
+ */
+function hp_explorer_is_seven_day_midnight_span(int $start, int $end): bool
+{
+    if (!hp_explorer_is_local_midnight($start) || !hp_explorer_is_local_midnight($end)) {
+        return false;
+    }
+    $a = strtotime(date('Y-m-d', $start) . ' 00:00:00');
+    $b = strtotime(date('Y-m-d', $end) . ' 00:00:00');
+    if ($a === false || $b === false || $b <= $a) {
+        return false;
+    }
+    return (int)round(($b - $a) / 86400) === 7;
 }
 
 /**
