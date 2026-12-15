@@ -307,7 +307,11 @@ def probe_marstek(ip: str, unit_id: str = "1") -> ProbeResult:
         with ModbusTcpClient(host, unit_id=unit, timeout_s=3.0) as client:
             regs = client.read_holding_registers(marstek_registers.REG_SOC_PCT, 1)
             soc = marstek_registers.decode_u16(regs[0]) * marstek_registers.SCALE_SOC
-        return _result("ok", f"Marstek at {host} unit {unit} is online (SOC {soc}%).")
+        return _result(
+            "ok",
+            f"Marstek at {host} unit {unit} is online (SOC {soc}%).",
+            {"soc": soc, "unit_id": unit},
+        )
     except ModbusTcpError as exc:
         return _result("fail", f"Marstek Modbus error at {host}: {exc}")
     except (OSError, socket.timeout) as exc:

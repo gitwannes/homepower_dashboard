@@ -3,7 +3,7 @@
 
 Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Delivery backlog: [`todo/pipeline.md`](todo/pipeline.md).
 
-**Last checked:** 2026-12-10 (`find_p1.py`: /api/v1/data fallthrough + configured-IP hit; default timeout 2.5s)
+**Last checked:** 2026-12-15 (H5: `find_lan_devices.py` LAN discovery)
 
 ---
 
@@ -13,9 +13,10 @@ Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Deliv
 /volume1/web/run_python.sh powertests.py
 	probes configured P1, SMA, WebBox (ignores *_active flags)
 
-/volume1/web/run_python.sh find_p1.py [CIDR_OR_IP]
-	scans local /24 (plus stored p1_ip /24) for HomeWizard P1 (/api + /api/v1/data)
-	flags DHCP IP drift or disabled HomeWizard Local API; read-only DB lookup
+/volume1/web/run_python.sh find_lan_devices.py -p1|-marstek|-webbox|-all [CIDR_OR_IP]
+	one local /24 sweep; classify HWE-P1 only (:80), Marstek (:502 SOC / poller fallback), WebBox (RPC + password)
+	bare invocation (no kind flag) prints usage and exits
+	Settings UI Find / auto-IP rewrite use the same script (--stdin JSON)
 ```
 
 ---

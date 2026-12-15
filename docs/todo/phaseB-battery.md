@@ -1,7 +1,7 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1**–**B1d** / **B2a**–**B2d** / **B4**–**B6** / **B99** Done. **B2h** (filter UX) / **B2e** / **B2f** / **B2g** open. **B3+** queued. **H5** Parallel.
+**Status:** **B1**–**B1d** / **B2a**–**B2d** / **B4**–**B6** / **B99** Done. **B2h** (filter UX) / **B2e** / **B2f** / **B2g** open. **B3+** queued.
 
 **Last updated:** 2026-12-09 (**B2d** close-out; triage **B2h**)
 
@@ -40,7 +40,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** / **A30** / **A31** (Done) → **B2f** → `W1` → **B2e** → `W3` → **B2g** → **H6** → **B2h** → `B3+` → `Ops7`. Parallel: **H5**.
+**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** / **A30** / **A31** (Done) → **B2f** → `W1` → **B2e** → `W3` → **B2g** → **H6** → **B2h** → `B3+` → `Ops7`.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |

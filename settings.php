@@ -7,6 +7,7 @@
  * A20: page starts locked; Unlock opens a timed edit window.
  * A15: Save probes filled integrations and writes *_active flags.
  * A14: virtual kWh meters (CRUD + Re-bias; index Raw Registers = A21).
+ * H5: LAN Find for P1 / Marstek / WebBox; auto IP rewrite when unreachable.
  */
 date_default_timezone_set('Europe/Brussels');
 require_once __DIR__ . '/site_settings.php';
@@ -232,6 +233,193 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ? $poll['error']
             : ('Poller failed (exit code ' . $poll['code'] . '). ' . trim((string)$tail));
         hp_vm_json_exit(['ok' => false, 'error' => $detail]);
+    }
+
+    // H5: manual LAN Find (Unlock + admin password). Returns hits; client fills IP field only.
+    if ($action === 'lan_find') {
+        $adminPassword = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
+        if ($boot['mode'] === 'need_admin') {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Set an admin password first.']);
+        }
+        if (!hp_admin_ok($pdo, $adminPassword)) {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Admin password is wrong.']);
+        }
+        $kind = isset($_POST['kind']) ? strtolower(trim((string)$_POST['kind'])) : '';
+        if (!in_array($kind, ['p1', 'marstek', 'webbox'], true)) {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Find kind must be p1, marstek, or webbox.']);
+        }
+        $storedNow = hp_load_stored($pdo);
+        $mergedNow = hp_merge_settings($storedNow);
+        if ($kind === 'webbox' && trim((string)($mergedNow['sunnywebbox_password'] ?? '')) === '') {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Set a Sunny WebBox password before Find.']);
+        }
+        @set_time_limit(120);
+        $run = hp_run_lan_devices([
+            'action' => 'scan',
+            'kinds' => [$kind === 'webbox' ? 'webbox' : $kind],
+            'settings' => [
+                'p1_ip' => (string)($mergedNow['p1_ip'] ?? ''),
+                'p1_unique_id' => (string)($storedNow['p1_unique_id'] ?? ''),
+                'marstek_ip' => (string)($mergedNow['marstek_ip'] ?? ''),
+                'marstek_unit_id' => (string)($mergedNow['marstek_unit_id'] ?? '1'),
+                'sunnywebbox_ip' => (string)($mergedNow['sunnywebbox_ip'] ?? ''),
+                'sunnywebbox_password' => (string)($mergedNow['sunnywebbox_password'] ?? ''),
+            ],
+        ], 90);
+        if (!$run['ok']) {
+            hp_vm_json_exit(['ok' => false, 'error' => $run['error'] !== '' ? $run['error'] : 'LAN Find failed.']);
+        }
+        $data = $run['data'];
+        $hitKey = $kind === 'webbox' ? 'webbox' : $kind;
+        $hits = [];
+        if (isset($data['hits'][$hitKey]) && is_array($data['hits'][$hitKey])) {
+            $hits = $data['hits'][$hitKey];
+        }
+        hp_vm_json_exit([
+            'ok' => true,
+            'kind' => $kind,
+            'hits' => $hits,
+            'webbox_skipped_no_password' => !empty($data['webbox_skipped_no_password']),
+            'hosts_scanned' => isset($data['hosts_scanned']) ? (int)$data['hosts_scanned'] : 0,
+            'p1_unique_id' => (string)($storedNow['p1_unique_id'] ?? ''),
+        ]);
+    }
+
+    // H5: stamp P1 unique_id on Find/pick (Unlock). Does not write p1_ip (Save still required).
+    if ($action === 'lan_stamp_p1') {
+        $adminPassword = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
+        if ($boot['mode'] === 'need_admin') {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Set an admin password first.']);
+        }
+        if (!hp_admin_ok($pdo, $adminPassword)) {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Admin password is wrong.']);
+        }
+        $uid = isset($_POST['unique_id']) ? trim((string)$_POST['unique_id']) : '';
+        if ($uid === '' || strlen($uid) > 128) {
+            hp_vm_json_exit(['ok' => false, 'error' => 'P1 unique_id is missing or too long.']);
+        }
+        if (!preg_match('/^[A-Za-z0-9._:-]+$/', $uid)) {
+            hp_vm_json_exit(['ok' => false, 'error' => 'P1 unique_id has invalid characters.']);
+        }
+        hp_write_settings($pdo, ['p1_unique_id' => $uid]);
+        hp_vm_json_exit(['ok' => true, 'p1_unique_id' => $uid]);
+    }
+
+    // H5: auto check on Settings load (no Unlock). Rewrites IP when definitive match; re-probes.
+    if ($action === 'lan_auto') {
+        if ($boot['mode'] === 'need_admin') {
+            hp_vm_json_exit(['ok' => false, 'error' => 'Set an admin password first.']);
+        }
+        @set_time_limit(120);
+        $storedNow = hp_load_stored($pdo);
+        $mergedNow = hp_merge_settings($storedNow);
+        $run = hp_run_lan_devices([
+            'action' => 'auto',
+            'kinds' => ['p1', 'marstek', 'webbox'],
+            'settings' => [
+                'p1_ip' => (string)($mergedNow['p1_ip'] ?? ''),
+                'p1_unique_id' => (string)($storedNow['p1_unique_id'] ?? ''),
+                'marstek_ip' => (string)($mergedNow['marstek_ip'] ?? ''),
+                'marstek_unit_id' => (string)($mergedNow['marstek_unit_id'] ?? '1'),
+                'sunnywebbox_ip' => (string)($mergedNow['sunnywebbox_ip'] ?? ''),
+                'sunnywebbox_password' => (string)($mergedNow['sunnywebbox_password'] ?? ''),
+            ],
+        ], 90);
+        if (!$run['ok']) {
+            hp_vm_json_exit(['ok' => false, 'error' => $run['error'] !== '' ? $run['error'] : 'LAN auto-check failed.']);
+        }
+        $data = $run['data'];
+        $checks = isset($data['checks']) && is_array($data['checks']) ? $data['checks'] : [];
+        $changes = [];
+        $notices = [];
+        $ipKeyByKind = [
+            'p1' => 'p1_ip',
+            'marstek' => 'marstek_ip',
+            'webbox' => 'sunnywebbox_ip',
+        ];
+        $probeIdByKind = [
+            'p1' => 'p1',
+            'marstek' => 'marstek',
+            'webbox' => 'sunnywebbox',
+        ];
+        $labelByKind = [
+            'p1' => 'P1',
+            'marstek' => 'Marstek',
+            'webbox' => 'Sunny WebBox',
+        ];
+
+        foreach ($checks as $kind => $check) {
+            if (!is_array($check)) {
+                continue;
+            }
+            $kind = (string)$kind;
+            $actionKind = isset($check['action']) ? (string)$check['action'] : '';
+            if ($actionKind === 'need_pick' || $actionKind === 'ambiguous' || $actionKind === 'not_found') {
+                $notices[] = [
+                    'kind' => $kind,
+                    'action' => $actionKind,
+                    'message' => isset($check['message']) ? (string)$check['message'] : '',
+                    'hits' => isset($check['hits']) && is_array($check['hits']) ? $check['hits'] : [],
+                ];
+                continue;
+            }
+            if ($actionKind !== 'rewrite') {
+                continue;
+            }
+            $newIp = isset($check['new_ip']) ? trim((string)$check['new_ip']) : '';
+            $oldIp = isset($check['configured_ip']) ? trim((string)$check['configured_ip']) : '';
+            if ($newIp === '' || !isset($ipKeyByKind[$kind])) {
+                continue;
+            }
+            $write = [$ipKeyByKind[$kind] => $newIp];
+            hp_write_settings($pdo, $write);
+            $storedAfter = hp_load_stored($pdo);
+            $mergedAfter = hp_merge_settings($storedAfter);
+            $probeId = $probeIdByKind[$kind];
+            $probeRun = hp_run_integration_probes($mergedAfter, [$probeId], 25);
+            $activeKeys = hp_integration_active_keys();
+            $activeKey = isset($activeKeys[$probeId]) ? $activeKeys[$probeId] : ($probeId . '_active');
+            $active = '0';
+            $probeMsg = '';
+            if ($probeRun['ok'] && isset($probeRun['results'][$probeId])) {
+                $status = (string)($probeRun['results'][$probeId]['status'] ?? '');
+                $probeMsg = (string)($probeRun['results'][$probeId]['message'] ?? '');
+                if ($status === 'ok') {
+                    $active = '1';
+                }
+            } elseif ($probeRun['error'] !== '') {
+                $probeMsg = $probeRun['error'];
+            }
+            hp_write_settings($pdo, [$activeKey => $active]);
+            $changes[] = [
+                'kind' => $kind,
+                'label' => $labelByKind[$kind],
+                'old_ip' => $oldIp,
+                'new_ip' => $newIp,
+                'active' => $active === '1',
+                'message' => isset($check['message']) ? (string)$check['message'] : '',
+                'probe_message' => $probeMsg,
+            ];
+        }
+
+        $storedFinal = hp_load_stored($pdo);
+        $mergedFinal = hp_merge_settings($storedFinal);
+        hp_vm_json_exit([
+            'ok' => true,
+            'changes' => $changes,
+            'notices' => $notices,
+            'fields' => [
+                'p1_ip' => (string)($mergedFinal['p1_ip'] ?? ''),
+                'marstek_ip' => (string)($mergedFinal['marstek_ip'] ?? ''),
+                'sunnywebbox_ip' => (string)($mergedFinal['sunnywebbox_ip'] ?? ''),
+                'p1_unique_id' => (string)($storedFinal['p1_unique_id'] ?? ''),
+            ],
+            'chips' => [
+                'p1' => hp_integration_chip_state($mergedFinal, $storedFinal, 'p1'),
+                'sunnywebbox' => hp_integration_chip_state($mergedFinal, $storedFinal, 'sunnywebbox'),
+                'marstek' => hp_integration_chip_state($mergedFinal, $storedFinal, 'marstek'),
+            ],
+        ]);
     }
 
     // A14: virtual kWh meter mutations (Unlock window client-side; admin password required).
@@ -835,6 +1023,8 @@ $chipWb = hp_integration_chip_state($settings, $stored, 'sunnywebbox');
 $chipPortal = hp_integration_chip_state($settings, $stored, 'sunnyportal');
 $chipWanos = hp_integration_chip_state($settings, $stored, 'wanos');
 $chipMarstek = hp_integration_chip_state($settings, $stored, 'marstek');
+// H5: persisted HomeWizard smart-meter ID (Find/pick); empty until first Find.
+$p1UidStored = isset($stored['p1_unique_id']) ? trim((string)$stored['p1_unique_id']) : '';
 $integrationLabels = hp_integration_labels();
 $wanosBridgeLive = hp_wanos_active($settings, $stored);
 $wanosMappings = hp_wanos_list_mappings($pdo);
@@ -911,6 +1101,8 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
 
     <!-- B99: inline result of Poll now (filled by JS; Settings stays unlocked). -->
     <p id="pollNowStatus" role="status" class="hidden text-sm border rounded-xl p-3"></p>
+    <!-- H5: LAN Find / auto-check status -->
+    <p id="lanAutoStatus" role="status" class="hidden text-sm border rounded-xl p-3"></p>
 
     <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-3 shadow-sm">
         <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Readings export</h2>
@@ -933,15 +1125,27 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
         <input type="hidden" name="admin_password" id="admin_password" value="">
 
         <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
-            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Devices</h2>
-            <p class="text-xs text-slate-500">Save probes each filled device. Active only after a successful probe. Fail or offline still saves credentials but leaves the integration inactive.</p>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Devices</h2>
+                <button type="button" id="devicesSaveSettingsBtn" class="hidden px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold">Save settings</button>
+            </div>
+            <p class="text-xs text-slate-500">Save probes each filled device. Active only after a successful probe. Fail or offline still saves credentials but leaves the integration inactive. After Find changes an address, use <strong>Save settings</strong> here or at the bottom of the page (not WanOS “Save &amp; check connection”).</p>
             <div class="flex items-center justify-between gap-2">
                 <span class="text-sm font-semibold">P1</span>
-                <?= hp_integration_chip_html($chipP1) ?>
+                <span id="p1ChipHost"><?= hp_integration_chip_html($chipP1) ?></span>
             </div>
             <label class="block text-sm font-semibold">P1 address
-                <input name="p1_ip" required disabled value="<?= hp_h(hp_field($settings, 'p1_ip')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                <div class="mt-1 flex gap-2 flex-wrap items-stretch">
+                    <input name="p1_ip" required disabled value="<?= hp_h(hp_field($settings, 'p1_ip')) ?>" class="js-lock-field flex-1 min-w-[12rem] border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                    <button type="button" id="lanFindP1" disabled class="js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Find</button>
+                </div>
             </label>
+            <label class="block text-sm font-semibold">P1 smart-meter ID
+                <input id="p1UniqueIdDisplay" type="text" readonly tabindex="-1" value="<?= hp_h($p1UidStored) ?>" placeholder="Not set - use Find to pick the P1 for this plant" class="mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-mono text-sm font-normal bg-slate-50 text-slate-700 cursor-default">
+            </label>
+            <p id="p1UniqueIdHint" class="text-xs text-slate-500"><?= $p1UidStored !== ''
+                ? 'Read-only. Stamped by Find/pick; used to auto-match after DHCP IP change.'
+                : 'Read-only. Appears here after Find detects (or you pick) the P1 for this plant.' ?></p>
             <div class="flex items-center justify-between gap-2 pt-2">
                 <span class="text-sm font-semibold">SMA inverter</span>
                 <?= hp_integration_chip_html($chipSma) ?>
@@ -962,10 +1166,13 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             </div>
             <div class="flex items-center justify-between gap-2 pt-2">
                 <span class="text-sm font-semibold">Sunny WebBox</span>
-                <?= hp_integration_chip_html($chipWb) ?>
+                <span id="webboxChipHost"><?= hp_integration_chip_html($chipWb) ?></span>
             </div>
             <label class="block text-sm font-semibold">Sunny WebBox address
-                <input name="sunnywebbox_ip" disabled value="<?= hp_h(hp_field($settings, 'sunnywebbox_ip')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                <div class="mt-1 flex gap-2 flex-wrap items-stretch">
+                    <input name="sunnywebbox_ip" disabled value="<?= hp_h(hp_field($settings, 'sunnywebbox_ip')) ?>" class="js-lock-field flex-1 min-w-[12rem] border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                    <button type="button" id="lanFindWebbox" disabled class="js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Find</button>
+                </div>
             </label>
             <div class="block text-sm font-semibold">Sunny WebBox password
                 <div class="mt-1 flex gap-2 flex-wrap">
@@ -1163,11 +1370,14 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
 
         <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
             <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 flex items-center gap-2">Marstek (battery)
-                <?= hp_integration_chip_html($chipMarstek) ?>
+                <span id="marstekChipHost"><?= hp_integration_chip_html($chipMarstek) ?></span>
             </h2>
             <p class="text-xs text-slate-500">Optional Venus E observe (B1/B1c). Wired Ethernet Modbus TCP port 502. Register map lives in <code>marstek/registers.py</code>. Status page: <a class="text-indigo-600 hover:underline" href="marstek/">/marstek</a> (pack energy, Charge / Discharge / Hold (Hold when |Battery W| &lt;= 50 W: a deadband, not sensor accuracy), flows, today). Site lat/lon are stored now; solar forecast uses them in B2 only.</p>
             <label class="block text-sm font-semibold">Marstek IP
-                <input name="marstek_ip" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_ip')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                <div class="mt-1 flex gap-2 flex-wrap items-stretch">
+                    <input name="marstek_ip" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_ip')) ?>" class="js-lock-field flex-1 min-w-[12rem] border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                    <button type="button" id="lanFindMarstek" disabled class="js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Find</button>
+                </div>
             </label>
             <label class="block text-sm font-semibold">Modbus unit ID
                 <input name="marstek_unit_id" inputmode="numeric" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_unit_id') !== '' ? hp_field($settings, 'marstek_unit_id') : '1') ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
@@ -1328,6 +1538,29 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
         </div>
     </div>
     <?php endif; ?>
+
+    <!-- H5: auto IP rewrite / need-pick notices -->
+    <div id="lanWarnModal" class="fixed inset-0 bg-slate-900/40 items-center justify-center p-4" style="display:none; z-index:50">
+        <div class="bg-white rounded-2xl border border-slate-200 p-6 w-full max-w-md space-y-3 shadow-lg">
+            <h2 id="lanWarnTitle" class="text-lg font-bold">Device address updated</h2>
+            <div id="lanWarnBody" class="space-y-2 text-sm text-slate-700"></div>
+            <div class="flex justify-end">
+                <button type="button" id="lanWarnOk" class="px-3 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- H5: multi-hit pick list (manual Find) -->
+    <div id="lanPickModal" class="fixed inset-0 bg-slate-900/40 items-center justify-center p-4" style="display:none; z-index:50">
+        <div class="bg-white rounded-2xl border border-slate-200 p-6 w-full max-w-lg space-y-3 shadow-lg">
+            <h2 id="lanPickTitle" class="text-lg font-bold">Select device</h2>
+            <p id="lanPickHint" class="text-sm text-slate-600"></p>
+            <div id="lanPickList" class="space-y-2 max-h-80 overflow-y-auto"></div>
+            <div class="flex justify-end gap-2">
+                <button type="button" id="lanPickCancel" class="px-3 py-2 rounded-xl border border-slate-200 text-sm">Cancel</button>
+            </div>
+        </div>
+    </div>
 
     <div id="adminModal" class="fixed inset-0 bg-slate-900/40 items-center justify-center p-4" style="display:none">
         <form method="post" class="bg-white rounded-2xl border border-slate-200 p-6 w-full max-w-sm space-y-3 shadow-lg" autocomplete="off">
@@ -1609,19 +1842,30 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
         }
 
         function refreshPrimaryButton() {
+            var devicesSaveBtn = document.getElementById('devicesSaveSettingsBtn');
             if (!unlocked) {
                 primaryBtn.style.display = '';
                 primaryBtn.textContent = 'Unlock settings';
                 primaryBtn.disabled = false;
+                if (devicesSaveBtn) {
+                    devicesSaveBtn.classList.add('hidden');
+                }
                 return;
             }
             if (canSaveSettings()) {
                 primaryBtn.style.display = '';
                 primaryBtn.textContent = 'Save settings';
                 primaryBtn.disabled = false;
+                if (devicesSaveBtn) {
+                    devicesSaveBtn.classList.remove('hidden');
+                }
                 return;
             }
+            // Clean unlock (no edits): hide Save — Find with unchanged IP also lands here.
             primaryBtn.style.display = 'none';
+            if (devicesSaveBtn) {
+                devicesSaveBtn.classList.add('hidden');
+            }
         }
 
         function clearUnlockTimer() {
@@ -2199,6 +2443,391 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                 });
             });
         }
+
+        // --- H5: LAN Find (manual) + auto IP rewrite on load ---
+        var lanWarnModal = document.getElementById('lanWarnModal');
+        var lanWarnTitle = document.getElementById('lanWarnTitle');
+        var lanWarnBody = document.getElementById('lanWarnBody');
+        var lanWarnOk = document.getElementById('lanWarnOk');
+        var lanPickModal = document.getElementById('lanPickModal');
+        var lanPickTitle = document.getElementById('lanPickTitle');
+        var lanPickHint = document.getElementById('lanPickHint');
+        var lanPickList = document.getElementById('lanPickList');
+        var lanPickCancel = document.getElementById('lanPickCancel');
+        var lanAutoStatus = document.getElementById('lanAutoStatus');
+        var lanFindBusy = false;
+        var lanP1UniqueId = <?= json_encode($p1UidStored, JSON_UNESCAPED_SLASHES) ?>;
+
+        /**
+         * @param {string} message
+         * @param {boolean|null} ok
+         */
+        function showLanAutoStatus(message, ok) {
+            if (!lanAutoStatus) {
+                return;
+            }
+            if (!message) {
+                lanAutoStatus.className = 'hidden text-sm border rounded-xl p-3';
+                lanAutoStatus.textContent = '';
+                return;
+            }
+            lanAutoStatus.textContent = message;
+            lanAutoStatus.className = 'text-sm border rounded-xl p-3 ' + (ok === true
+                ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                : (ok === false
+                    ? 'text-rose-700 bg-rose-50 border-rose-200'
+                    : 'text-slate-700 bg-slate-100 border-slate-200'));
+        }
+
+        /** @param {string} state */
+        function lanChipHtml(state) {
+            if (state === 'active') {
+                return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200">Active</span>';
+            }
+            if (state === 'inactive') {
+                return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-rose-50 text-rose-700 border border-rose-200">Inactive</span>';
+            }
+            return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-slate-50 text-slate-500 border border-slate-200">Not configured</span>';
+        }
+
+        /** @param {Record<string, string>|null} chips */
+        function lanApplyChips(chips) {
+            if (!chips) {
+                return;
+            }
+            var map = {
+                p1: 'p1ChipHost',
+                sunnywebbox: 'webboxChipHost',
+                marstek: 'marstekChipHost'
+            };
+            Object.keys(map).forEach(function (key) {
+                var host = document.getElementById(map[key]);
+                if (host && chips[key]) {
+                    host.innerHTML = lanChipHtml(chips[key]);
+                    chipStates[key] = chips[key];
+                }
+            });
+            refreshPrimaryButton();
+        }
+
+        /** @param {string} uid */
+        function lanUpdateUniqueIdHint(uid) {
+            lanP1UniqueId = uid || '';
+            var display = document.getElementById('p1UniqueIdDisplay');
+            if (display) {
+                display.value = lanP1UniqueId;
+            }
+            var hint = document.getElementById('p1UniqueIdHint');
+            if (!hint) {
+                return;
+            }
+            hint.textContent = lanP1UniqueId
+                ? 'Read-only. Stamped by Find/pick; used to auto-match after DHCP IP change.'
+                : 'Read-only. Appears here after Find detects (or you pick) the P1 for this plant.';
+        }
+
+        /**
+         * Fill an IP field; mark dirty so Save appears when the value changed.
+         * @param {string} fieldName
+         * @param {string} ip
+         * @return {boolean} True when the field value changed.
+         */
+        function lanFillIp(fieldName, ip) {
+            var input = form.querySelector('[name="' + fieldName + '"]');
+            if (!input) {
+                return false;
+            }
+            var prev = String(input.value || '').trim();
+            var next = String(ip || '').trim();
+            if (prev === next) {
+                refreshPrimaryButton();
+                return false;
+            }
+            input.value = next;
+            try {
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            } catch (_err) {
+                refreshPrimaryButton();
+            }
+            refreshPrimaryButton();
+            return true;
+        }
+
+        /**
+         * @param {string} title
+         * @param {string} htmlBody
+         */
+        function lanShowWarn(title, htmlBody) {
+            if (!lanWarnModal || !lanWarnBody) {
+                return;
+            }
+            if (lanWarnTitle) {
+                lanWarnTitle.textContent = title;
+            }
+            lanWarnBody.innerHTML = htmlBody;
+            lanWarnModal.style.display = 'flex';
+        }
+
+        if (lanWarnOk) {
+            lanWarnOk.addEventListener('click', function () {
+                if (lanWarnModal) {
+                    lanWarnModal.style.display = 'none';
+                }
+            });
+        }
+        if (lanPickCancel) {
+            lanPickCancel.addEventListener('click', function () {
+                if (lanPickModal) {
+                    lanPickModal.style.display = 'none';
+                }
+            });
+        }
+
+        /**
+         * @param {string} kind
+         * @param {Array<Object>} hits
+         * @param {function(Object): void} onPick
+         */
+        function lanShowPick(kind, hits, onPick) {
+            if (!lanPickModal || !lanPickList) {
+                return;
+            }
+            if (lanPickTitle) {
+                lanPickTitle.textContent = kind === 'p1'
+                    ? 'Select P1 meter'
+                    : (kind === 'marstek' ? 'Select Marstek' : 'Select Sunny WebBox');
+            }
+            if (lanPickHint) {
+                lanPickHint.textContent = kind === 'p1'
+                    ? 'Several P1 meters answered. Pick the one for this plant (stores the smart-meter ID).'
+                    : 'Several candidates answered. Pick one to fill the address field.';
+            }
+            lanPickList.innerHTML = '';
+            hits.forEach(function (hit, idx) {
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'w-full text-left px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-sm';
+                var line = '#' + (idx + 1) + ' ' + (hit.ip || '');
+                if (kind === 'p1') {
+                    line += ' — ID ' + (hit.unique_id || '?');
+                    if (hit.meter_model) {
+                        line += ' (' + hit.meter_model + ')';
+                    }
+                    if (hit.active_power_w != null) {
+                        line += ' — ' + hit.active_power_w + ' W';
+                    }
+                } else if (kind === 'marstek') {
+                    line += ' — SOC ' + (hit.soc != null ? hit.soc + '%' : '?');
+                } else if (hit.plant_name) {
+                    line += ' — ' + hit.plant_name;
+                }
+                btn.textContent = line;
+                btn.addEventListener('click', function () {
+                    lanPickModal.style.display = 'none';
+                    onPick(hit);
+                });
+                lanPickList.appendChild(btn);
+            });
+            lanPickModal.style.display = 'flex';
+        }
+
+        /**
+         * Apply a Find hit to the matching field (manual path).
+         * @param {string} kind
+         * @param {Object} hit
+         * @return {boolean} True when the IP field changed (Save required).
+         */
+        function lanApplyManualHit(kind, hit) {
+            var ip = String(hit.ip || '');
+            if (!ip) {
+                return false;
+            }
+            if (kind === 'p1') {
+                var changedP1 = lanFillIp('p1_ip', ip);
+                var uid = String(hit.unique_id || '');
+                if (uid) {
+                    vmPost('lan_stamp_p1', { unique_id: uid }).then(function (data) {
+                        if (data && data.ok) {
+                            lanUpdateUniqueIdHint(data.p1_unique_id || uid);
+                        }
+                    }).catch(function () { /* field still filled */ });
+                }
+                return changedP1;
+            }
+            if (kind === 'marstek') {
+                return lanFillIp('marstek_ip', ip);
+            }
+            return lanFillIp('sunnywebbox_ip', ip);
+        }
+
+        /**
+         * Status line after a manual Find result is applied.
+         * @param {string} kind
+         * @param {Object} hit
+         * @param {boolean} ipChanged
+         */
+        function lanFindAppliedMessage(kind, hit, ipChanged) {
+            var ip = String((hit && hit.ip) || '');
+            if (ipChanged) {
+                showLanAutoStatus(
+                    'Found ' + ip + ' — click Save settings (Devices header or page bottom) to store and re-probe. '
+                    + 'Not the WanOS “Save & check connection” button.',
+                    true
+                );
+                return;
+            }
+            if (kind === 'p1') {
+                showLanAutoStatus(
+                    'Found ' + ip + ' — address already matches Settings. Meter ID stored; no Save needed.',
+                    true
+                );
+                return;
+            }
+            showLanAutoStatus(
+                'Found ' + ip + ' — address already matches Settings; no Save needed.',
+                true
+            );
+        }
+
+        /**
+         * @param {string} kind p1|marstek|webbox
+         */
+        function lanRunFind(kind) {
+            if (!unlocked || lanFindBusy) {
+                return;
+            }
+            vmWithPassword(function () {
+                lanFindBusy = true;
+                showLanAutoStatus('Scanning LAN for ' + kind + '...', null);
+                vmPost('lan_find', { kind: kind }).then(function (data) {
+                    if (!data || !data.ok) {
+                        showLanAutoStatus((data && data.error) || 'Find failed.', false);
+                        return;
+                    }
+                    var hits = Array.isArray(data.hits) ? data.hits : [];
+                    if (hits.length === 0) {
+                        showLanAutoStatus('No ' + kind + ' device found on the local /24.', false);
+                        return;
+                    }
+                    if (hits.length === 1) {
+                        var changedOne = lanApplyManualHit(kind, hits[0]);
+                        lanFindAppliedMessage(kind, hits[0], changedOne);
+                        return;
+                    }
+                    lanShowPick(kind, hits, function (hit) {
+                        var changedPick = lanApplyManualHit(kind, hit);
+                        lanFindAppliedMessage(kind, hit, changedPick);
+                    });
+                }).catch(function () {
+                    showLanAutoStatus('Find request failed (network or server error).', false);
+                }).then(function () {
+                    lanFindBusy = false;
+                });
+            });
+        }
+
+        var lanFindP1 = document.getElementById('lanFindP1');
+        var lanFindMarstek = document.getElementById('lanFindMarstek');
+        var lanFindWebbox = document.getElementById('lanFindWebbox');
+        if (lanFindP1) {
+            lanFindP1.addEventListener('click', function () { lanRunFind('p1'); });
+        }
+        if (lanFindMarstek) {
+            lanFindMarstek.addEventListener('click', function () { lanRunFind('marstek'); });
+        }
+        if (lanFindWebbox) {
+            lanFindWebbox.addEventListener('click', function () { lanRunFind('webbox'); });
+        }
+
+        var devicesSaveSettingsBtn = document.getElementById('devicesSaveSettingsBtn');
+        if (devicesSaveSettingsBtn) {
+            devicesSaveSettingsBtn.addEventListener('click', function () {
+                if (!unlocked || !canSaveSettings()) {
+                    return;
+                }
+                // Same path as the bottom primary Save settings button.
+                primaryBtn.click();
+            });
+        }
+
+        // Auto-check configured devices on every Settings load (no Unlock).
+        (function lanAutoOnLoad() {
+            var body = new URLSearchParams();
+            body.set('action', 'lan_auto');
+            showLanAutoStatus('Checking whether P1 / Marstek / WebBox still answer at the saved addresses...', null);
+            fetch('settings.php', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: body.toString(),
+                credentials: 'same-origin'
+            }).then(function (response) {
+                return response.json();
+            }).then(function (data) {
+                if (!data || !data.ok) {
+                    showLanAutoStatus((data && data.error) || 'LAN auto-check failed.', false);
+                    return;
+                }
+                if (data.fields) {
+                    if (data.fields.p1_ip) {
+                        var p1Input = form.querySelector('[name="p1_ip"]');
+                        if (p1Input) {
+                            p1Input.value = data.fields.p1_ip;
+                        }
+                    }
+                    if (data.fields.marstek_ip != null) {
+                        var mInput = form.querySelector('[name="marstek_ip"]');
+                        if (mInput) {
+                            mInput.value = data.fields.marstek_ip;
+                        }
+                    }
+                    if (data.fields.sunnywebbox_ip != null) {
+                        var wInput = form.querySelector('[name="sunnywebbox_ip"]');
+                        if (wInput) {
+                            wInput.value = data.fields.sunnywebbox_ip;
+                        }
+                    }
+                    if (data.fields.p1_unique_id != null) {
+                        lanUpdateUniqueIdHint(data.fields.p1_unique_id);
+                    }
+                }
+                lanApplyChips(data.chips || null);
+                var changes = Array.isArray(data.changes) ? data.changes : [];
+                var notices = Array.isArray(data.notices) ? data.notices : [];
+                if (changes.length === 0 && notices.length === 0) {
+                    showLanAutoStatus('');
+                    return;
+                }
+                var parts = [];
+                changes.forEach(function (ch) {
+                    parts.push(
+                        '<div class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">'
+                        + '<strong>' + (ch.label || ch.kind) + '</strong> IP changed from '
+                        + '<code>' + (ch.old_ip || '?') + '</code> to <code>' + (ch.new_ip || '?') + '</code>.'
+                        + (ch.active ? ' Probe OK — marked Active.' : ' Probe did not succeed — left Inactive.')
+                        + '</div>'
+                    );
+                });
+                notices.forEach(function (n) {
+                    parts.push(
+                        '<div class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-slate-800">'
+                        + (n.message || ('Notice for ' + n.kind))
+                        + '</div>'
+                    );
+                });
+                showLanAutoStatus(
+                    changes.length
+                        ? ('Updated ' + changes.length + ' device address(es). See details.')
+                        : 'Device check needs attention. See details.',
+                    changes.length ? true : null
+                );
+                lanShowWarn(
+                    changes.length ? 'Device address updated' : 'Device check',
+                    parts.join('')
+                );
+            }).catch(function () {
+                showLanAutoStatus('LAN auto-check request failed.', false);
+            });
+        })();
 
         if (vmAddBtn) {
             vmAddBtn.addEventListener('click', function () {

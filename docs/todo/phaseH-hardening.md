@@ -1,9 +1,9 @@
 <!-- --- file: docs/todo/phaseH-hardening.md --- -->
 # Phase H — Operational & Settings Hardening
 
-**Status:** **H1**–**H4** Done; **H5** open (Parallel); **H6** open (Sequence, after **B2g**); **H7** open (Sequence, after **B2h**)  
-**Last updated:** 2026-12-09 (**H7** triage)  
-**Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/power-notes.md`](../power-notes.md) · `marstek/poller.py` · `marstek/watchdog.sh` · `backup/power_db_backup.sh` · `settings.php`
+**Status:** **H1**–**H5** Done; **H6** open (Sequence, after **B2g**); **H7** open (Sequence, after **B2h**)  
+**Last updated:** 2026-12-15 (**H5** Done / closed)  
+**Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/power-notes.md`](../power-notes.md) · `marstek/poller.py` · `marstek/watchdog.sh` · `backup/power_db_backup.sh` · `settings.php` · `find_lan_devices.py`
 
 ---
 
@@ -21,7 +21,7 @@ Operational reliability, configuration/probe boundary safety, error diagnostics,
 | **H2** | Done 2026-12-03 | M | Two DSM minute Tasks: logger `-poll` + `watchdog.sh ensure` (no boot poller; exit 3 / `-v`) |
 | **H3** | Done 2026-12-04 | M | bugfix: poller survive SQLite lock + file heartbeat; Ops5 weekly `marstek_raw` |
 | **H4** | Done 2026-12-04 | M | bugfix: throttle live_json 20s + Ops5 30min ceiling + timings/`-v`/log |
-| **H5** | open (Parallel) | M | Settings: LAN detect P1 / Marstek / WebBox when offline; allow applying found IP |
+| **H5** | Done 2026-12-15 | M | Settings LAN Find P1 / Marstek / WebBox; auto IP rewrite when unreachable |
 | **H6** | open (Sequence, after **B2g**) | TBD | Logging approach for future features (how we log across the system; not Marstek-only). Triage only; size TBD at kickoff |
 | **H7** | open (Sequence, after **B2h**) | TBD | bugfix: index hero formula consistency (Solar + Grid - Battery = Home). Size TBD at kickoff |
 
@@ -70,13 +70,13 @@ This is the output for the 'Sofie' plant - we need P1 meter with ID 314C475A3035
        * Wi-Fi         : klepkens (100%)
        * Active Power  : 3270 W
 
-**Placement:** **H5** (Settings / probe affinity). Parallel — independent of **W1** / **B2**. Kickoff locks discovery method, UX (detect button vs auto), and apply-IP confirm flow. No product code until `kickoff H5` + `implement`.
+**Placement:** **H5** (Settings / probe affinity). Parallel. Shipped 2026-12-15 — product SoT: [`architecture.md`](../architecture.md) Settings · [`power-notes.md`](../power-notes.md).
 
 ### 2026-12-04 — close H4
 
 > close phase
 
-**H4** closed. Smoke: Sofie ~39 s (139 MiB); BE90/DS723 ~654 s (866 MiB). Product SoT: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) · [`power-notes.md`](../power-notes.md) · [`README.md`](../../README.md). **Operator:** you can move `docs/todo/phaseH-hardening.md` out of the repo into offline archive when convenient (H letter fully Done).
+**H4** closed. Smoke: Sofie ~39 s (139 MiB); BE90/DS723 ~654 s (866 MiB). Product SoT: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) · [`power-notes.md`](../power-notes.md) · [`README.md`](../../README.md).
 
 ### 2026-12-04 — H4 locks / implement / log file
 
@@ -138,20 +138,6 @@ Two minute Tasks only; no boot poller; `ensure` exit 3 on recover; `-v` timings.
 **Size:** M  
 **Product:** [`docs/architecture.md`](../architecture.md) § Marstek observe / Ops5 · [`docs/deploy.md`](../deploy.md) · [`docs/power-notes.md`](../power-notes.md)
 
-### Incident (one-line)
-
-After H3, Ops5 online `.backup` still thrashed (high CPU, 30+ min / multi-hour) because `marstek_live_json` / `link_ok` hit `meter_history` ~1 Hz.
-
-### Locked decisions (delivery record)
-
-| Id | Lock |
-|---|---|
-| **Q1=A+E** | Throttle live warehouse writes + warehouse `.backup` wall-clock max. **C** rejected. |
-| **Q2** | **20 s** or meaningful change (SOC / W / power_state / link) |
-| **Q3** | **30 min** (`HP_BACKUP_WAREHOUSE_MAX_SEC` default 1800) |
-| **Q4/Q5** | Both hosts; Sequence #1 |
-| **Timings / Q6** | Always begin/end/elapsed; `-v` step timings; tee `backup/power_db_backup.log` |
-
 ### Shipped summary
 
 - Poller: `LIVE_WAREHOUSE_SEC=20` + on-change for `marstek_live_json` / `marstek_link_ok`.
@@ -164,3 +150,33 @@ After H3, Ops5 online `.backup` still thrashed (high CPU, 30+ min / multi-hour) 
 - [x] Product docs + README  
 - [x] Operator smoke both hosts  
 - [x] Last DoD docs audit (`close phase` 2026-12-04)  
+
+---
+
+## H5 — Settings LAN Find (P1 / Marstek / WebBox) (Done)
+
+**Status:** Done 2026-12-15  
+**Size:** M  
+**Product:** [`docs/architecture.md`](../architecture.md) Settings · [`docs/power-notes.md`](../power-notes.md) · README (`find_lan_devices.py`)
+
+### Shipped summary
+
+- `find_lan_devices.py`: one local `/24` sweep; CLI `-p1` / `-marstek` / `-webbox` / `-all` (bare = usage); HWE-P1 only; Marstek configured-IP via poller when Modbus held; WebBox uses Settings password from DB.
+- Settings: **Find** (Unlock) fills IP; **Save settings** (Devices header or page bottom) probes. `p1_unique_id` stamped on Find/pick (read-only field); IP Save only when changed.
+- Auto on Settings load: unreachable configured IP → rewrite when definitive + warn modal + re-probe / `*_active`.
+- `find_p1.py` removed (unused).
+
+### Smoke (operator)
+
+- DS723 CLI: P1 / Marstek (`via poller`) / WebBox OK after filter + poller fallback.
+- Settings Find: ID stored on Find; same-IP path needs no Save.
+
+### Definition of Done (H5)
+
+- [x] Kickoff locks + `implement`  
+- [x] `find_lan_devices.py` + Settings Find UI + auto-on-load  
+- [x] Product docs + README  
+- [x] Operator smoke (DS723; `close phase` 2026-12-15)  
+- [x] Last DoD docs audit (`close phase` 2026-12-15)  
+
+**Note:** Letter H is **not** fully Done (**H6** / **H7** still open) — keep this file in-repo until those close; do not archive the whole phase file yet.

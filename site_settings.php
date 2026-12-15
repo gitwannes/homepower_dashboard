@@ -53,6 +53,8 @@ function hp_setting_defaults(): array
 {
     return [
         'p1_ip' => '',
+        // H5: HomeWizard smart-meter unique_id stamped on Find/pick (auto-refind match key).
+        'p1_unique_id' => '',
         'sma_ip' => '',
         'sma_user' => '',
         'sma_password' => '',
@@ -1169,6 +1171,135 @@ function hp_apply_integration_probe_flags(
         }
     }
     return ['settings' => $settings, 'warnings' => $warnings];
+}
+
+/**
+ * H5: run find_lan_devices.py with a JSON stdin payload (scan or auto).
+ *
+ * @param array<string, mixed> $request action/kinds/settings/timeout/...
+ * @param int $timeoutSec parent wall-clock for the child process
+ * @return array{ok: bool, data: array<string, mixed>, error: string}
+ */
+function hp_run_lan_devices(array $request, int $timeoutSec = 90): array
+{
+    if (!function_exists('proc_open')) {
+        return ['ok' => false, 'data' => [], 'error' => 'PHP proc_open() is disabled on this host.'];
+    }
+    $script = __DIR__ . '/find_lan_devices.py';
+    if (!is_file($script)) {
+        return ['ok' => false, 'data' => [], 'error' => 'find_lan_devices.py is missing.'];
+    }
+    $py = hp_python_bin();
+    $payload = json_encode($request);
+    if ($payload === false) {
+        return ['ok' => false, 'data' => [], 'error' => 'Could not encode LAN find payload.'];
+    }
+    $cmd = escapeshellarg($py) . ' ' . escapeshellarg($script) . ' --stdin';
+    $descriptors = [
+        0 => ['pipe', 'r'],
+        1 => ['pipe', 'w'],
+        2 => ['pipe', 'w'],
+    ];
+    $pipes = [];
+    $proc = @proc_open($cmd, $descriptors, $pipes, __DIR__);
+    if (!is_resource($proc)) {
+        return ['ok' => false, 'data' => [], 'error' => 'Could not start find_lan_devices.py.'];
+    }
+    @fwrite($pipes[0], $payload);
+    @fclose($pipes[0]);
+
+    $stdout = '';
+    $stderr = '';
+    $capturedExit = null;
+
+    if (DIRECTORY_SEPARATOR === '\\') {
+        $outRaw = stream_get_contents($pipes[1]);
+        $errRaw = stream_get_contents($pipes[2]);
+        $stdout = is_string($outRaw) ? $outRaw : '';
+        $stderr = is_string($errRaw) ? $errRaw : '';
+        @fclose($pipes[1]);
+        @fclose($pipes[2]);
+    } else {
+        @stream_set_blocking($pipes[1], false);
+        @stream_set_blocking($pipes[2], false);
+        $openOut = true;
+        $openErr = true;
+        $deadline = microtime(true) + max(1, $timeoutSec);
+        while ($openOut || $openErr) {
+            $status = @proc_get_status($proc);
+            if (is_array($status) && empty($status['running']) && $capturedExit === null) {
+                $capturedExit = (int)$status['exitcode'];
+            }
+            $read = [];
+            if ($openOut) {
+                $read[] = $pipes[1];
+            }
+            if ($openErr) {
+                $read[] = $pipes[2];
+            }
+            $write = null;
+            $except = null;
+            $ready = @stream_select($read, $write, $except, 0, 200000);
+            if ($ready === false) {
+                break;
+            }
+            if ($openOut) {
+                $chunk = @fread($pipes[1], 8192);
+                if (is_string($chunk) && $chunk !== '') {
+                    $stdout .= $chunk;
+                }
+                if (@feof($pipes[1])) {
+                    @fclose($pipes[1]);
+                    $openOut = false;
+                }
+            }
+            if ($openErr) {
+                $chunk = @fread($pipes[2], 8192);
+                if (is_string($chunk) && $chunk !== '') {
+                    $stderr .= $chunk;
+                }
+                if (@feof($pipes[2])) {
+                    @fclose($pipes[2]);
+                    $openErr = false;
+                }
+            }
+            if ($capturedExit !== null && !$openOut && !$openErr) {
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                @proc_terminate($proc);
+                $stdout = '';
+                @fclose($pipes[1]);
+                @fclose($pipes[2]);
+                @proc_close($proc);
+                return ['ok' => false, 'data' => [], 'error' => 'LAN find timed out after ' . $timeoutSec . 's.'];
+            }
+        }
+    }
+
+    $code = $capturedExit;
+    if ($code === null) {
+        $code = @proc_close($proc);
+    } else {
+        @proc_close($proc);
+    }
+    $stdout = trim($stdout);
+    if ($stdout === '') {
+        $hint = trim(preg_replace('/[^\x20-\x7E\n]/', '?', substr($stderr, -400)));
+        return [
+            'ok' => false,
+            'data' => [],
+            'error' => 'LAN find returned no output.' . ($hint !== '' ? ' ' . $hint : ''),
+        ];
+    }
+    $decoded = json_decode($stdout, true);
+    if (!is_array($decoded)) {
+        return ['ok' => false, 'data' => [], 'error' => 'LAN find returned invalid JSON.'];
+    }
+    if (!empty($decoded['error']) && empty($decoded['ok'])) {
+        return ['ok' => false, 'data' => $decoded, 'error' => (string)$decoded['error']];
+    }
+    return ['ok' => true, 'data' => $decoded, 'error' => ''];
 }
 
 /**

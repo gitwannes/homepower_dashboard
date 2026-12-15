@@ -49,7 +49,7 @@ Never put real LAN IPs or site nicknames in committed files.
 | `backup/power_db_backup.sh` | Ops5: daily 04:00 plain zip → `/volume1/data/wlw_db_backup` (`power-db-D\|W\|M-…`; **D**/**M** warehouse; **W** + `marstek_raw`; begin/end/`-v`; 30 min `.backup` cap; `power_db_backup.log`) |
 | `integration_probes.py` | Concurrent P1/SMA/WebBox/Portal/WanOS/Marstek probes (Settings Save + powertests) |
 | `powertests.py` / `powertests.php` | Live hardware probes (ignores active flags) |
-| `find_p1.py` | CLI IPv4 subnet scanner to locate HomeWizard P1 meters (`/api` + `/api/v1/data`) |
+| `find_lan_devices.py` | CLI / Settings LAN Find: local `/24` scan for P1, Marstek, WebBox (H5; CLI needs `-p1`/`-marstek`/`-webbox`/`-all`) |
 
 ## Docs
 
