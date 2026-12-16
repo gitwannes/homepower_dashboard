@@ -1,15 +1,15 @@
 # --- file: docs/todo/phaseW-wanos.md ---
 # Phase W — WanOS bridge
 
-**Status:** **W2 Done** 2026-11-06; **W1** open; **W3** open (triaged 2026-12-09)  
-**Last updated:** 2026-12-09 (**W3** triage: bridge extension + W-budget cap write; placement after **W1**, before **B2g**)  
+**Status:** **W2 Done** 2026-11-06; **W1** open; **W3** open; **W4** open (triaged 2026-12-16)  
+**Last updated:** 2026-12-16 (reorder: **W3** Parallel; **W4** Sequence #5 after **B2g**; **W1** Sequence #7)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · WanOS repo `docs/integration_power_bridge.md`
 
 ---
 
 ## Affinity
 
-WanOS integration: **W1** Power → WanOS; **W2** WanOS → Power display bridge. Do not move WanOS HomeWizard energy ingest into this repo. Water-Link SoT remains WanOS G24.
+WanOS integration: **W1** Power → WanOS; **W2** WanOS → Power display bridge; **W4** standby circuit catalog. Do not move WanOS HomeWizard energy ingest into this repo. Water-Link SoT remains WanOS G24.
 
 ---
 
@@ -17,9 +17,10 @@ WanOS integration: **W1** Power → WanOS; **W2** WanOS → Power display bridge
 
 | Id | Status | What |
 |---|---|---|
-| **W1** | open | Power → WanOS: `-daily` / raw opened / historical + display Power readings in WanOS (shared API key design from W2) |
+| **W1** | open (Sequence #7) | Power → WanOS: `-daily` / raw opened / historical + display Power readings in WanOS (shared API key design from W2) |
 | **W2** | **Done** 2026-11-06 | WanOS → Power display bridge + Sensor readings / WebBox→Settings |
-| **W3** | open (triaged) | Bridge extension (WanOS → Power sauna telemetry) + W-budget cap write (Power → WanOS) + WanOS-repo entry. Section below. |
+| **W3** | open (Parallel) | Bridge extension (WanOS → Power sauna telemetry) + W-budget cap write (Power → WanOS) + WanOS-repo entry. Section below. |
+| **W4** | open (Sequence #5; Depends on **A34**) | Standby phase 2: WanOS power-meter catalog + accounted circuits + unknown residual on Standby consumption page. Section below. |
 
 ---
 
@@ -88,7 +89,7 @@ WanOS integration: **W1** Power → WanOS; **W2** WanOS → Power display bridge
 
 ## W3 — Bridge extension + W-budget cap write (+ WanOS entry) (open, triaged)
 
-**Status:** open (Sequence after **W1**, before **B2g**). Triaged 2026-12-09. No kickoff yet.  
+**Status:** open (Parallel — operator reorder 2026-12-16). Triaged 2026-12-09. No kickoff yet.  
 **Size:** L  
 **Cross-repo:** Power (`homepower_dashboard`) + WanOS (`wanos`). The WanOS-repo pipeline entry is not written from this repo.
 
@@ -132,4 +133,50 @@ No product code until `kickoff W3` + `implement`.
 
 ---
 
-**Do not offline-archive this file yet** — **W1** and **W3** still open.
+## W4 — Standby phase 2: WanOS power meters + unknown residual (open, triaged)
+
+**Status:** open (Sequence #5 after **B2g**; Depends on **A34** Done). Triaged 2026-12-16. No kickoff yet.  
+**Size:** L  
+**Cross-repo:** Power (`homepower_dashboard`) + WanOS (`wanos`). WanOS-repo pipeline entry is not written from this repo.
+
+### Verbatim (2026-12-16, operator)
+
+> goal being: analyse standby consumption - in wanos there are several power-meters (P1 and shelly devices) which monitor different devices in the house - I want a page where the standby consumption is calculated/measured (probably during the night, give insight) - where the power form those devices is then subtracted, leaving a consumption of yet-unknown devices
+
+> split into 2 phases: first is gather data for standby consumption - reliably info is only available after at least 7 nights + build a phase for this, - then 2nd phase: import more sensors from wanos, extent the new page with this to get a list of all the standby's and the resulting unknown
+
+> Qualifying night rule: ok  
+> Outlier-night drop: include in v1  
+> new page: standby coonsumption  
+> triage
+
+(Full thread context and phase-1 locks: **A34** in [`phaseA-analytics.md`](phaseA-analytics.md).)
+
+### Triage locks (operator 2026-12-16; refine at kickoff)
+
+| # | Lock |
+|---|---|
+| T1 | Extends the **Standby consumption** page from **A34** — per-circuit standby list + unknown residual. |
+| T2 | Same idle window / median / qualifying / outlier rules as **A34** for residual \(R = H - \sum C_i\). |
+| T3 | WanOS remains SoT for circuit power meters. Prefer bridge catalog + join (live and/or history API); **do not** warehouse-clone all WanOS devices into Homepower as the default design. |
+| T4 | Replace/extend the fixed W2 allowlist with a **typed power-meter catalog** (not an open firehose of every WanOS entity). Operator maps which meters are **accounted** for residual math; separate from dashboard show flags if both exist. |
+| T5 | Surface over-accounted cases (\(\sum C_i > H\)) — do not silent-clamp. |
+| T6 | WanOS-repo work required (catalog / history as needed) — entry owned in WanOS pipeline at kickoff. |
+
+### Depends on
+
+- **A34** Done (page + trusted total \(S\) from house load)
+- **W3** is Parallel (may overlap bridge edits with **W4** — coordinate at kickoff; sauna fields stay **W3**)
+
+### Open for kickoff
+
+- Bridge: live-only vs history API for night-window circuit watts
+- Overlap / nesting rules for accounted meters (leaf circuits only?)
+- Settings UX for accounted vs show-on-dashboard
+- Whether any narrow Homepower cache of circuit night medians is allowed (still not full timeseries SoT)
+
+No product code until `kickoff W4` + `implement`.
+
+---
+
+**Do not offline-archive this file yet** — **W1**, **W3**, and **W4** still open.

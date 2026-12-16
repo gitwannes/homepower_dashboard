@@ -1,8 +1,8 @@
 <!-- --- file: docs/todo/phaseH-hardening.md --- -->
 # Phase H — Operational & Settings Hardening
 
-**Status:** **H1**–**H5** Done; **H6** open (Sequence, after **B2g**); **H7** open (Sequence, after **B2h**)  
-**Last updated:** 2026-12-15 (**H5** Done / closed)  
+**Status:** **H1**–**H5** Done; **H6** / **H7** Parallel open (operator reorder 2026-12-16)  
+**Last updated:** 2026-12-16 (**H6** / **H7** Sequence → Parallel)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/power-notes.md`](../power-notes.md) · `marstek/poller.py` · `marstek/watchdog.sh` · `backup/power_db_backup.sh` · `settings.php` · `find_lan_devices.py`
 
 ---
@@ -22,8 +22,8 @@ Operational reliability, configuration/probe boundary safety, error diagnostics,
 | **H3** | Done 2026-12-04 | M | bugfix: poller survive SQLite lock + file heartbeat; Ops5 weekly `marstek_raw` |
 | **H4** | Done 2026-12-04 | M | bugfix: throttle live_json 20s + Ops5 30min ceiling + timings/`-v`/log |
 | **H5** | Done 2026-12-15 | M | Settings LAN Find P1 / Marstek / WebBox; auto IP rewrite when unreachable |
-| **H6** | open (Sequence, after **B2g**) | TBD | Logging approach for future features (how we log across the system; not Marstek-only). Triage only; size TBD at kickoff |
-| **H7** | open (Sequence, after **B2h**) | TBD | bugfix: index hero formula consistency (Solar + Grid - Battery = Home). Size TBD at kickoff |
+| **H6** | open (Parallel) | TBD | Logging approach for future features (how we log across the system; not Marstek-only). Triage only; size TBD at kickoff |
+| **H7** | open (Parallel) | TBD | bugfix: index hero formula consistency (Solar + Grid - Battery = Home). Size TBD at kickoff |
 
 ---
 

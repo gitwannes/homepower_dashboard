@@ -110,6 +110,9 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
 ---
 
 ## PHASE 3: NOTIFICATIONS & MILESTONE MONITORING
+
+**Delivery:** **A35** (Parallel) — [`docs/todo/phaseA-analytics.md`](todo/phaseA-analytics.md) § A35 · [`docs/todo/pipeline.md`](todo/pipeline.md). **Not** Ops; **not** WanOS Ops7.
+
 - [ ] Build `notifier.py` / Synology Notification Hook:
       - MWh Milestone Tracker: Detect when cumulative lifetime yield crosses an integer MWh boundary (e.g., crossing 52,000 kWh).
       - Inverter Fault Alerter: Notify if inverter status remains offline during peak daylight hours.

@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1**–**B1d** / **B2a**–**B2d** / **B4**–**B6** / **B99** Done. **B2h** (filter UX) / **B2e** / **B2f** / **B2g** open. **B3+** queued.
+**Status:** **B1**–**B1d** / **B2a**–**B2d** / **B4**–**B6** / **B99** Done. **B2h** (filter UX) / **B2e** / **B2f** / **B2g** open. Future roadmap unlettered (no **B3+**).
 
-**Last updated:** 2026-12-09 (**B2d** close-out; triage **B2h**)
+**Last updated:** 2026-12-16 (drop **B3+** letter → Future roadmap; pipeline reorder)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -30,7 +30,7 @@
 * [6j. B2e — Policy engine remainder (open)](#6j-b2e--policy-engine-remainder-open)
 * [6k. B2f — Discharge probe + watchdog revert (open, triaged)](#6k-b2f--discharge-probe--watchdog-revert-open-triaged)
 * [6l. B2g — Budget + peak modes + force-capped submode (open, triaged)](#6l-b2g--budget--peak-modes--force-capped-submode-open-triaged)
-* [7. B3+ — Future Roadmap (Queued)](#7-b3--future-roadmap-queued)
+* [7. Future roadmap](#7-future-roadmap)
 * [8. B4 — Pack round-trip loss / rendement (Done)](#8-b4--pack-round-trip-loss--rendement-done)
 * [9. B5 — Force-charge W steps + Pack rate / endurance (Done)](#9-b5--force-charge-w-steps--pack-rate--endurance-done)
 * [10. B6 — Live sliding “now” graph (Done)](#10-b6--live-sliding-now-graph-done)
@@ -40,7 +40,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** / **A30** / **A31** (Done) → **B2f** → `W1` → **B2e** → `W3` → **B2g** → **H6** → **B2h** → `B3+` → `Ops7`.
+**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** (Done) → **B2f** → **A34** → **B2e** → **B2g** → **W4** → **B2h** → **W1**. Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -57,7 +57,6 @@
 | **B2e** | open | Prior **B2** body: Peak Guard / Heavy-Load / BMS cal + remaining Q4.2 states (design locks `Q1`–`Q5` / `Q6.1`–`Q6.2`). |
 | **B2f** | coding (B2f.1 / B2f.3 / B2f.4 / B2f.5 / B2f.7 / B2f.8 written 2026-12-09; B2f.1 smoke-tested DS723 runs 8-13, 50 W acceptance run open; B2f.2 / B2f.6 open) | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death. Section 6k. |
 | **B2g** | open (triaged) | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped). Section 6l. |
-| **B3+** | Queued | Euro / ROI scoring, dry-run backtesting. |
 | **B4** | **Done** 2026-12-06 | Pack lifetime lost + RTE on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
 | **B5** | **Done** 2026-12-06 | Force W ±500; Pack %/h + endurance. Product: [`architecture.md`](../architecture.md) § Marstek. |
 | **B6** | **Done** 2026-12-06 | Live sliding now on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
@@ -570,7 +569,7 @@ No product code until `kickoff B2e` + `implement` (after **W1** unless operator 
 
 **Status:** open (Sequence **#1**, ahead of **W1**). Triaged 2026-12-09. Kicked off 2026-12-09 (decisions locked below; proposals and insights still need operator ack; no product code; `implement` not given).  
 **Size:** S (probe) + M (watchdog subphases)  
-**Id note:** Operator order 2026-12-09 was `B3`. `B3` is taken by queued **B3+** and `B4` is Done, so the operator confirmed re-lettering to **B2f** (2026-12-09).
+**Id note:** Operator order 2026-12-09 was `B3`. `B4` was already Done, so the operator confirmed re-lettering to **B2f** (2026-12-09). Former **B3+** backlog is now unlettered **Future roadmap**.
 
 **Verbatim (2026-12-09, operator):**
 
@@ -793,7 +792,7 @@ No product code until `implement`.
 
 ## 6l. B2g — Budget + peak modes + force-capped submode (open, triaged)
 
-**Status:** open (Sequence after **W3**, before `B3+`). Triaged 2026-12-09. No kickoff yet.  
+**Status:** open (Sequence #4 after **B2e**). Triaged 2026-12-09. No kickoff yet.  
 **Size:** L  
 **Id note:** Operator order 2026-12-09 was `B4`. `B4` is Done, so the operator confirmed re-lettering to **B2g** and keeping it separate from **B2e** (2026-12-09).
 
@@ -807,7 +806,7 @@ No product code until `implement`.
 
 * Sauna learned element sum **8424 W** (`w_u + w_v + w_w`, WanOS). Passed in via **W3**. Not kWh.
 * Battery max discharge **2492 W** (see 6k). Planning value is 2.5 kW.
-* Standby baseline: planned as mean of nightly medians of house load, 01:00–05:00 local, over the last 20 nights. House load = solar + P1 − battery (charge positive; same definition as `logger.py`). Confirm the 20-night data exists on the NAS at kickoff.
+* Standby baseline: planned as mean of nightly medians of house load, 01:00–05:00 local, over the last 20 nights. House load = solar + P1 − battery (charge positive; same definition as `logger.py`). Confirm the 20-night data exists on the NAS at kickoff. **Product page + durable definition SoT:** **A34** (Standby consumption); do not fork a second formula in **B2g** without aligning to **A34**.
 * Planning ceiling: T = 8424 + S − 2492. S = 320 W gives about 6.25 kW.
 * Sauna pre-charge: 1 h 20 min heat-up at 2.5 kW shave needs about 3.3 kWh, which is about 77% SOC on a 5.12 kWh pack with a 12% floor.
 
@@ -834,11 +833,13 @@ No product code until `kickoff B2g` + `implement`.
 
 ---
 
-## 7. B3+ — Future Roadmap (Queued)
+## 7. Future roadmap
 
-* **Euro & ROI Reporting:** Actual € saved per stream (solar self-consumption, *capaciteitstarief* peak shaving) in `summary.php` / `/marstek`.
-* **Dry-Run / Shadow Simulator:** Replay candidate B2 policies against historical 1 s `marstek_raw.db` traces before enabling live writes.
-* **Note:** Pack lifetime round-trip loss / RTE on `/marstek` shipped as **B4** (Done). Period/warehouse loss accounting stays out unless re-triaged.
+Unlettered (no **B3+** / no phase id). Listed under **Future roadmap** in [`pipeline.md`](pipeline.md). Not Sequence / Parallel.
+
+* **Euro & ROI reporting:** Actual € saved per stream (solar self-consumption, *capaciteitstarief* peak shaving) in `summary.php` / `/marstek`.
+* **Dry-run / shadow simulator:** Replay candidate B2 policies against historical 1 s `marstek_raw.db` traces before enabling live writes.
+* **Pack lifetime RTE note:** Pack lifetime round-trip loss / RTE on `/marstek` shipped as **B4** (Done). Period/warehouse loss accounting stays out unless re-triaged.
 
 ---
 
