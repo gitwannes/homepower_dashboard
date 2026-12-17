@@ -40,7 +40,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** (Done) → **B2f** → **A34** → **B2e** → **B2g** → **W4** → **B2h** → **W1**. Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
+**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** / **A34** (Done) → **B2f** → **B2e** → **B2g** → **W4** → **B2h** → **W1**. Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -806,7 +806,7 @@ No product code until `implement`.
 
 * Sauna learned element sum **8424 W** (`w_u + w_v + w_w`, WanOS). Passed in via **W3**. Not kWh.
 * Battery max discharge **2492 W** (see 6k). Planning value is 2.5 kW.
-* Standby baseline: planned as mean of nightly medians of house load, 01:00–05:00 local, over the last 20 nights. House load = solar + P1 − battery (charge positive; same definition as `logger.py`). Confirm the 20-night data exists on the NAS at kickoff. **Product page + durable definition SoT:** **A34** (Standby consumption); do not fork a second formula in **B2g** without aligning to **A34**.
+* Standby baseline: align to **A34** (Done) — mean of nightly medians of house load, 01:00–05:00 local, last **21** kept nights; \(H =\) solar + P1 − battery. Product page `standby.php` / table `standby_nightly`. Do not fork a second formula in **B2g**.
 * Planning ceiling: T = 8424 + S − 2492. S = 320 W gives about 6.25 kW.
 * Sauna pre-charge: 1 h 20 min heat-up at 2.5 kW shave needs about 3.3 kWh, which is about 77% SOC on a 5.12 kWh pack with a 12% floor.
 

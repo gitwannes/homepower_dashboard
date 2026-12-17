@@ -24,6 +24,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import fluvius_import
 import phase_power
 import site_config
+import standby_nightly
 import sunnyportal_pull
 import utility_volume
 from marstek.schema import ensure_warehouse_battery_schema
@@ -1597,11 +1598,13 @@ if __name__ == '__main__':
                 build_clear_sky_envelopes(conn, step=5)
                 build_top_records(conn, step=6)
                 build_top_periods(conn, step=7)
-                print("=== SUCCESS: Open analytics.php / topn.php in browser ===")
+                standby_nightly.run_daily_step(conn, step=8)
+                print("=== SUCCESS: Open analytics.php / topn.php / standby.php in browser ===")
 
         elif '-daily' in args:
             # Nightly steps: 1 downsample, 2 sunnyportal (silent if empty staging),
-            # Fluvius stitch (no status line), 3 daily, 4 monthly, 5 top_periods, 6 top_records.
+            # Fluvius stitch (no status line), 3 daily, 4 monthly, 5 top_periods,
+            # 6 top_records, 7 standby_nightly (A34).
             downsample_live_readings(conn, step=1)
             stitch_lo, stitch_hi = fluvius_import.local_span(conn, 2)
             sp = sunnyportal_pull.stitch_solar_power(conn, stitch_lo, stitch_hi)
@@ -1614,6 +1617,8 @@ if __name__ == '__main__':
             build_top_periods(conn, step=5)
             # Beat check uses the same calendar span as the Fluvius stitch (last 2 days back).
             refresh_top_records_from_recent(conn, stitch_lo, stitch_hi, step=6)
+            # A34: derived nightly house-standby medians (01:00-05:00).
+            standby_nightly.run_daily_step(conn, step=7)
 
         elif '-today' in args:
             sys.stderr.write(
@@ -1631,9 +1636,12 @@ if __name__ == '__main__':
                 conn.execute('DELETE FROM clear_sky_envelopes;')
                 conn.execute('DELETE FROM top_records;')
                 conn.execute('DELETE FROM top_periods;')
+                standby_nightly.ensure_schema(conn)
+                conn.execute('DELETE FROM standby_nightly;')
             conn.execute('VACUUM;')
             print(
-                "[INFO] All derived analytical tables purged and vacuumed. "
+                "[INFO] All derived analytical tables purged and vacuumed "
+                "(incl. standby_nightly). "
                 "(readings, WebBox staging, fluvius_interval, sunnyportal_pv_5min untouched)."
             )
 
@@ -1656,7 +1664,7 @@ if __name__ == '__main__':
             print("  python3 rollup.py -buildall     (Rebuild history_5min from readings + staging, then all analytical tables)")
             print("  python3 rollup.py -buildallsunnyportal (Empty-fill solar_power_w from sunnyportal_pv_5min only)")
             print("  python3 rollup.py -buildalltoprecords (Full rewrite of top_records only)")
-            print("  python3 rollup.py -daily        (Nightly: last 2 local days of readings, last 3 local days of daily_history)")
+            print("  python3 rollup.py -daily        (Nightly: last 2 local days of readings, last 3 local days of daily_history, standby_nightly)")
             print("  python3 rollup.py -purge_derived (Dev tool: deletes all analytical data safely to restart tests)")
             print("  python3 rollup.py -purge_webbox_plus4h (A26: delete +4h :00 clones from WebBox staging; then -buildall)")
 

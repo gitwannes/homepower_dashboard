@@ -91,9 +91,12 @@ rollup.py -daily
 	4/ full rewrite: monthly_history
 	5/ full rewrite: top_periods
 	6/ beat-update top_records when a day in that stitch span is a stricter extreme
+	7/ A34 standby_nightly: upsert closed 01:00-05:00 medians (lookback ~60 days)
 ```
 
 Today's closed 5-minute buckets land here. There is no `rollup.py -today`, no `importer.py -aggregate5min`, and no analytics "Generate today table".
+
+Standby page `standby.php` reads `standby_nightly` only (no page-load recompute). Newest closed night appears after this `-daily` (~00:05). Optional CLI: `standby_nightly.py --ensure`.
 
 ---
 
@@ -102,7 +105,8 @@ Today's closed 5-minute buckets land here. There is no `rollup.py -today`, no `i
 ```
 rollup.py -purge_derived
 	deletes: history_5min, daily_history, monthly_history,
-	         clear_sky_envelopes, top_records, top_periods
+	         clear_sky_envelopes, top_records, top_periods,
+	         standby_nightly
 	runs VACUUM
 	keeps: readings, sensorbox_history_5min, inverter_history_5min,
 	       fluvius_interval, sunnyportal_pv_5min,

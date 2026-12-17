@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseA-analytics.md ---
 # Phase A (continued) â Analytics UI + plant config
 
-**Status:** **A4**-**A33b** Done; **A34** Sequence open (#2 after **B2f**); **A35** Parallel open. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-16 (re-triage former Ops7 `notifier.py` → **A35**; not Ops / not WanOS Ops7)  
-**Product pointers:** [`docs/architecture.md`](../architecture.md) - `chart_yaxis.js` - `chart_phases_series.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
+**Status:** **A4**-**A34** Done; **A35** Parallel open. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
+**Last updated:** 2026-12-17 (**A34** closed)  
+**Product pointers:** [`docs/architecture.md`](../architecture.md) - `standby.php` - `standby_nightly.py` - `chart_yaxis.js` - `chart_phases_series.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
 
@@ -12,7 +12,7 @@
 | Id | Status | What |
 |---|---|---|
 | **A35** | open (Parallel) | Notifications: `notifier.py` (roadmap Phase 3). See section A35. Not Ops; not WanOS Ops7 |
-| **A34** | open (Sequence #2 after **B2f**) | Standby consumption page phase 1: total house standby \(S\) from warehouse only. See section A34. Phase 2 → **W4** |
+| **A34** | Done (2026-12-17) | Standby consumption page phase 1: `standby.php` + `standby_nightly`. See section A34. Phase 2 → **W4** |
 | **A33b** | Done (2026-12-14) | bugfix: Phases SOC energy line — same-sign run totals + same polyline as chart (amends A33 L11). See section A33b |
 | **A33** | Done (2026-12-14) | Phases viewframe energy lines + shared window snap (Today renamed to 1 day). See section A33 |
 | **A32** | Done (2026-12-09; autumn DST test waived by operator) | Settings 1-min readings CSV: column 1 `Timestamp` as `YYYY-MM-DD HH:MM:SS` local; Plant ID in filename. Chart day CSV folded in (L8-L10). See section A32 |
@@ -46,7 +46,7 @@
 | **A26** | Done | bugfix: purge WebBox +4h :00 clones; Virtual best-day yield + integer Y |
 | **A27** | Done | weather period avgs + Records (wind/module/rad) |
 
-**Parallel:** **A35** open. **A14**-**A33b** + **A11** + **A23** + **A32** Done. **A34** is Sequence (global #2).
+**Parallel:** **A35** open. **A14**-**A34** + **A11** + **A23** + **A32** Done.
 
 **Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** unit-snap Y + arrows (Done 2026-12-07). **A31** Done: Phases series checkboxes + keep-zoom + Reset view defaults.
 
@@ -2031,64 +2031,33 @@ Triage / kickoff answers stay in the verbatim inbox (2026-12-14).
 
 ## A34 — Standby consumption page (phase 1: total house standby)
 
-**Status:** open (triaged 2026-12-16). Sequence #2 after **B2f** (operator reorder 2026-12-16). No kickoff yet.  
+**Status:** Done (closed 2026-12-17).  
 **Size:** M  
-**Placement:** [`pipeline.md`](pipeline.md) Sequence #2. Phase 2 (WanOS accounted + unknown) → **W4** in [`phaseW-wanos.md`](phaseW-wanos.md) (Depends on **A34**).  
-**Related (not merge):** **B2g** soak baseline uses the same statistic shape for sauna budget planning — definition SoT for the durable page is **A34**.
+**Product:** [`docs/architecture.md`](../architecture.md) (`standby.php`, `standby_nightly`, rollup `-daily` step 7) · [`docs/power-notes.md`](../power-notes.md)  
+**Phase 2:** **W4** (WanOS accounted + unknown residual) — [`phaseW-wanos.md`](phaseW-wanos.md).  
+**Related:** **B2g** must reuse **A34** \(S\) definition (21-night mean), not fork.
 
-### Verbatim (2026-12-16, operator)
+### Shipped summary
 
-> lets revisit the wanos-import: is it a good idea to drop the allowlist and just allow all devices from wanos be imported into homepower - with that distinction that there is a checkbox which sais which sensors to show on the dashboard  
-> goal being: analyse standby consumption - in wanos there are several power-meters (P1 and shelly devices) which monitor different devices in the house - I want a page where the standby consumption is calculated/measured (probably during the night, give insight) - where the power form those devices is then subtracted, leaving a consumption of yet-unknown devices  
-> does this fit for homepower or does this better fit into wanos?
-
-> that list (below) is ok - but when someone wakes and brews a coffie, a load of 1,5kW will be visible for a short time: that must be not counted - how to do this? is median enough for this?  
-> - Window: 01:00–05:00 local  
-> - Per night: median of 1‑min H in that window  
-> - Across nights: mean of those nightly medians (e.g. last 20 nights)  
-> - Result: one number S in watts ≈ continuous standby power  
-> 1: ok  
-> 2: answer Q above, then propose  
-> 3: W  
-> 4: yes, house consumption  
-> split into 2 phases: first is gather data for standby consumption - reliably info is only available after at least 7 nights + build a phase for this, - then 2nd phase: import more sensors from wanos, extent the new page with this to get a list of all the standby's and the resulting unknown
-
-> Qualifying night rule: ok  
-> Outlier-night drop: include in v1  
-> new page: standby coonsumption  
-> triage
-
-### Triage locks (operator 2026-12-16; refine at kickoff)
-
-| # | Lock |
+| Area | What |
 |---|---|
-| T1 | New page: **Standby consumption** (Homepower). Not a WanOS page. |
-| T2 | Phase 1 only: total house standby from Homepower warehouse. No WanOS circuit import / allowlist change in **A34**. |
-| T3 | House load \(H(t)\) = solar + P1 grid − battery (charge positive); without battery: solar + P1. Never night grid alone. |
-| T4 | Idle window: **01:00–05:00** local. |
-| T5 | Per qualifying night: **median** of 1-min \(H\) in the window (rejects short spikes e.g. coffee). |
-| T6 | Across nights: **mean of nightly medians** (propose last **20** qualifying nights; exact N at kickoff). Headline unit: **W** (\(S\)). |
-| T7 | Qualifying night: ≥ **80%** of expected 1-min slots present in the window (~192/240). |
-| T8 | Trusted baseline: publish \(S\) as reliable only after ≥ **7** qualifying nights (after outlier drop). Before that: warming-up / need N more nights. |
-| T9 | **Outlier-night drop in v1:** exclude a night from the multi-night mean when its median is an outlier vs the other qualifying nights. Exact rule at kickoff (proposal: drop if nightly median > **1.5×** the median of the other nights' medians in the rolling set; show dropped nights on the page). |
-| T10 | Short coffee / brief loads: median is enough; no per-sample spike filter required in v1. |
-| T11 | Phase 2 → **W4** (WanOS power catalog + accounted list + unknown residual on this page). Not warehouse-clone of all WanOS devices. |
+| Page | `standby.php` — headline \(S\) (W), warming until 21 kept nights then **21-night baseline**, nightly table, collapsed Technical pane |
+| Warehouse | `standby_nightly` from `readings` (01:00–05:00 median \(H\); ≥80% coverage; 1.5× outlier); `standby_nightly.py`; `-daily` / `-buildall`; purged by `-purge_derived` |
+| Nav | `hp_nav_standby()` on graph pages |
+| Perf | No page-load ensure; newest closed night after next ~00:05 `-daily` (one night behind accepted) |
 
-### Out of scope (A34)
+### Delivery locks (record)
 
-- WanOS bridge catalog / Shelly timeseries warehouse import
-- Unknown residual / per-circuit standby list (**W4**)
-- Reusing PAC night/shoulder gates for the idle window
-- Changing **B2g** product code (pointer only)
+Idle 01:00–05:00; \(H = \max(0, solar + P1 - battery)\); nightly median; mean of last **21** kept; trusted at 21; persist derived table; one page from day 1; Technical pane all groups; no WanOS in A34; no night chart.
 
-### Open for kickoff
+### DoD (Last — 2026-12-17)
 
-- Route / filename (`standby.php` vs other) and nav placement
-- Rolling window length (20 vs other) and outlier multiplier / MAD alternative
-- Whether to persist nightly medians in SQLite or compute on read from `readings`
-- Chart / table chrome on the new page (beyond headline \(S\))
+- [x] Product docs match shipped (`architecture.md`, `power-notes.md`, `README.md`, `history-5min-derived.mdc`)
+- [x] Pipeline **Done**; Sequence clear of **A34**
+- [x] Phase section trimmed to delivery record + product pointers
+- [x] Operator `close A34` 2026-12-17
 
-No product code until `kickoff A34` + `implement`.
+Keep this file in-repo while **A35** is open — do not offline-archive the whole `phaseA-analytics.md` yet.
 
 ---
 

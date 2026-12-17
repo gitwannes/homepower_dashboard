@@ -1,0 +1,291 @@
+<?php
+# --- file: standby.php ---
+/**
+ * A34 Standby consumption: total house idle baseline S (W) from nightly medians.
+ * Persisted standby_nightly; warming until 21 kept nights; Technical pane collapsed.
+ */
+date_default_timezone_set('Europe/Brussels');
+require_once __DIR__ . '/site_settings.php';
+require_once __DIR__ . '/standby_lib.php';
+
+$hp = hp_boot();
+hp_require_ready($hp);
+$pdo = hp_pdo();
+
+// A34: no page-load ensure. Writers = rollup.py -daily / standby_nightly.py --ensure (CLI).
+// Newest closed night appears after the next 00:05 -daily (one night behind accepted).
+hp_standby_ensure_schema($pdo);
+$nights = hp_standby_fetch_nights($pdo, 40);
+$base = hp_standby_baseline($nights);
+
+$trusted = (bool)$base['trusted'];
+$keptN = (int)$base['kept_n'];
+$needK = (int)$base['need_k'];
+$sW = $base['s_w'];
+$sRaw = $base['s_w_raw'];
+
+$today = (new DateTime('now'))->format('Y-m-d');
+$tonightClosed = hp_standby_night_closed($today);
+$windowOpen = !$tonightClosed
+    && (int)(new DateTime('now'))->format('G') >= HP_STANDBY_WINDOW_START_H
+    && (int)(new DateTime('now'))->format('G') < HP_STANDBY_WINDOW_END_H;
+
+$lastClosed = $base['last_closed'];
+$lastKept = $base['last_kept'];
+$outlierFocus = is_array($lastKept) ? (string)$lastKept['night_date'] : '';
+$outlierRef = $outlierFocus !== '' ? hp_standby_outlier_ref_w($nights, $outlierFocus) : null;
+
+$rowCount = 0;
+$oldest = null;
+$newest = null;
+try {
+    $meta = $pdo->query(
+        'SELECT COUNT(*), MIN(night_date), MAX(night_date) FROM standby_nightly'
+    )->fetch(PDO::FETCH_NUM);
+    if (is_array($meta)) {
+        $rowCount = (int)$meta[0];
+        $oldest = $meta[1];
+        $newest = $meta[2];
+    }
+} catch (Throwable $e) {
+    // leave zeros
+}
+
+/**
+ * @param mixed $v
+ */
+function hp_standby_fmt_w($v, int $decimals = 0): string
+{
+    if ($v === null || $v === '') {
+        return '—';
+    }
+    return number_format((float)$v, $decimals, ',', '.') . ' W';
+}
+
+/**
+ * Flag label for a nightly row.
+ *
+ * @param array<string, mixed> $row
+ */
+function hp_standby_row_flag(array $row): string
+{
+    if ((int)($row['qualified'] ?? 0) !== 1) {
+        return 'skipped';
+    }
+    if ((int)($row['outlier_dropped'] ?? 0) === 1) {
+        return 'outlier';
+    }
+    return 'kept';
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Standby consumption | Energy Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="p-4 md:p-8 bg-slate-50">
+
+<div class="max-w-6xl mx-auto space-y-6">
+
+    <header class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="flex items-center gap-3">
+            <a href="index.php" class="w-10 h-10 rounded-2xl bg-white border border-slate-200 text-slate-600 flex items-center justify-center hover:bg-slate-50 transition-colors shadow-sm">
+                <i data-lucide="arrow-left" class="w-5 h-5"></i>
+            </a>
+            <div>
+                <h1 class="text-2xl font-black text-slate-900 tracking-tight">Standby consumption</h1>
+                <p class="text-xs text-slate-400 mt-0.5">Night idle house load baseline</p>
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+            <a href="index.php" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm transition-all">
+                <i data-lucide="activity" class="w-3.5 h-3.5 text-emerald-600"></i> Live Dashboard
+            </a>
+            <a href="analytics.php" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm transition-all">
+                <i data-lucide="line-chart" class="w-3.5 h-3.5 text-indigo-600"></i> Analytics
+            </a>
+            <a href="summary.php" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm transition-all">
+                <i data-lucide="calendar-range" class="w-3.5 h-3.5 text-emerald-600"></i> Summary
+            </a>
+            <a href="topn.php" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm transition-all">
+                <i data-lucide="trophy" class="w-3.5 h-3.5 text-amber-500"></i> Top-N
+            </a>
+            <?= hp_nav_weather() ?>
+            <?= hp_nav_standby(true) ?>
+            <?= hp_nav_battery() ?>
+        </div>
+    </header>
+
+    <div class="card border-t-4 border-t-violet-600 space-y-4">
+        <div class="flex flex-wrap items-center gap-2">
+            <?php if ($trusted): ?>
+                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    <?= (int)HP_STANDBY_ROLLING_N ?>-night baseline
+                </span>
+            <?php else: ?>
+                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-900 border border-amber-200">
+                    Warming up — not a reliable baseline yet
+                </span>
+                <span class="text-xs text-slate-500">
+                    <?= (int)$keptN ?>/<?= (int)HP_STANDBY_ROLLING_N ?> kept nights
+                    <?php if ($needK > 0): ?>
+                        — need <?= (int)$needK ?> more
+                    <?php endif; ?>
+                </span>
+            <?php endif; ?>
+            <?php if ($windowOpen): ?>
+                <span class="text-xs text-slate-400">Tonight's window is still open (not closed yet).</span>
+            <?php endif; ?>
+        </div>
+
+        <div>
+            <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                <?= $trusted ? 'Baseline standby' : 'Provisional standby' ?>
+            </p>
+            <p class="text-5xl font-black text-slate-900 tabular-nums tracking-tight">
+                <?php if ($sW === null): ?>
+                    —
+                <?php else: ?>
+                    <?= (int)$sW ?> <span class="text-2xl font-semibold text-slate-400">W</span>
+                <?php endif; ?>
+            </p>
+        </div>
+
+        <p class="text-sm text-slate-600 max-w-2xl">
+            Idle window <span class="font-mono text-xs">01:00–05:00</span> local.
+            House load <span class="font-mono text-xs">H = solar + P1 − battery</span> (charge positive).
+            Each night: median of 1-min H; baseline: mean of the last <?= (int)HP_STANDBY_ROLLING_N ?> kept nights
+            (coverage ≥ 80%, outliers dropped).
+        </p>
+    </div>
+
+    <div class="card">
+        <h2 class="text-lg font-bold text-slate-900 mb-3 flex items-center gap-2">
+            <i data-lucide="list" class="w-5 h-5 text-violet-600"></i>
+            Nightly medians
+        </h2>
+        <?php if ($nights === []): ?>
+            <p class="text-sm text-slate-500">
+                No closed nights yet. Rows appear after
+                <code class="text-xs bg-slate-100 px-1 rounded">rollup.py -daily</code>
+                (typically 00:05; newest idle night is one night behind).
+            </p>
+        <?php else: ?>
+            <div class="overflow-x-auto">
+                <table class="min-w-full text-sm">
+                    <thead>
+                        <tr class="text-left text-xs uppercase tracking-wider text-slate-400 border-b border-slate-100">
+                            <th class="py-2 pr-4 font-semibold">Night</th>
+                            <th class="py-2 pr-4 font-semibold">Median</th>
+                            <th class="py-2 pr-4 font-semibold">Samples</th>
+                            <th class="py-2 pr-4 font-semibold">Coverage</th>
+                            <th class="py-2 font-semibold">Flag</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        <?php foreach ($nights as $row): ?>
+                            <?php
+                            $flag = hp_standby_row_flag($row);
+                            $flagClass = 'text-slate-600';
+                            if ($flag === 'kept') {
+                                $flagClass = 'text-emerald-700';
+                            } elseif ($flag === 'outlier') {
+                                $flagClass = 'text-rose-700';
+                            } elseif ($flag === 'skipped') {
+                                $flagClass = 'text-amber-700';
+                            }
+                            ?>
+                            <tr>
+                                <td class="py-2 pr-4 font-mono text-xs text-slate-700"><?= htmlspecialchars((string)$row['night_date'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td class="py-2 pr-4 font-mono tabular-nums"><?= hp_standby_fmt_w($row['median_w'], 0) ?></td>
+                                <td class="py-2 pr-4 font-mono text-xs text-slate-500"><?= (int)$row['sample_count'] ?>/<?= (int)$row['expected_count'] ?></td>
+                                <td class="py-2 pr-4 font-mono text-xs text-slate-500"><?= htmlspecialchars(number_format((float)$row['coverage_pct'], 0), ENT_QUOTES, 'UTF-8') ?>%</td>
+                                <td class="py-2 text-xs font-semibold <?= $flagClass ?>"><?= htmlspecialchars($flag, ENT_QUOTES, 'UTF-8') ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        <?php endif; ?>
+    </div>
+
+    <details class="card group">
+        <summary class="cursor-pointer list-none flex items-center justify-between gap-3">
+            <span class="text-sm font-bold uppercase tracking-wider text-slate-500">Technical</span>
+            <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform"></i>
+        </summary>
+        <div class="mt-4 grid gap-4 md:grid-cols-2 text-sm text-slate-700">
+            <div class="space-y-1">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Definition</h3>
+                <p>Idle window 01:00–05:00 local (240 one-minute slots).</p>
+                <p class="font-mono text-xs">H = max(0, solar + P1 − battery)</p>
+                <p>Headline S = mean of last <?= (int)HP_STANDBY_ROLLING_N ?> kept nightly medians.</p>
+            </div>
+            <div class="space-y-1">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Tonight / last close</h3>
+                <p>Window now: <?= $windowOpen ? 'open' : ($tonightClosed ? 'today closed' : 'outside idle hours') ?>.</p>
+                <?php if (is_array($lastClosed)): ?>
+                    <p>Last row: <span class="font-mono text-xs"><?= htmlspecialchars((string)$lastClosed['night_date'], ENT_QUOTES, 'UTF-8') ?></span>
+                        — <?= (int)$lastClosed['sample_count'] ?>/<?= (int)$lastClosed['expected_count'] ?>
+                        (<?= htmlspecialchars(number_format((float)$lastClosed['coverage_pct'], 1), ENT_QUOTES, 'UTF-8') ?>%)</p>
+                    <p>computed_at: <span class="font-mono text-xs"><?= htmlspecialchars((string)$lastClosed['computed_at'], ENT_QUOTES, 'UTF-8') ?></span></p>
+                <?php else: ?>
+                    <p>No closed night rows yet.</p>
+                <?php endif; ?>
+            </div>
+            <div class="space-y-1">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Set math</h3>
+                <p>Kept n = <?= (int)$keptN ?>; skipped = <?= (int)$base['skipped_n'] ?>; outliers = <?= (int)$base['outlier_n'] ?>.</p>
+                <p>Need K for baseline = <?= (int)$needK ?>.</p>
+                <p>S raw = <?= $sRaw === null ? '—' : htmlspecialchars(number_format((float)$sRaw, 3, '.', ''), ENT_QUOTES, 'UTF-8') . ' W' ?>
+                    (<?= $trusted ? 'trusted' : 'provisional' ?>).</p>
+            </div>
+            <div class="space-y-1">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Outlier rule</h3>
+                <p>Drop if median &gt; <?= htmlspecialchars((string)HP_STANDBY_OUTLIER_MULT, ENT_QUOTES, 'UTF-8') ?>× median of other qualified nights in the recent pool (<?= (int)HP_STANDBY_OUTLIER_POOL ?>).</p>
+                <?php if ($outlierRef !== null && is_array($lastKept)): ?>
+                    <p>Ref vs last kept (<?= htmlspecialchars((string)$lastKept['night_date'], ENT_QUOTES, 'UTF-8') ?>):
+                        <?= hp_standby_fmt_w($outlierRef, 1) ?> → threshold
+                        <?= hp_standby_fmt_w($outlierRef * HP_STANDBY_OUTLIER_MULT, 1) ?></p>
+                <?php endif; ?>
+            </div>
+            <div class="space-y-1">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Series inputs (last kept night)</h3>
+                <?php if (is_array($lastKept)): ?>
+                    <p class="font-mono text-xs">
+                        min <?= hp_standby_fmt_w($lastKept['h_min_w'], 0) ?>
+                        · P25 <?= hp_standby_fmt_w($lastKept['h_p25_w'], 0) ?>
+                        · median <?= hp_standby_fmt_w($lastKept['median_w'], 0) ?>
+                        · P75 <?= hp_standby_fmt_w($lastKept['h_p75_w'], 0) ?>
+                        · max <?= hp_standby_fmt_w($lastKept['h_max_w'], 0) ?>
+                    </p>
+                <?php else: ?>
+                    <p>—</p>
+                <?php endif; ?>
+            </div>
+            <div class="space-y-1">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Warehouse</h3>
+                <p>Table <code class="text-xs bg-slate-100 px-1 rounded">standby_nightly</code> — <?= (int)$rowCount ?> row(s).</p>
+                <p>Span: <?= $oldest ? htmlspecialchars((string)$oldest, ENT_QUOTES, 'UTF-8') : '—' ?>
+                    → <?= $newest ? htmlspecialchars((string)$newest, ENT_QUOTES, 'UTF-8') : '—' ?></p>
+                <p class="text-xs text-slate-500">Refresh: <code class="bg-slate-100 px-1 rounded">rollup.py -daily</code>
+                    (step standby) or CLI <code class="bg-slate-100 px-1 rounded">standby_nightly.py --ensure</code>.
+                    No page-load recompute (newest closed night lags until next -daily).</p>
+            </div>
+            <div class="space-y-1 md:col-span-2">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Exclusions</h3>
+                <p>PAC night/shoulder gates are <strong>not</strong> used for this idle window.</p>
+            </div>
+        </div>
+    </details>
+
+</div>
+
+<script>lucide.createIcons();</script>
+</body>
+</html>

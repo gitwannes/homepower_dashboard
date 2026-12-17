@@ -135,7 +135,7 @@ No product code until `kickoff W3` + `implement`.
 
 ## W4 — Standby phase 2: WanOS power meters + unknown residual (open, triaged)
 
-**Status:** open (Sequence #5 after **B2g**; Depends on **A34** Done). Triaged 2026-12-16. No kickoff yet.  
+**Status:** open (Sequence #4 after **B2g**; **A34** Done 2026-12-17). Triaged 2026-12-16. No kickoff yet.  
 **Size:** L  
 **Cross-repo:** Power (`homepower_dashboard`) + WanOS (`wanos`). WanOS-repo pipeline entry is not written from this repo.
 

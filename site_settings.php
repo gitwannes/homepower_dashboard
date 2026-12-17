@@ -555,6 +555,19 @@ function hp_nav_weather(bool $current = false): string
 }
 
 /**
+ * A34: Standby consumption nav pill (always shown on graph pages).
+ */
+function hp_nav_standby(bool $current = false): string
+{
+    if ($current) {
+        return '<span class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-violet-700 text-white shadow-sm">'
+            . '<i data-lucide="moon" class="w-3.5 h-3.5"></i> Standby</span>';
+    }
+    return '<a href="standby.php" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm transition-all">'
+        . '<i data-lucide="moon" class="w-3.5 h-3.5 text-violet-600"></i> Standby</a>';
+}
+
+/**
  * B1c2 fixed chart / hero palette (role -> hex). Same tokens on index + analytics.
  *
  * @return array<string, string>
