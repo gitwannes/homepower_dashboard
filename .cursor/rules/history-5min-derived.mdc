@@ -5,7 +5,7 @@ alwaysApply: true
 
 # history_5min is derived
 
-`rollup.py -purge_derived` deletes `history_5min`, `daily_history`, `monthly_history`, `clear_sky_envelopes`, `top_records`, `top_periods`, and `standby_nightly` (A34), then runs `VACUUM`. Those derived tables are rebuildable. They are not sources for each other.
+`rollup.py -purge_derived` deletes `history_5min`, `daily_history`, `monthly_history`, `clear_sky_envelopes`, `top_records`, `top_periods`, `standby_nightly` (A34), and W4 `standby_circuit_nightly` / `standby_residual_nightly`, then runs `VACUUM`. Those derived tables are rebuildable. They are not sources for each other. `wanos_power_mappings` is config and stays.
 
 Never purged as tables, and the only legal sources for a rebuild:
 

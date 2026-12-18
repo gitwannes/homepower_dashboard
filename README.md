@@ -42,8 +42,9 @@ Never put real LAN IPs or site nicknames in committed files.
 | `summary.php` | Week / month / year / All years (last). Solar / grid / Capacity peak / gas / water; solar week/month PVGIS daily-share line |
 | `weather.php` | Weather explorer (chips `1 day` / `24 h` / `7 d`; id `today`; 24 h and 7 d end at now); Week / Month / Year / All years averages; Records (wind speed, module hi/lo, radiation) |
 | `topn.php` | Best/worst solar, grid net, Capacity peak months, gas highest, water high/low; Virtual 'best-day' on solar; weather records on weather.php |
-| `standby.php` | A34 Standby consumption: 21-night house-load baseline \(S\) from `standby_nightly` (01:00–05:00 medians) |
+| `standby.php` | A34/W4 Standby: house baseline \(S\) plus WanOS circuit residual \(S_R\) |
 | `standby_nightly.py` | A34 derive/persist nightly standby rows (`rollup.py -daily` step 7) |
+| `standby_circuits.py` | W4 G28 pull + per-meter night medians + residual (`-daily` step 8) |
 | `importer.py` / `import_dashboard.php` | WebBox Mean XML and daily archives → staging tables |
 | `fluvius_import.py` | Fluvius CSV in `import_queue/fluvius/` → `fluvius_interval` (Settings EANs only) |
 | `sunnyportal_pull.py` | ennexOS PV → `sunnyportal_pv_5min` (`-pullall` / `-lastdays` / `-probe`) |

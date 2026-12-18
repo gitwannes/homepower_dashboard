@@ -53,7 +53,10 @@ if (isset($_GET['action']) && $_GET['action'] === 'wanos_live') {
     try {
         hp_wanos_ensure_schema($hp['pdo']);
         $payload = hp_wanos_resolved_rows($hp['pdo'], $hpSettings, $hpStored);
-        echo json_encode(['ok' => !empty($payload['live']), 'rows' => $payload['rows'] ?? [], 'error' => $payload['error'] ?? '']);
+        $power = hp_wanos_resolved_power_rows($hp['pdo'], $hpSettings, $hpStored);
+        $rows = array_merge($payload['rows'] ?? [], $power['rows'] ?? []);
+        $live = !empty($payload['live']) || !empty($power['live']);
+        echo json_encode(['ok' => $live, 'rows' => $rows, 'error' => $payload['error'] ?? ($power['error'] ?? '')]);
     } catch (Throwable $e) {
         echo json_encode(['ok' => false, 'rows' => [], 'error' => $e->getMessage()]);
     }
@@ -329,7 +332,15 @@ foreach ($wanosRows as $wr) {
         }
     }
 }
-$showSensorReadings = (!empty($sensorbox) && $hasWebbox) || $wanosAmbient !== null;
+$wanosPowerResolved = ['live' => false, 'rows' => []];
+try {
+    hp_wanos_ensure_power_schema($hp['pdo']);
+    $wanosPowerResolved = hp_wanos_resolved_power_rows($hp['pdo'], $hpSettings, $hpStored);
+} catch (Throwable $e) {
+    $wanosPowerResolved = ['live' => false, 'rows' => [], 'error' => $e->getMessage()];
+}
+$wanosPowerRows = $wanosPowerResolved['rows'] ?? [];
+$showSensorReadings = (!empty($sensorbox) && $hasWebbox) || $wanosAmbient !== null || count($wanosPowerRows) > 0;
 
 // P1 inactive: keep the page shell but clear the live pulse (lock 8 / 15).
 if (!$p1IntegrationActive) {
@@ -1114,7 +1125,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
         $srMod = ($hasWebbox && !empty($sensorbox) && array_key_exists('temp_module', $sensorbox));
         $srWind = ($hasWebbox && !empty($sensorbox) && array_key_exists('wind_speed', $sensorbox));
         $srAmb = ($wanosAmbient !== null);
-        $srTileCount = ($srRad ? 1 : 0) + ($srMod ? 1 : 0) + ($srWind ? 1 : 0) + ($srAmb ? 1 : 0);
+        $srTileCount = ($srRad ? 1 : 0) + ($srMod ? 1 : 0) + ($srWind ? 1 : 0) + ($srAmb ? 1 : 0) + count($wanosPowerRows);
         $srCols = max(1, min(4, $srTileCount));
     ?>
     <?php if ($srTileCount > 0): ?>
@@ -1170,6 +1181,15 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     <div class="mt-1 text-[9px] text-slate-400"><?= htmlspecialchars(formatUnixLocal($wanosAmbient['updated_unix'] ?? null)) ?></div>
                 </div>
                 <?php endif; ?>
+                <?php foreach ($wanosPowerRows as $pw): ?>
+                <div class="bg-slate-50 p-3 rounded-xl border border-slate-100 flex flex-col justify-between">
+                    <span class="text-[10px] uppercase font-bold text-slate-400"><?= htmlspecialchars((string)$pw['display_name']) ?></span>
+                    <div class="mt-2">
+                        <span class="text-xl md:text-2xl font-black text-slate-900 font-mono"><?= num($pw['value'], 0) ?></span>
+                        <span class="text-[10px] text-slate-400 font-normal">W</span>
+                    </div>
+                </div>
+                <?php endforeach; ?>
             </div>
         </div>
     </div>
@@ -1481,6 +1501,17 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                         </td>
                     </tr>
                     <?php endforeach; ?>
+                    <?php foreach ($wanosPowerRows as $pw): ?>
+                    <?php $pwParts = formatRawParts((float)$pw['value'], 0); ?>
+                    <tr data-wanos-entity="<?= htmlspecialchars((string)$pw['entity_id']) ?>" data-wanos-unit="W">
+                        <td class="py-2 pl-2 text-slate-700 font-medium"><?= htmlspecialchars((string)$pw['display_name']) ?></td>
+                        <td class="py-2 text-right font-mono flex items-baseline justify-end">
+                            <span class="js-wanos-int text-xl md:text-2xl font-bold text-slate-900"><?= $pwParts['int'] ?></span>
+                            <span class="js-wanos-dec text-xl md:text-2xl font-bold text-slate-400"><?= $pwParts['dec'] ?></span>
+                            <span class="w-12 text-left pl-2 text-sm text-slate-400">W</span>
+                        </td>
+                    </tr>
+                    <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
@@ -1565,7 +1596,7 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
                     if (!row.on_raw) return;
                     var tr = document.querySelector('tr[data-wanos-entity="' + row.entity_id + '"]');
                     if (!tr) return;
-                    var decimals = (row.unit === 'L') ? 1 : 3;
+                    var decimals = (row.unit === 'L') ? 1 : ((row.unit === 'W') ? 0 : 3);
                     var n = Number(row.value);
                     if (!isFinite(n)) return;
                     var fixed = n.toFixed(decimals);

@@ -2,7 +2,7 @@
 # Phase A (continued) â Analytics UI + plant config
 
 **Status:** **A4**-**A34** Done; **A35** Parallel open. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-17 (**A34** closed)  
+**Last updated:** 2026-12-18 (**W4** phase 2 closed)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) - `standby.php` - `standby_nightly.py` - `chart_yaxis.js` - `chart_phases_series.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
@@ -12,7 +12,7 @@
 | Id | Status | What |
 |---|---|---|
 | **A35** | open (Parallel) | Notifications: `notifier.py` (roadmap Phase 3). See section A35. Not Ops; not WanOS Ops7 |
-| **A34** | Done (2026-12-17) | Standby consumption page phase 1: `standby.php` + `standby_nightly`. See section A34. Phase 2 → **W4** |
+| **A34** | Done (2026-12-17) | Standby consumption page phase 1: `standby.php` + `standby_nightly`. See section A34. Phase 2 → **W4** Done 2026-12-18 |
 | **A33b** | Done (2026-12-14) | bugfix: Phases SOC energy line — same-sign run totals + same polyline as chart (amends A33 L11). See section A33b |
 | **A33** | Done (2026-12-14) | Phases viewframe energy lines + shared window snap (Today renamed to 1 day). See section A33 |
 | **A32** | Done (2026-12-09; autumn DST test waived by operator) | Settings 1-min readings CSV: column 1 `Timestamp` as `YYYY-MM-DD HH:MM:SS` local; Plant ID in filename. Chart day CSV folded in (L8-L10). See section A32 |
@@ -2034,7 +2034,7 @@ Triage / kickoff answers stay in the verbatim inbox (2026-12-14).
 **Status:** Done (closed 2026-12-17).  
 **Size:** M  
 **Product:** [`docs/architecture.md`](../architecture.md) (`standby.php`, `standby_nightly`, rollup `-daily` step 7) · [`docs/power-notes.md`](../power-notes.md)  
-**Phase 2:** **W4** (WanOS accounted + unknown residual) — [`phaseW-wanos.md`](phaseW-wanos.md).  
+**Phase 2:** **W4** Done 2026-12-18 (WanOS accounted + unknown residual) — [`phaseW-wanos.md`](phaseW-wanos.md).  
 **Related:** **B2g** must reuse **A34** \(S\) definition (21-night mean), not fork.
 
 ### Shipped summary

@@ -218,6 +218,11 @@ def integration_filled(settings: Dict[str, str], name: str) -> bool:
         )
     if name == 'marstek':
         return (settings.get('marstek_ip') or '').strip() != ''
+    if name == 'wanos':
+        return (
+            (settings.get('wanos_ip') or '').strip() != ''
+            and (settings.get('wanos_api_key') or '').strip() != ''
+        )
     return False
 
 

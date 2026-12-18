@@ -96,6 +96,11 @@ DISCHARGE_STEP_SLACK_S = 120.0
 # Shared with poller.py / watchdog.sh / failsafe_revert.py (same keys, same meaning).
 FORCED_STATE_KEY = "marstek_forced_state"
 PAUSE_PATH = os.path.join(_SCRIPT_DIR, "watchdog.pause")
+# B2f.1 liveness for the watchdog. The probe rewrites this file every tick while it holds forced
+# discharge. During a pause, the watchdog reverts only when the file is missing or older than the
+# stale limit (a live probe must never be reverted underneath). Keep in step with watchdog.sh.
+DISCHARGE_HEARTBEAT_PATH = os.path.join(_SCRIPT_DIR, "probe_discharge.heartbeat")
+DISCHARGE_HEARTBEAT_STALE_S = 30.0
 
 
 def _log(msg: str) -> None:
@@ -707,6 +712,23 @@ def _latest_solar_w(meter_db: str) -> int:
 # ---------------------------------------------------------------------------
 # B2f.1 discharge probe: stepped run.
 # ---------------------------------------------------------------------------
+def _write_discharge_heartbeat(now: float) -> None:
+    """Write the probe heartbeat ("<epoch> <pid>") atomically. OSError propagates to the caller."""
+    tmp = DISCHARGE_HEARTBEAT_PATH + ".tmp"
+    with open(tmp, "w", encoding="ascii") as fh:
+        fh.write(f"{now:.3f} {os.getpid()}\n")
+    os.replace(tmp, DISCHARGE_HEARTBEAT_PATH)
+
+
+def _remove_discharge_heartbeat() -> None:
+    """Remove the heartbeat once the probe is done. A missing file means no live probe."""
+    try:
+        os.remove(DISCHARGE_HEARTBEAT_PATH)
+    except FileNotFoundError:
+        pass
+
+
+
 def _discharge_step(
     session: ProbeSession,
     meter_db: str,
@@ -741,6 +763,11 @@ def _discharge_step(
             raise _DischargeAbort("maintenance pause expired during probe")
         if now > deadline:
             raise _DischargeAbort(f"step {target_w}W exceeded its time budget")
+        # Liveness for the watchdog. A failed write aborts: the watchdog must not guess.
+        try:
+            _write_discharge_heartbeat(now)
+        except OSError as exc:
+            raise _DischargeAbort(f"heartbeat write failed: {exc}")
 
         # Full read on tick 1 and every DISCHARGE_FULL_READ_EVERY ticks; guard chunks otherwise.
         full_tick = (ticks % DISCHARGE_FULL_READ_EVERY) == 1
@@ -889,6 +916,12 @@ def cmd_discharge(
         )
         return 2
 
+    # Heartbeat before the record, so the watchdog never sees a record without a live probe.
+    try:
+        _write_discharge_heartbeat(time.time())
+    except OSError as exc:
+        session.event("fail", f"heartbeat write failed before arming: {exc}")
+        return 2
     # Record first: any crash after this point is reverted by failsafe or startup reconcile.
     _write_forced_discharge_record(meter_db, 0)
     session.event("note", "forced-state record written (force_discharge) before first write")
@@ -929,6 +962,9 @@ def cmd_discharge(
         session.event("fail", f"modbus error: {exc}")
 
     revert_ok = _revert_and_verify_discharge(session, meter_db)
+    # Removed after the revert. If the revert failed, the record stays and the missing heartbeat
+    # lets the watchdog failsafe retry during the pause.
+    _remove_discharge_heartbeat()
     return outcome if revert_ok else 1
 
 

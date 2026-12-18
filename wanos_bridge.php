@@ -104,6 +104,24 @@ function hp_wanos_base_url(array $settings): string
 }
 
 /**
+ * Error text from a non-2xx WanOS JSON body (bridge `error` or FastAPI `detail`).
+ *
+ * @param mixed $decoded
+ */
+function hp_wanos_http_error_message($decoded, int $status): string
+{
+    if (is_array($decoded)) {
+        if (isset($decoded['error']) && trim((string)$decoded['error']) !== '') {
+            return (string)$decoded['error'];
+        }
+        if (isset($decoded['detail']) && is_string($decoded['detail']) && trim($decoded['detail']) !== '') {
+            return $decoded['detail'];
+        }
+    }
+    return 'HTTP ' . $status;
+}
+
+/**
  * HTTP GET JSON from WanOS bridge API.
  *
  * @param array<string, string> $settings
@@ -142,10 +160,7 @@ function hp_wanos_request(array $settings, string $path, int $timeoutSec = 5): a
         }
         $decoded = json_decode(is_string($body) ? $body : '', true);
         if ($status < 200 || $status >= 300) {
-            $msg = is_array($decoded) && isset($decoded['error'])
-                ? (string)$decoded['error']
-                : ('HTTP ' . $status);
-            return ['ok' => false, 'status' => $status, 'error' => $msg];
+            return ['ok' => false, 'status' => $status, 'error' => hp_wanos_http_error_message($decoded, $status)];
         }
         if (!is_array($decoded)) {
             return ['ok' => false, 'error' => 'WanOS returned invalid JSON.'];
@@ -170,10 +185,7 @@ function hp_wanos_request(array $settings, string $path, int $timeoutSec = 5): a
     }
     $decoded = json_decode($body, true);
     if ($status < 200 || $status >= 300) {
-        $msg = is_array($decoded) && isset($decoded['error'])
-            ? (string)$decoded['error']
-            : ('HTTP ' . $status);
-        return ['ok' => false, 'status' => $status, 'error' => $msg];
+        return ['ok' => false, 'status' => $status, 'error' => hp_wanos_http_error_message($decoded, $status)];
     }
     if (!is_array($decoded)) {
         return ['ok' => false, 'error' => 'WanOS returned invalid JSON.'];
@@ -395,6 +407,210 @@ function hp_wanos_resolved_rows(PDO $pdo, array $settings, ?array $stored = null
             'updated_unix' => $updatedUnix,
             'on_raw' => ($placement === 'raw' || $placement === 'both'),
             'on_main' => ($placement === 'main' || $placement === 'both'),
+        ];
+    }
+    return ['live' => true, 'rows' => $rows];
+}
+
+/**
+ * W4: power-meter mapping table (separate from W2 water/ambient rows).
+ */
+function hp_wanos_ensure_power_schema(PDO $pdo): void
+{
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS wanos_power_mappings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_id TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            show_dashboard INTEGER NOT NULL DEFAULT 0,
+            use_standby INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime(\'now\', \'localtime\'))
+        )'
+    );
+}
+
+/**
+ * @param array<string, string> $settings
+ * @return array{ok: bool, error?: string, meters?: list<array<string, mixed>>}
+ */
+function hp_wanos_fetch_power_meters(array $settings): array
+{
+    $res = hp_wanos_request($settings, '/api/bridge/power-meters', 8);
+    if (!$res['ok']) {
+        return ['ok' => false, 'error' => $res['error'] ?? 'Power catalog fetch failed.'];
+    }
+    $data = $res['data'] ?? [];
+    $meters = $data['meters'] ?? [];
+    if (!is_array($meters)) {
+        return ['ok' => false, 'error' => 'Unexpected power-meters payload.'];
+    }
+    return ['ok' => true, 'meters' => $meters];
+}
+
+/**
+ * @return list<array<string, mixed>>
+ */
+function hp_wanos_list_power_mappings(PDO $pdo): array
+{
+    hp_wanos_ensure_power_schema($pdo);
+    $stmt = $pdo->query(
+        'SELECT id, entity_id, display_name, show_dashboard, use_standby
+         FROM wanos_power_mappings ORDER BY id ASC'
+    );
+    $rows = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
+    return is_array($rows) ? $rows : [];
+}
+
+/**
+ * @return array{ok: bool, error?: string, id?: int}
+ */
+function hp_wanos_power_mapping_create(PDO $pdo, array $post, array $settings): array
+{
+    hp_wanos_ensure_power_schema($pdo);
+    $entityId = trim((string)($post['entity_id'] ?? ''));
+    $displayName = trim((string)($post['display_name'] ?? ''));
+    $show = isset($post['show_dashboard']) && (string)$post['show_dashboard'] === '1' ? 1 : 0;
+    $standby = isset($post['use_standby']) && (string)$post['use_standby'] === '1' ? 1 : 0;
+    if ($entityId === '') {
+        return ['ok' => false, 'error' => 'entity_id is required.'];
+    }
+    $fetch = hp_wanos_fetch_power_meters($settings);
+    if (!$fetch['ok']) {
+        return ['ok' => false, 'error' => $fetch['error'] ?? 'Could not read power catalog.'];
+    }
+    $found = null;
+    foreach ($fetch['meters'] ?? [] as $m) {
+        if (is_array($m) && (string)($m['entity_id'] ?? '') === $entityId) {
+            $found = $m;
+            break;
+        }
+    }
+    if ($found === null) {
+        return ['ok' => false, 'error' => 'Entity is not on the WanOS power-meter catalog.'];
+    }
+    if ($displayName === '') {
+        $displayName = trim((string)($found['name'] ?? $entityId));
+    }
+    try {
+        $stmt = $pdo->prepare(
+            'INSERT INTO wanos_power_mappings (entity_id, display_name, show_dashboard, use_standby)
+             VALUES (:e, :n, :s, :u)'
+        );
+        $stmt->execute([':e' => $entityId, ':n' => $displayName, ':s' => $show, ':u' => $standby]);
+        return ['ok' => true, 'id' => (int)$pdo->lastInsertId()];
+    } catch (Throwable $e) {
+        return ['ok' => false, 'error' => 'Could not add power meter (maybe already mapped).'];
+    }
+}
+
+/**
+ * @return array{ok: bool, error?: string}
+ */
+function hp_wanos_power_mapping_update(PDO $pdo, int $id, array $post): array
+{
+    hp_wanos_ensure_power_schema($pdo);
+    if ($id < 1) {
+        return ['ok' => false, 'error' => 'Invalid mapping id.'];
+    }
+    $displayName = trim((string)($post['display_name'] ?? ''));
+    $show = isset($post['show_dashboard']) && (string)$post['show_dashboard'] === '1' ? 1 : 0;
+    $standby = isset($post['use_standby']) && (string)$post['use_standby'] === '1' ? 1 : 0;
+    if ($displayName === '') {
+        return ['ok' => false, 'error' => 'Display name is required.'];
+    }
+    $stmt = $pdo->prepare(
+        'UPDATE wanos_power_mappings
+         SET display_name = :n, show_dashboard = :s, use_standby = :u
+         WHERE id = :id'
+    );
+    $stmt->execute([':n' => $displayName, ':s' => $show, ':u' => $standby, ':id' => $id]);
+    if ($stmt->rowCount() < 1) {
+        $chk = $pdo->prepare('SELECT id FROM wanos_power_mappings WHERE id = :id');
+        $chk->execute([':id' => $id]);
+        if (!$chk->fetch(PDO::FETCH_ASSOC)) {
+            return ['ok' => false, 'error' => 'Mapping not found.'];
+        }
+    }
+    return ['ok' => true];
+}
+
+/**
+ * @return array{ok: bool, error?: string}
+ */
+function hp_wanos_power_mapping_delete(PDO $pdo, int $id): array
+{
+    hp_wanos_ensure_power_schema($pdo);
+    if ($id < 1) {
+        return ['ok' => false, 'error' => 'Invalid mapping id.'];
+    }
+    $stmt = $pdo->prepare('DELETE FROM wanos_power_mappings WHERE id = :id');
+    $stmt->execute([':id' => $id]);
+    return ['ok' => true];
+}
+
+/**
+ * Live W rows for meters with show_dashboard = 1.
+ *
+ * @return array{live: bool, error?: string, rows: list<array<string, mixed>>}
+ */
+function hp_wanos_resolved_power_rows(PDO $pdo, array $settings, ?array $stored = null): array
+{
+    hp_wanos_ensure_power_schema($pdo);
+    $mappings = hp_wanos_list_power_mappings($pdo);
+    $shown = [];
+    foreach ($mappings as $m) {
+        if ((int)($m['show_dashboard'] ?? 0) === 1) {
+            $shown[] = $m;
+        }
+    }
+    if ($shown === []) {
+        return ['live' => true, 'rows' => []];
+    }
+    if (!hp_wanos_active($settings, $stored)) {
+        return ['live' => false, 'error' => 'WanOS bridge inactive.', 'rows' => []];
+    }
+    $fetch = hp_wanos_fetch_power_meters($settings);
+    if (!$fetch['ok']) {
+        return ['live' => false, 'error' => $fetch['error'] ?? 'Fetch failed.', 'rows' => []];
+    }
+    $byId = [];
+    foreach ($fetch['meters'] ?? [] as $s) {
+        if (!is_array($s)) {
+            continue;
+        }
+        $eid = (string)($s['entity_id'] ?? '');
+        if ($eid !== '') {
+            $byId[$eid] = $s;
+        }
+    }
+    $rows = [];
+    foreach ($shown as $m) {
+        $eid = (string)$m['entity_id'];
+        $live = $byId[$eid] ?? null;
+        $value = null;
+        if (is_array($live) && array_key_exists('value', $live) && $live['value'] !== null && is_numeric($live['value'])) {
+            $value = (float)$live['value'];
+        }
+        if ($value === null) {
+            continue;
+        }
+        $updatedUnix = null;
+        if (is_array($live) && isset($live['updated_unix']) && is_numeric($live['updated_unix'])) {
+            $u = (int)$live['updated_unix'];
+            if ($u > 0) {
+                $updatedUnix = $u;
+            }
+        }
+        $rows[] = [
+            'id' => (int)$m['id'],
+            'entity_id' => $eid,
+            'display_name' => (string)$m['display_name'],
+            'kind' => 'power_w',
+            'unit' => 'W',
+            'value' => $value,
+            'updated_unix' => $updatedUnix,
+            'on_raw' => true,
+            'on_main' => true,
         ];
     }
     return ['live' => true, 'rows' => $rows];

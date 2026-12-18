@@ -3,7 +3,7 @@
 
 Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Delivery backlog: [`todo/pipeline.md`](todo/pipeline.md).
 
-**Last checked:** 2026-12-15 (H5: `find_lan_devices.py` LAN discovery)
+**Last checked:** 2026-12-18 (W4 / G28: standby circuits + residual on `-daily` step 8)
 
 ---
 
@@ -92,11 +92,12 @@ rollup.py -daily
 	5/ full rewrite: top_periods
 	6/ beat-update top_records when a day in that stitch span is a stricter extreme
 	7/ A34 standby_nightly: upsert closed 01:00-05:00 medians (lookback ~60 days)
+	8/ W4 standby circuits: G28 hi-res pull (WanOS 7-day) + residual recompute
 ```
 
 Today's closed 5-minute buckets land here. There is no `rollup.py -today`, no `importer.py -aggregate5min`, and no analytics "Generate today table".
 
-Standby page `standby.php` reads `standby_nightly` only (no page-load recompute). Newest closed night appears after this `-daily` (~00:05). Optional CLI: `standby_nightly.py --ensure`.
+Standby page `standby.php` reads `standby_nightly` plus W4 `standby_circuit_nightly` / `standby_residual_nightly` (no page-load recompute, no WanOS pull). Newest closed night and circuit residual appear after this `-daily` (~00:05). Settings power-meter Add / Save / Remove writes `wanos_power_mappings` only; residual refresh waits for `-daily`. Optional CLI: `standby_nightly.py --ensure`.
 
 ---
 
@@ -106,11 +107,11 @@ Standby page `standby.php` reads `standby_nightly` only (no page-load recompute)
 rollup.py -purge_derived
 	deletes: history_5min, daily_history, monthly_history,
 	         clear_sky_envelopes, top_records, top_periods,
-	         standby_nightly
+	         standby_nightly, standby_circuit_nightly, standby_residual_nightly
 	runs VACUUM
 	keeps: readings, sensorbox_history_5min, inverter_history_5min,
 	       fluvius_interval, sunnyportal_pv_5min,
-	       app_settings, expected_monthly
+	       app_settings, expected_monthly, wanos_power_mappings
 
 rollup.py -buildall
 	1/ deletes history_5min, daily_history, monthly_history (no VACUUM)
@@ -125,6 +126,7 @@ rollup.py -buildall
 	8/ history_5min, all -> clear_sky_envelopes
 	9/ history_5min + daily_history -> top_records
 	10/ daily_history + monthly_history -> top_periods
+	then A34 standby_nightly + W4 circuit/residual
 	rare; day chart empty until finished
 	does not rescan import_queue/processed/ or fluvius/processed/
 	does not write sunnyportal_pv_5min (pull script owns that table)
@@ -198,6 +200,17 @@ top_records
 	max_solar_radiation_wm2
 	max_capacity_peak_kw / best_year_avg_capacity_peak_kw
 	(conditional rows hide in UI when absent)
+
+standby_nightly
+	A34 derived house nights. Purged by -purge_derived.
+	Rebuildable from readings.
+
+wanos_power_mappings
+	W4 config: G28 entity_id, show_dashboard, use_standby. Not purged.
+
+standby_circuit_nightly / standby_residual_nightly
+	W4 derived circuit medians + residual. Purged by -purge_derived.
+	Rebuild only nights still in WanOS 7-day hi-res.
 
 app_settings
 expected_monthly

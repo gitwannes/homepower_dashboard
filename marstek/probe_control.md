@@ -71,6 +71,7 @@ Forced discharge with a house-load cap and an export guard. Acceptance export gu
 - Normal end: ramp to 0 W, then revert.
 - Revert verifies readback: `42010=0`, `42021=0`, `42000=0x55BB`, `43000=1`. The forced-state record is cleared only after that readback matches. If it does not, the record stays for the watchdog failsafe.
 - Exit codes: 0 pass; 1 abort or revert not verified; 2 refused before any write.
+- Liveness: the probe rewrites `marstek/probe_discharge.heartbeat` every tick and removes it after the revert. During a pause, the watchdog reverts forced discharge only when that file is missing or older than 30 s, so a live probe is never reverted underneath. If the probe dies (kill -9, dropped SSH), the watchdog reverts within about 90 s instead of at pause expiry. Not yet tested on the NAS.
 - Guard trips on single samples (no debounce). Known limit: an export swing after arming trips the guard, it is not prevented.
 
 ## After probing

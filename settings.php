@@ -35,6 +35,7 @@ try {
     $pdo = $boot['pdo'];
     hp_vm_ensure_schema($pdo);
     hp_wanos_ensure_schema($pdo);
+    hp_wanos_ensure_power_schema($pdo);
 } catch (Throwable $bootErr) {
     if ($hpIsAjaxPost) {
         while (ob_get_level() > $hpAjaxObFloor) {
@@ -78,12 +79,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     // W2: WanOS bridge save/probe + sensor mapping mutations (Unlock window; admin password).
-    if (in_array($action, ['wanos_save_probe', 'wanos_list', 'wanos_add', 'wanos_update', 'wanos_delete', 'wanos_catalog'], true)) {
+    if (in_array($action, ['wanos_save_probe', 'wanos_list', 'wanos_add', 'wanos_update', 'wanos_delete', 'wanos_catalog', 'wanos_power_catalog', 'wanos_power_add', 'wanos_power_update', 'wanos_power_delete'], true)) {
         $adminPassword = isset($_POST['admin_password']) ? (string)$_POST['admin_password'] : '';
         if ($boot['mode'] === 'need_admin') {
             hp_vm_json_exit(['ok' => false, 'error' => 'Set an admin password first.']);
         }
-        if ($action !== 'wanos_list' && $action !== 'wanos_catalog' && !hp_admin_ok($pdo, $adminPassword)) {
+        if ($action !== 'wanos_list' && $action !== 'wanos_catalog' && $action !== 'wanos_power_catalog' && !hp_admin_ok($pdo, $adminPassword)) {
             hp_vm_json_exit(['ok' => false, 'error' => 'Admin password is wrong.']);
         }
         $storedNow = hp_load_stored($pdo);
@@ -150,6 +151,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'mappings' => hp_wanos_list_mappings($pdo),
                 'live' => hp_wanos_active($mergedSettings, $storedNow),
                 'p1_blocks_official_water' => hp_wanos_p1_blocks_official_water($pdo, $mergedSettings, $storedNow),
+            ]);
+        }
+        if ($action === 'wanos_power_catalog') {
+            if (!hp_wanos_active($mergedSettings, $storedNow)) {
+                hp_vm_json_exit(['ok' => false, 'error' => 'WanOS bridge is not active. Save a working address + API key first.']);
+            }
+            $fetch = hp_wanos_fetch_power_meters($mergedSettings);
+            if (!$fetch['ok']) {
+                hp_vm_json_exit(['ok' => false, 'error' => $fetch['error'] ?? 'Could not list WanOS power meters.']);
+            }
+            $mapped = [];
+            foreach (hp_wanos_list_power_mappings($pdo) as $row) {
+                $mapped[(string)$row['entity_id']] = true;
+            }
+            $available = [];
+            foreach ($fetch['meters'] ?? [] as $s) {
+                if (!is_array($s)) {
+                    continue;
+                }
+                $eid = (string)($s['entity_id'] ?? '');
+                if ($eid === '' || isset($mapped[$eid])) {
+                    continue;
+                }
+                $available[] = $s;
+            }
+            hp_vm_json_exit([
+                'ok' => true,
+                'meters' => $available,
+                'mappings' => hp_wanos_list_power_mappings($pdo),
+            ]);
+        }
+        // W4: mapping CRUD returns as soon as the row is written. Residual nights
+        // are derived on rollup.py -daily (K6), not on the Settings click.
+        if ($action === 'wanos_power_add') {
+            $result = hp_wanos_power_mapping_create($pdo, $_POST, $mergedSettings);
+            hp_vm_json_exit([
+                'ok' => $result['ok'],
+                'error' => $result['error'] ?? '',
+                'mappings' => hp_wanos_list_power_mappings($pdo),
+            ]);
+        }
+        if ($action === 'wanos_power_update') {
+            $id = isset($_POST['id']) ? (int)$_POST['id'] : 0;
+            $result = hp_wanos_power_mapping_update($pdo, $id, $_POST);
+            hp_vm_json_exit([
+                'ok' => $result['ok'],
+                'error' => $result['error'] ?? '',
+                'mappings' => hp_wanos_list_power_mappings($pdo),
+            ]);
+        }
+        if ($action === 'wanos_power_delete') {
+            $id = isset($_POST['id']) ? (int)$_POST['id'] : 0;
+            $result = hp_wanos_power_mapping_delete($pdo, $id);
+            hp_vm_json_exit([
+                'ok' => $result['ok'],
+                'error' => $result['error'] ?? '',
+                'mappings' => hp_wanos_list_power_mappings($pdo),
             ]);
         }
         if ($action === 'wanos_catalog') {
@@ -1028,6 +1086,8 @@ $p1UidStored = isset($stored['p1_unique_id']) ? trim((string)$stored['p1_unique_
 $integrationLabels = hp_integration_labels();
 $wanosBridgeLive = hp_wanos_active($settings, $stored);
 $wanosMappings = hp_wanos_list_mappings($pdo);
+hp_wanos_ensure_power_schema($pdo);
+$wanosPowerMappings = hp_wanos_list_power_mappings($pdo);
 $wanosP1BlocksOfficial = hp_wanos_p1_blocks_official_water($pdo, $settings, $stored);
 // WebBox devices table (moved off homepage): from latest_state when WebBox active.
 $settingsWebboxDevices = [];
@@ -1323,6 +1383,55 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                     <div class="flex gap-2">
                         <button type="button" id="wanosAddConfirm" disabled class="js-lock-ctrl px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold disabled:opacity-50">Add</button>
                         <button type="button" id="wanosAddCancel" disabled class="js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50">Cancel</button>
+                    </div>
+                </div>
+            </div>
+            <div class="pt-3 border-t border-slate-100 space-y-3 <?= $wanosBridgeLive ? '' : 'hidden' ?>" id="wanosPowerPane">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <h3 class="text-sm font-semibold text-slate-800">WanOS power meters</h3>
+                    <button type="button" id="wanosPowerAddBtn" disabled class="js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Add power meter</button>
+                </div>
+                <p class="text-xs text-slate-500">Two flags, both off by default: show on Raw readings and index; use for standby consumption. Leaf circuits only — nesting is operator-owned.</p>
+                <div id="wanosPowerList" class="space-y-2 text-sm">
+                    <?php if (count($wanosPowerMappings) === 0): ?>
+                    <p class="text-xs text-slate-400" id="wanosPowerEmpty">No power meters mapped yet.</p>
+                    <?php else: ?>
+                    <?php foreach ($wanosPowerMappings as $pm): ?>
+                    <div class="border border-slate-100 rounded-xl px-3 py-2 bg-slate-50/80 space-y-2" data-power-id="<?= (int)$pm['id'] ?>">
+                        <code class="text-[10px] text-slate-400 block"><?= hp_h((string)$pm['entity_id']) ?></code>
+                        <div class="flex flex-wrap items-end gap-2">
+                            <label class="flex-1 min-w-[8rem] text-[10px] font-semibold text-slate-500 uppercase tracking-wide">Name
+                                <input type="text" disabled class="js-lock-field js-power-name mt-1 w-full border border-slate-200 rounded-xl px-3 py-1.5 text-sm font-semibold text-slate-800" value="<?= hp_h((string)$pm['display_name']) ?>">
+                            </label>
+                            <label class="text-xs text-slate-600 flex items-center gap-1">
+                                <input type="checkbox" disabled class="js-lock-field js-power-show" <?= ((int)$pm['show_dashboard'] === 1) ? 'checked' : '' ?>> Show raw + index
+                            </label>
+                            <label class="text-xs text-slate-600 flex items-center gap-1">
+                                <input type="checkbox" disabled class="js-lock-field js-power-standby" <?= ((int)$pm['use_standby'] === 1) ? 'checked' : '' ?>> Use for standby
+                            </label>
+                            <button type="button" disabled class="js-lock-ctrl js-power-save text-xs text-blue-700 font-semibold disabled:opacity-50" data-id="<?= (int)$pm['id'] ?>">Save</button>
+                            <button type="button" disabled class="js-lock-ctrl js-power-del text-xs text-red-600 font-semibold disabled:opacity-50" data-id="<?= (int)$pm['id'] ?>">Remove</button>
+                        </div>
+                    </div>
+                    <?php endforeach; ?>
+                    <?php endif; ?>
+                </div>
+                <div id="wanosPowerAddForm" class="hidden border border-slate-200 rounded-xl p-3 space-y-2 bg-white">
+                    <label class="block text-xs font-semibold text-slate-600">Power meter
+                        <select id="wanosPowerAddEntity" disabled class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 text-sm"></select>
+                    </label>
+                    <label class="block text-xs font-semibold text-slate-600">Display name
+                        <input type="text" id="wanosPowerAddName" disabled class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 text-sm">
+                    </label>
+                    <label class="text-xs text-slate-600 flex items-center gap-1">
+                        <input type="checkbox" id="wanosPowerAddShow" disabled class="js-lock-field"> Show raw + index
+                    </label>
+                    <label class="text-xs text-slate-600 flex items-center gap-1">
+                        <input type="checkbox" id="wanosPowerAddStandby" disabled class="js-lock-field"> Use for standby
+                    </label>
+                    <div class="flex gap-2">
+                        <button type="button" id="wanosPowerAddConfirm" disabled class="js-lock-ctrl px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold disabled:opacity-50">Add</button>
+                        <button type="button" id="wanosPowerAddCancel" disabled class="js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50">Cancel</button>
                     </div>
                 </div>
             </div>
@@ -3108,6 +3217,10 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                 }
                 if (data.live) {
                     sensorsPane.classList.remove('hidden');
+                    var powerPaneLive = document.getElementById('wanosPowerPane');
+                    if (powerPaneLive) {
+                        powerPaneLive.classList.remove('hidden');
+                    }
                     renderMappings(data.mappings || []);
                     if (unlocked) {
                         setControlsEnabled(true);
@@ -3115,6 +3228,10 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                 } else {
                     sensorsPane.classList.add('hidden');
                     addForm.classList.add('hidden');
+                    var powerPaneOff = document.getElementById('wanosPowerPane');
+                    if (powerPaneOff) {
+                        powerPaneOff.classList.add('hidden');
+                    }
                 }
                 if (data.key_set) {
                     keyInp.setAttribute('data-secret-set', '1');
@@ -3331,6 +3448,179 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             });
 
             refreshMappingsDirty();
+        }());
+
+        (function () {
+            var pane = document.getElementById('wanosPowerPane');
+            var addBtn = document.getElementById('wanosPowerAddBtn');
+            var addForm = document.getElementById('wanosPowerAddForm');
+            var listEl = document.getElementById('wanosPowerList');
+            var entitySel = document.getElementById('wanosPowerAddEntity');
+            var nameInp = document.getElementById('wanosPowerAddName');
+            var showInp = document.getElementById('wanosPowerAddShow');
+            var standbyInp = document.getElementById('wanosPowerAddStandby');
+            var confirmBtn = document.getElementById('wanosPowerAddConfirm');
+            var cancelBtn = document.getElementById('wanosPowerAddCancel');
+            if (!pane || !addBtn || !addForm || !listEl || !entitySel) {
+                return;
+            }
+
+            function powerPost(action, fields) {
+                var body = new URLSearchParams();
+                body.set('action', action);
+                body.set('admin_password', unlockPassword || '');
+                Object.keys(fields || {}).forEach(function (k) {
+                    body.set(k, fields[k]);
+                });
+                return fetch('settings.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: body.toString(),
+                    credentials: 'same-origin'
+                }).then(function (r) { return r.json(); });
+            }
+
+            function esc(s) {
+                return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+            }
+
+            function renderPower(rows) {
+                if (!rows || rows.length === 0) {
+                    listEl.innerHTML = '<p class="text-xs text-slate-400">No power meters mapped yet.</p>';
+                    return;
+                }
+                var dis = unlocked ? '' : ' disabled';
+                var html = '';
+                rows.forEach(function (pm) {
+                    html += '<div class="border border-slate-100 rounded-xl px-3 py-2 bg-slate-50/80 space-y-2" data-power-id="' + pm.id + '">'
+                        + '<code class="text-[10px] text-slate-400 block">' + esc(pm.entity_id || '') + '</code>'
+                        + '<div class="flex flex-wrap items-end gap-2">'
+                        + '<label class="flex-1 min-w-[8rem] text-[10px] font-semibold text-slate-500 uppercase tracking-wide">Name'
+                        + '<input type="text" class="js-lock-field js-power-name mt-1 w-full border border-slate-200 rounded-xl px-3 py-1.5 text-sm font-semibold text-slate-800" value="'
+                        + esc(pm.display_name || '') + '"' + dis + '></label>'
+                        + '<label class="text-xs text-slate-600 flex items-center gap-1"><input type="checkbox" class="js-lock-field js-power-show"'
+                        + (String(pm.show_dashboard) === '1' ? ' checked' : '') + dis + '> Show raw + index</label>'
+                        + '<label class="text-xs text-slate-600 flex items-center gap-1"><input type="checkbox" class="js-lock-field js-power-standby"'
+                        + (String(pm.use_standby) === '1' ? ' checked' : '') + dis + '> Use for standby</label>'
+                        + '<button type="button" class="js-lock-ctrl js-power-save text-xs text-blue-700 font-semibold" data-id="' + pm.id + '"' + dis + '>Save</button>'
+                        + '<button type="button" class="js-lock-ctrl js-power-del text-xs text-red-600 font-semibold" data-id="' + pm.id + '"' + dis + '>Remove</button>'
+                        + '</div></div>';
+                });
+                listEl.innerHTML = html;
+            }
+
+            addBtn.addEventListener('click', function () {
+                if (!unlocked) {
+                    return;
+                }
+                vmWithPassword(function () {
+                    powerPost('wanos_power_catalog', {}).then(function (data) {
+                        if (!data || !data.ok) {
+                            alert((data && data.error) ? data.error : 'Catalog failed.');
+                            return;
+                        }
+                        entitySel.innerHTML = '';
+                        (data.meters || []).forEach(function (m) {
+                            var opt = document.createElement('option');
+                            opt.value = m.entity_id;
+                            opt.textContent = (m.name || m.entity_id) + ' (' + m.entity_id + ')';
+                            entitySel.appendChild(opt);
+                        });
+                        nameInp.value = '';
+                        showInp.checked = false;
+                        standbyInp.checked = false;
+                        addForm.classList.remove('hidden');
+                        if (unlocked) {
+                            setControlsEnabled(true);
+                        }
+                    });
+                });
+            });
+            if (cancelBtn) {
+                cancelBtn.addEventListener('click', function () {
+                    addForm.classList.add('hidden');
+                });
+            }
+            if (confirmBtn) {
+                confirmBtn.addEventListener('click', function () {
+                    if (!unlocked || !entitySel.value) {
+                        return;
+                    }
+                    vmWithPassword(function () {
+                        powerPost('wanos_power_add', {
+                            entity_id: entitySel.value,
+                            display_name: nameInp.value || '',
+                            show_dashboard: showInp.checked ? '1' : '0',
+                            use_standby: standbyInp.checked ? '1' : '0'
+                        }).then(function (data) {
+                            if (!data || !data.ok) {
+                                alert((data && data.error) ? data.error : 'Add failed.');
+                                return;
+                            }
+                            addForm.classList.add('hidden');
+                            renderPower(data.mappings || []);
+                            if (unlocked) {
+                                setControlsEnabled(true);
+                            }
+                        }).catch(function () {
+                            alert('Add failed (network).');
+                        });
+                    });
+                });
+            }
+            listEl.addEventListener('click', function (ev) {
+                var t = ev.target;
+                if (!t || !unlocked) {
+                    return;
+                }
+                var row = t.closest('[data-power-id]');
+                if (!row) {
+                    return;
+                }
+                if (t.classList.contains('js-power-save')) {
+                    var nameEl = row.querySelector('.js-power-name');
+                    var showEl = row.querySelector('.js-power-show');
+                    var stEl = row.querySelector('.js-power-standby');
+                    vmWithPassword(function () {
+                        powerPost('wanos_power_update', {
+                            id: String(t.getAttribute('data-id') || ''),
+                            display_name: nameEl ? nameEl.value : '',
+                            show_dashboard: (showEl && showEl.checked) ? '1' : '0',
+                            use_standby: (stEl && stEl.checked) ? '1' : '0'
+                        }).then(function (data) {
+                            if (!data || !data.ok) {
+                                alert((data && data.error) ? data.error : 'Save failed.');
+                                return;
+                            }
+                            renderPower(data.mappings || []);
+                            if (unlocked) {
+                                setControlsEnabled(true);
+                            }
+                        }).catch(function () {
+                            alert('Save failed (network).');
+                        });
+                    });
+                }
+                if (t.classList.contains('js-power-del')) {
+                    if (!confirm('Remove this WanOS power meter mapping?')) {
+                        return;
+                    }
+                    vmWithPassword(function () {
+                        powerPost('wanos_power_delete', { id: String(t.getAttribute('data-id') || '') }).then(function (data) {
+                            if (!data || !data.ok) {
+                                alert((data && data.error) ? data.error : 'Remove failed.');
+                                return;
+                            }
+                            renderPower(data.mappings || []);
+                            if (unlocked) {
+                                setControlsEnabled(true);
+                            }
+                        }).catch(function () {
+                            alert('Remove failed (network).');
+                        });
+                    });
+                }
+            });
         }());
 
         // Page load: locked. Successful save redirects here already locked.

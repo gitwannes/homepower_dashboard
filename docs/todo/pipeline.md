@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-17 (**A34** Done / closed — Standby consumption; Sequence **B2f** → **B2e** → **B2g** → **W4** → **B2h** → **W1**)
+**Last updated:** 2026-12-18 (**W4** Done with WanOS **G28**; Sequence #1 **B2f** still coding)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -96,6 +96,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **A33b** | bugfix: Phases SOC energy line — same-sign run totals on chart polyline, no 1 pp floor — **2026-12-14** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
 | **H5** | Settings LAN Find P1 / Marstek / WebBox (`find_lan_devices.py`); auto IP rewrite when unreachable; `p1_unique_id` on Find/pick — **2026-12-15** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) |
 | **A34** | Standby consumption page (phase 1): `standby.php` + `standby_nightly`; 21-night baseline; no page-load ensure — **2026-12-17** — [`phaseA-analytics.md`](phaseA-analytics.md) · [`architecture.md`](../architecture.md) |
+| **W4** | Standby phase 2: WanOS power-meter catalog + accounted circuits + unknown residual. Cross-repo WanOS **G28**. DS723 smoke 2026-12-18 (`-daily` pull ok; residual page) — **2026-12-18** — [`phaseW-wanos.md`](phaseW-wanos.md) · [`architecture.md`](../architecture.md) · WanOS `docs/integration_power_bridge.md` |
 
 ---
 
@@ -103,14 +104,13 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | # | Status | Size | Id | What | Detail |
 |---|---|---|---|---|---|
-| 1 | coding (B2f.1 / B2f.3 / B2f.4 / B2f.5 / B2f.7 / B2f.8 written 2026-12-09; B2f.1 smoke-tested DS723 runs 8-13, 50 W acceptance run open; B2f.2 / B2f.6 open) | S | **B2f** | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death (subphases B2f.1–B2f.8; B2f.3/B2f.4 first) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 1 | coding (B2f.1 / B2f.3 / B2f.4 / B2f.5 / B2f.7 / B2f.8 written 2026-12-09; B2f.1 PASS 50 W run 19 (2026-12-17); B2f.2 / B2f.6 open) | S | **B2f** | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death (subphases B2f.1–B2f.8; B2f.3/B2f.4 first) | [`phaseB-battery.md`](phaseB-battery.md) |
 | 2 | open | L | **B2e** | Battery policy engine remainder (Peak Guard / Heavy-Load / BMS cal; prior **B2** body) | [`phaseB-battery.md`](phaseB-battery.md) |
 | 3 | open | L | **B2g** | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 4 | open | L | **W4** | Standby phase 2: WanOS power-meter catalog + accounted circuits + unknown residual on Standby consumption page (Depends on **A34** Done) | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| 5 | open | S | **B2h** | Edit / refine Charge cycles table filters (`/marstek`) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 6 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
+| 4 | open | S | **B2h** | Edit / refine Charge cycles table filters (`/marstek`) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 5 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
 **Note:** Done **B2a**–**B2d**. Open letter B: **B2h**, **B2e**, **B2f**, **B2g**. Historical: operator "B3"/"B4" (2026-12-09) → **B2f**/**B2g**; **B4** Done as pack RTE.
-**Related:** **B2g** soak / **A34** share standby statistic shape — definition SoT **A34** (21-night mean). **W3** Parallel may overlap bridge work with **W4** — coordinate at kickoff. **B2g** Sauna prep still needs **W3** cap write when that submode ships.
+**Related:** Done **W4** ↔ WanOS **G28**. **B2g** soak / **A34** share standby statistic shape — definition SoT **A34** (21-night mean). **W3** Parallel may overlap bridge files with **W4**/**G28**; sauna/cap stays **W3**. **B2g** Sauna prep still needs **W3** cap write when that submode ships.
 
 ---
 
@@ -152,5 +152,5 @@ No open Homepower Ops rows. (Done Ops stay in **Done** only.)
 | **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A34** Done; **A35** Parallel open) |
 | **B** | Marstek battery: B1–B1d / **B2a**–**B2d** / **B4**–**B6** / **B99** Done; **B2h**, **B2e**, **B2f**, **B2g** open; Future roadmap unlettered | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
-| **W** | WanOS bridge (**W2** Done; **W1** Sequence #7; **W3** Parallel; **W4** Sequence #5) | [`phaseW-wanos.md`](phaseW-wanos.md) |
+| **W** | WanOS bridge (**W2** / **W4** Done; **W1** Sequence #5; **W3** Parallel) | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | **H** | Operational & Settings hardening (**H1**–**H5** Done; **H6** / **H7** Parallel) | [`phaseH-hardening.md`](phaseH-hardening.md) |

@@ -24,6 +24,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import fluvius_import
 import phase_power
 import site_config
+import standby_circuits
 import standby_nightly
 import sunnyportal_pull
 import utility_volume
@@ -1638,10 +1639,11 @@ if __name__ == '__main__':
                 conn.execute('DELETE FROM top_periods;')
                 standby_nightly.ensure_schema(conn)
                 conn.execute('DELETE FROM standby_nightly;')
+                standby_circuits.purge_derived(conn)
             conn.execute('VACUUM;')
             print(
                 "[INFO] All derived analytical tables purged and vacuumed "
-                "(incl. standby_nightly). "
+                "(incl. standby_nightly, W4 circuit/residual nights). "
                 "(readings, WebBox staging, fluvius_interval, sunnyportal_pv_5min untouched)."
             )
 

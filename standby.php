@@ -1,8 +1,8 @@
 <?php
 # --- file: standby.php ---
 /**
- * A34 Standby consumption: total house idle baseline S (W) from nightly medians.
- * Persisted standby_nightly; warming until 21 kept nights; Technical pane collapsed.
+ * A34/W4 Standby consumption: house baseline S plus WanOS circuit residual.
+ * Persisted standby_nightly and W4 derived tables; no page-load WanOS pull.
  */
 date_default_timezone_set('Europe/Brussels');
 require_once __DIR__ . '/site_settings.php';
@@ -34,6 +34,34 @@ $lastClosed = $base['last_closed'];
 $lastKept = $base['last_kept'];
 $outlierFocus = is_array($lastKept) ? (string)$lastKept['night_date'] : '';
 $outlierRef = $outlierFocus !== '' ? hp_standby_outlier_ref_w($nights, $outlierFocus) : null;
+
+// W4: circuit / residual derived store (no WanOS pull on page load).
+hp_standby_ensure_circuit_schema($pdo);
+$circuitMeta = hp_standby_circuit_meta($pdo);
+$residualNights = hp_standby_fetch_residual_nights($pdo, 40);
+$residualByDate = [];
+foreach ($residualNights as $rr) {
+    $residualByDate[(string)$rr['night_date']] = $rr;
+}
+$rBase = hp_standby_residual_baseline($residualNights);
+$standbyMeters = [];
+foreach (hp_wanos_list_power_mappings($pdo) as $pm) {
+    if ((int)($pm['use_standby'] ?? 0) === 1) {
+        $standbyMeters[] = $pm;
+    }
+}
+$focusNight = is_array($lastKept) ? (string)$lastKept['night_date'] : (is_array($lastClosed) ? (string)$lastClosed['night_date'] : '');
+$circuitRows = $focusNight !== '' ? hp_standby_circuit_rows_for_night($pdo, $focusNight) : [];
+$focusResidual = ($focusNight !== '' && isset($residualByDate[$focusNight])) ? $residualByDate[$focusNight] : null;
+$circuitNever = true;
+try {
+    $cn = $pdo->query('SELECT COUNT(*) FROM standby_circuit_nightly')->fetchColumn();
+    $circuitNever = ((int)$cn) === 0;
+} catch (Throwable $e) {
+    $circuitNever = true;
+}
+$pullOk = (int)($circuitMeta['last_pull_ok'] ?? 0) === 1;
+$pullErr = trim((string)($circuitMeta['last_error'] ?? ''));
 
 $rowCount = 0;
 $oldest = null;
@@ -184,7 +212,9 @@ function hp_standby_row_flag(array $row): string
                             <th class="py-2 pr-4 font-semibold">Median</th>
                             <th class="py-2 pr-4 font-semibold">Samples</th>
                             <th class="py-2 pr-4 font-semibold">Coverage</th>
-                            <th class="py-2 font-semibold">Flag</th>
+                            <th class="py-2 pr-4 font-semibold">Flag</th>
+                            <th class="py-2 pr-4 font-semibold">Residual</th>
+                            <th class="py-2 font-semibold">Circuit</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
@@ -206,11 +236,94 @@ function hp_standby_row_flag(array $row): string
                                 <td class="py-2 pr-4 font-mono text-xs text-slate-500"><?= (int)$row['sample_count'] ?>/<?= (int)$row['expected_count'] ?></td>
                                 <td class="py-2 pr-4 font-mono text-xs text-slate-500"><?= htmlspecialchars(number_format((float)$row['coverage_pct'], 0), ENT_QUOTES, 'UTF-8') ?>%</td>
                                 <td class="py-2 text-xs font-semibold <?= $flagClass ?>"><?= htmlspecialchars($flag, ENT_QUOTES, 'UTF-8') ?></td>
+                                <?php
+                                $resRow = $residualByDate[(string)$row['night_date']] ?? null;
+                                $rTxt = '—';
+                                $rFlag = '';
+                                if (is_array($resRow) && (int)($resRow['qualified'] ?? 0) === 1 && $resRow['residual_w'] !== null) {
+                                    $rTxt = hp_standby_fmt_w($resRow['residual_w'], 0);
+                                    if ((int)($resRow['over_accounted'] ?? 0) === 1) {
+                                        $rFlag = 'over-accounted';
+                                    }
+                                } elseif (is_array($resRow) && !empty($resRow['skip_reason'])) {
+                                    $rFlag = (string)$resRow['skip_reason'];
+                                }
+                                ?>
+                                <td class="py-2 pr-4 font-mono tabular-nums"><?= htmlspecialchars($rTxt, ENT_QUOTES, 'UTF-8') ?></td>
+                                <td class="py-2 text-xs text-slate-500"><?= htmlspecialchars($rFlag, ENT_QUOTES, 'UTF-8') ?></td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>
                 </table>
             </div>
+        <?php endif; ?>
+    </div>
+
+    <div class="card border-t-4 border-t-amber-500 space-y-4">
+        <h2 class="text-lg font-bold text-slate-900">Unknown residual</h2>
+        <?php if ($standbyMeters === []): ?>
+            <p class="text-sm text-slate-600">No power meters are marked <strong>use for standby consumption</strong>. Map them in Settings → WanOS bridge.</p>
+        <?php elseif ($circuitNever): ?>
+            <p class="text-sm text-rose-700">Circuit nights have not been computed yet. Residual is unknown (not 0). Run <code class="text-xs bg-slate-100 px-1 rounded">rollup.py -daily</code> after WanOS G28 is live.</p>
+        <?php else: ?>
+            <?php if (!$pullOk): ?>
+                <p class="text-sm text-amber-800 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">
+                    WanOS circuit pull is stale<?= $pullErr !== '' ? ': ' . htmlspecialchars($pullErr, ENT_QUOTES, 'UTF-8') : '' ?>.
+                    Showing last derived circuit nights.
+                </p>
+            <?php endif; ?>
+            <div class="flex flex-wrap items-center gap-2">
+                <?php if (!empty($rBase['trusted'])): ?>
+                    <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">21-night residual</span>
+                <?php else: ?>
+                    <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-900 border border-amber-200">Warming up residual</span>
+                    <span class="text-xs text-slate-500"><?= (int)$rBase['kept_n'] ?>/<?= (int)HP_STANDBY_ROLLING_N ?> residual nights</span>
+                <?php endif; ?>
+                <?php if (!empty($rBase['over'])): ?>
+                    <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-800 border border-rose-200">over-accounted</span>
+                <?php endif; ?>
+            </div>
+            <p class="text-5xl font-black text-slate-900 tabular-nums tracking-tight">
+                <?php if ($rBase['s_w'] === null): ?>
+                    —
+                <?php else: ?>
+                    <?= (int)$rBase['s_w'] ?> <span class="text-2xl font-semibold text-slate-400">W</span>
+                <?php endif; ?>
+            </p>
+            <p class="text-sm text-slate-600">R = H − Σ Cᵢ on the same 01:00–05:00 window. Negative residual is shown, not clamped.</p>
+            <?php if ($focusNight !== ''): ?>
+                <h3 class="text-sm font-semibold text-slate-800">Circuits on <?= htmlspecialchars($focusNight, ENT_QUOTES, 'UTF-8') ?></h3>
+                <div class="overflow-x-auto">
+                    <table class="min-w-full text-sm">
+                        <thead>
+                            <tr class="text-left text-xs uppercase tracking-wider text-slate-400 border-b border-slate-100">
+                                <th class="py-2 pr-4 font-semibold">Meter</th>
+                                <th class="py-2 pr-4 font-semibold">Median</th>
+                                <th class="py-2 pr-4 font-semibold">Coverage</th>
+                                <th class="py-2 font-semibold">Qualify</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <?php foreach ($circuitRows as $cr): ?>
+                                <tr>
+                                    <td class="py-2 pr-4"><?= htmlspecialchars((string)$cr['display_name'], ENT_QUOTES, 'UTF-8') ?></td>
+                                    <td class="py-2 pr-4 font-mono"><?= $cr['median_w'] === null ? '—' : hp_standby_fmt_w($cr['median_w'], 0) ?></td>
+                                    <td class="py-2 pr-4 font-mono text-xs"><?= $cr['coverage_pct'] === null ? '—' : htmlspecialchars(number_format((float)$cr['coverage_pct'], 0), ENT_QUOTES, 'UTF-8') . '%' ?></td>
+                                    <td class="py-2 text-xs"><?= ((int)($cr['qualified'] ?? 0) === 1) ? 'ok' : 'thin' ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <?php if (is_array($focusResidual) && (int)($focusResidual['qualified'] ?? 0) === 1): ?>
+                    <p class="text-sm text-slate-600">Night sum Σ Cᵢ = <?= hp_standby_fmt_w($focusResidual['sum_c_w'], 0) ?>;
+                        R = <?= hp_standby_fmt_w($focusResidual['residual_w'], 0) ?>
+                        <?php if ((int)($focusResidual['over_accounted'] ?? 0) === 1): ?>
+                            <span class="text-rose-700 font-semibold">over-accounted</span>
+                        <?php endif; ?>
+                    </p>
+                <?php endif; ?>
+            <?php endif; ?>
         <?php endif; ?>
     </div>
 

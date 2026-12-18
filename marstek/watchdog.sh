@@ -61,6 +61,11 @@ LOG_FILE="${SCRIPT_DIR}/poller.log"
 POLLER_PY="${SCRIPT_DIR}/poller.py"
 FAILSAFE_PY="${SCRIPT_DIR}/failsafe_revert.py"
 PAUSE_FILE="${SCRIPT_DIR}/watchdog.pause"
+# B2f.1 probe liveness: probe_control.py rewrites this file every tick while it holds forced
+# discharge. During a pause, ensure reverts only when it is missing or older than the stale limit.
+# Keep DISCHARGE_HEARTBEAT_STALE_S in step with probe_control.py.
+DISCHARGE_HEARTBEAT_FILE="${SCRIPT_DIR}/probe_discharge.heartbeat"
+DISCHARGE_HEARTBEAT_STALE_SEC=30
 RUN_PYTHON="${WEB_ROOT}/run_python.sh"
 SRC="cli"       # B2f.7 source tag, refined after argument parsing
 PAUSE_MIN=""    # B2f.7 minutes argument for `pause`
@@ -727,6 +732,17 @@ pause_active() {
     [[ "${now}" -lt "${exp}" ]]
 }
 
+# B2f.1: true only when the discharge probe heartbeat is fresh. Missing, unreadable or
+# stale counts as no live probe (the watchdog may then revert forced discharge).
+probe_alive() {
+    local ts="" now
+    [[ -f "${DISCHARGE_HEARTBEAT_FILE}" ]] || return 1
+    read -r ts _ < "${DISCHARGE_HEARTBEAT_FILE}" 2>/dev/null || true
+    [[ "${ts}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+    now="$(date +%s)"
+    [[ $(( now - ${ts%.*} )) -lt ${DISCHARGE_HEARTBEAT_STALE_SEC} ]]
+}
+
 cmd_pause() {
     if [[ -z "${PAUSE_MIN}" || ! "${PAUSE_MIN}" =~ ^[0-9]+$ || "${PAUSE_MIN}" -lt 1 || "${PAUSE_MIN}" -gt 120 ]]; then
         log "ERROR: pause needs minutes between 1 and 120 (example: pause 30)"
@@ -764,7 +780,13 @@ cmd_restart() {
 cmd_ensure() {
     refresh_state "ensure.refresh_state"
     # B2f.7: a maintenance pause blocks the restart silently (ensure logs only when it acts).
+    # B2f.1: during a pause, revert forced discharge only when no live probe heartbeats. A live
+    # probe owns the forced state; a dead one (kill -9, dropped SSH) must not hold it until expiry.
     if pause_active; then
+        if ! probe_alive && [[ -n "$(setting_get marstek_forced_state | tr -d '\r')" ]]; then
+            log "pause active, forced state present, probe heartbeat stale; failsafe revert"
+            failsafe_if_forced
+        fi
         vtotal
         exit 0
     fi

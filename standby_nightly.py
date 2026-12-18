@@ -303,6 +303,11 @@ def run_daily_step(conn: sqlite3.Connection, step: Optional[int] = None) -> int:
     n = ensure_closed_nights(conn, days_back=ENSURE_DAYS_BACK)
     conn.commit()
     print(f"{prefix}Standby nightly: upserted/refreshed {n} closed night(s).")
+    # W4: circuit medians + residual after house nights exist.
+    import standby_circuits
+
+    next_step = (int(step) + 1) if step is not None else None
+    standby_circuits.run_daily_step(conn, step=next_step)
     return n
 
 
@@ -333,6 +338,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         n = ensure_closed_nights(conn, days_back=max(1, int(args.days_back)))
         conn.commit()
         print("standby_nightly ensure: %d night(s)." % n)
+        import standby_circuits
+
+        standby_circuits.run_daily_step(conn)
         return 0
     finally:
         conn.close()

@@ -1,15 +1,15 @@
 # --- file: docs/todo/phaseW-wanos.md ---
 # Phase W — WanOS bridge
 
-**Status:** **W2 Done** 2026-11-06; **W1** open; **W3** open; **W4** open (triaged 2026-12-16)  
-**Last updated:** 2026-12-16 (reorder: **W3** Parallel; **W4** Sequence #5 after **B2g**; **W1** Sequence #7)  
+**Status:** **W2 Done** 2026-11-06; **W4 Done** 2026-12-18 (↔ WanOS **G28**); **W1** open; **W3** open  
+**Last updated:** 2026-12-18 (**W4** closed; Sequence **B2f**; **W1** / **W3** remain)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · WanOS repo `docs/integration_power_bridge.md`
 
 ---
 
 ## Affinity
 
-WanOS integration: **W1** Power → WanOS; **W2** WanOS → Power display bridge; **W4** standby circuit catalog. Do not move WanOS HomeWizard energy ingest into this repo. Water-Link SoT remains WanOS G24.
+WanOS integration: **W1** Power → WanOS; **W2** WanOS → Power display bridge; **W4** standby circuit catalog (↔ WanOS **G28**). Do not move WanOS HomeWizard energy ingest into this repo. Water-Link SoT remains WanOS G24.
 
 ---
 
@@ -17,10 +17,10 @@ WanOS integration: **W1** Power → WanOS; **W2** WanOS → Power display bridge
 
 | Id | Status | What |
 |---|---|---|
-| **W1** | open (Sequence #7) | Power → WanOS: `-daily` / raw opened / historical + display Power readings in WanOS (shared API key design from W2) |
+| **W1** | open (Sequence #5) | Power → WanOS: `-daily` / raw opened / historical + display Power readings in WanOS (shared API key design from W2) |
 | **W2** | **Done** 2026-11-06 | WanOS → Power display bridge + Sensor readings / WebBox→Settings |
 | **W3** | open (Parallel) | Bridge extension (WanOS → Power sauna telemetry) + W-budget cap write (Power → WanOS) + WanOS-repo entry. Section below. |
-| **W4** | open (Sequence #5; Depends on **A34**) | Standby phase 2: WanOS power-meter catalog + accounted circuits + unknown residual on Standby consumption page. Section below. |
+| **W4** | **Done** 2026-12-18 (↔ WanOS **G28**) | Standby phase 2: WanOS power-meter catalog + accounted circuits + unknown residual. Section below. |
 
 ---
 
@@ -133,11 +133,12 @@ No product code until `kickoff W3` + `implement`.
 
 ---
 
-## W4 — Standby phase 2: WanOS power meters + unknown residual (open, triaged)
+## W4 — Standby phase 2: WanOS power meters + unknown residual (Done)
 
-**Status:** open (Sequence #4 after **B2g**; **A34** Done 2026-12-17). Triaged 2026-12-16. No kickoff yet.  
+**Status:** Done 2026-12-18. **A34** Done 2026-12-17. Cross-repo WanOS **G28** Done same day.  
 **Size:** L  
-**Cross-repo:** Power (`homepower_dashboard`) + WanOS (`wanos`). WanOS-repo pipeline entry is not written from this repo.
+**Product:** [`docs/architecture.md`](../architecture.md) (`standby.php`, `wanos_power_mappings`, `standby_circuit_nightly` / `standby_residual_nightly`, `-daily` step 8) · [`docs/power-notes.md`](../power-notes.md) · WanOS [`docs/integration_power_bridge.md`](../../../wanos/docs/integration_power_bridge.md)  
+**Cross-repo:** Homepower **W4** ↔ WanOS **G28**. WanOS detail: sibling clone `wanos/docs/todo/phaseG-integrations.md` § **G28**.
 
 ### Verbatim (2026-12-16, operator)
 
@@ -166,17 +167,40 @@ No product code until `kickoff W3` + `implement`.
 ### Depends on
 
 - **A34** Done (page + trusted total \(S\) from house load)
-- **W3** is Parallel (may overlap bridge edits with **W4** — coordinate at kickoff; sauna fields stay **W3**)
+- WanOS **G28** in the same implement run (catalog + window samples)
+- **W3** Parallel: may share bridge files; sauna/cap stay **W3**. **W4** does not wait for **W3**
 
-### Open for kickoff
+### Kickoff locks (operator 2026-12-18)
 
-- Bridge: live-only vs history API for night-window circuit watts
-- Overlap / nesting rules for accounted meters (leaf circuits only?)
-- Settings UX for accounted vs show-on-dashboard
-- Whether any narrow Homepower cache of circuit night medians is allowed (still not full timeseries SoT)
+| # | Lock |
+|---|---|
+| K1 | **Source A:** WanOS **G28** typed power-meter catalog + bridge GET of `(ts, W)` in `[from, to]`. Homepower computes median. Do **not** reuse admin `/api/history/{idx}`. |
+| K2 | Same A34 window `[01:00, 05:00)` local. Circuit expected slots **240**; qualify at **≥80%** samples. Median of WanOS samples in-window; no resample onto Homepower 1-min `readings`. |
+| K3 | Residual night only when house night is A34-**kept** and **every** standby-used meter qualifies. Else skip residual that night; house row stays. |
+| K4 | Catalog: instantaneous W — Shelly `sensor.power.shelly.*`, HomeWizard `sensor.power.homewizard.*` (incl. P1/PV/socket if mapped), Z-Wave `sensor.power.*`. Exclude water, host gauges, energy counters, pulse `11001`. Nesting is operator-owned (**3A**). |
+| K5 | Two Homepower flags, both default **off**, independent: (1) show on **Raw readings and index**; (2) **use for standby consumption**. W2 water/ambient mappings unchanged. |
+| K6 | Homepower derived store: **per mapped meter per night** (`C_i`, samples, coverage) plus residual. Not a full WanOS timeseries clone. `-daily` / `--ensure` pulls G28; page reads derived store (A34 pattern). |
+| K7 | Freshness: house A34 always renders. WanOS down → circuit/residual from last derived store + stale banner. Never computed → circuit block error; residual unknown, not 0. |
+| K8 | Residual headline \(S_R\) = mean of last **21** residual-computed nights; warming until 21. House \(S\) unchanged. |
+| K9 | Over-account \(\sum C_i > H\): show raw negative \(R\); flag on night row and residual headline. No silent clamp. Do not drop the house night for over-account. |
+| K10 | Outlier: A34 house 1.5× on \(H\) only. No second outlier drop on \(R\) or \(C_i\) in v1. |
+| K11 | Negative circuit W: keep raw value in the median; no clamp. |
+| K12 | `-purge_derived` wipes the circuit-night derived table. Rebuild only nights still in WanOS **7-day** hi-res; older circuit nights re-accumulate. House `standby_nightly` still rebuilds from `readings`. |
+| K13 | One implement run: Homepower **W4** + WanOS **G28**. Product docs in both repos on that run. No code until `implement`. |
 
-No product code until `kickoff W4` + `implement`.
+### Shipped summary
+
+Settings maps G28 catalog meters with `show_dashboard` and `use_standby` (both default off). `rollup.py -daily` step 8 pulls hi-res samples, writes per-meter night medians, and residual \(R = H - \sum C_i\). `standby.php` reads the derived store only. Mapping Add / Save / Remove returns after the mapping row write; residual refresh waits for `-daily`.
+
+**DS723 smoke 2026-12-18:** `-daily` finished; `standby_circuit_meta.last_pull_ok=1` at 20:32:51; residual night 2026-12-18 qualified, \(R = 346\) W. Page showed warming **1/21**.
+
+### DoD
+
+- [x] Code both repos (Homepower **W4** + WanOS **G28**)
+- [x] Product docs (architecture, power-notes, WanOS `integration_power_bridge.md`)
+- [x] Operator smoke DS723 2026-12-18
+- [x] Last DoD: product docs + this phase + pipeline — **2026-12-18**
 
 ---
 
-**Do not offline-archive this file yet** — **W1**, **W3**, and **W4** still open.
+**Do not offline-archive this file yet** — **W1** and **W3** still open.
