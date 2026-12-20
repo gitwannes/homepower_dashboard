@@ -75,7 +75,7 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
 - [x] Multi-page dashboard:
       - Live (`index.php`): 2-hour pulse of 1-minute readings; Exchange / Balance / Classic / Phases (Exchange default). Exploration (`analytics.php`), period summaries (`summary.php`).
       - Weather (`weather.php`): explorer + Week / Month / Year / **All years** from daily/monthly **averages** (A27); Records = wind speed max, module hi/lo, radiation max.
-      - **A34** / **W4** Done: Standby (`standby.php`) house baseline \(S\) plus WanOS circuit residual \(S_R\).
+      - **A34** / **W4** / **W4b** Done: Standby (`standby.php`) house baseline \(S\) plus WanOS circuit residual \(S_R\). Residual nights stay counted when a meter is thin; per-phase standby on 3-phase P1; store SMA/WebBox PV phase W (graphs stay total solar until **A36**). **W4c** Done: Standby 1-liners, `-daily` timestamp-range filters, readings probe indexes, Database backup file size.
       - **B1** / **B1b** / **B1c** / **B1c2** / **B1d** Done: Marstek observe (`marstek_raw` + poller/watchdog), analytics/summary/top-n Battery, rich `/marstek` + collapsed 1 s graph, index hero equation + share bars + fixed palette, warehouse SOC/W snap upsert + index/analytics paint.
       - **B2a** Done: ops Modbus force-charge probe CLI + dual capture; Q6.4 write map; Q1.3 kill-test (stays charging). Guide: `marstek/probe_control.md`.
       - **B2b** Done: `/marstek` Force-charge product (goal SOC 40–95%; confirm modal; `marstek_intent` → poller; Cancel / goal → Self Consumption). Full policy → **B2e**.

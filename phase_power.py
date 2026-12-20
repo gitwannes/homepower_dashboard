@@ -24,6 +24,35 @@ def ensure_history_phase_columns(conn: sqlite3.Connection) -> None:
     """Add power_l1/l2/l3_w on history_5min when missing (A17)."""
     _ensure_phase_columns(conn, "history_5min")
 
+
+def _ensure_solar_phase_columns(conn: sqlite3.Connection, table: str) -> None:
+    """ADD solar_l1/l2/l3_w INTEGER when missing on table."""
+    have = {str(info[1]) for info in conn.execute(f"PRAGMA table_info({table})")}
+    for col in ("solar_l1_w", "solar_l2_w", "solar_l3_w"):
+        if col not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} INTEGER")
+
+
+def ensure_readings_solar_phase_columns(conn: sqlite3.Connection) -> None:
+    """W4b: SMA/WebBox 3-phase PV W on readings."""
+    _ensure_solar_phase_columns(conn, "readings")
+
+
+def ensure_history_solar_phase_columns(conn: sqlite3.Connection) -> None:
+    """W4b: SMA/WebBox 3-phase PV W on history_5min."""
+    _ensure_solar_phase_columns(conn, "history_5min")
+
+
+def solar_phases_if_complete(
+    l1: Optional[float],
+    l2: Optional[float],
+    l3: Optional[float],
+) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    """Store PV phase W only when all three values are present (W4b R5)."""
+    if l1 is None or l2 is None or l3 is None:
+        return None, None, None
+    return int(round(float(l1))), int(round(float(l2))), int(round(float(l3)))
+
 # Fixed message so system_logs streaks collapse repeated Q2 hard-edge samples.
 PHASE_SUM_HARD_EDGE_WARN = (
     "Phase power sum is 0 but active_power_w is not; stored raw L1/L2/L3 without scale."

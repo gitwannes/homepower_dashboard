@@ -48,19 +48,30 @@ PAC_SHOULDER_START = 20
 PAC_SHOULDER_END = 6
 
 # Only annotate status lines when a step took longer than this (seconds).
+# -daily sets _STATUS_ALWAYS_TIME so every step prints elapsed seconds.
 STATUS_TIME_MIN_S = 10.0
+_STATUS_ALWAYS_TIME = False
 
 
 def _status_time_suffix(duration_s: float) -> str:
-    """Append ' (Ns)' only when elapsed time exceeds STATUS_TIME_MIN_S."""
-    if duration_s > STATUS_TIME_MIN_S:
+    """Append ' (Ns)' when always-on (-daily) or elapsed exceeds STATUS_TIME_MIN_S."""
+    if _STATUS_ALWAYS_TIME or duration_s > STATUS_TIME_MIN_S:
         return f" ({duration_s:.1f}s)"
     return ""
 
 
 def _status_line(step: int, body: str, duration_s: float) -> None:
-    """One-line step status: '-> N: ...'; optional time if > 10s."""
+    """One-line step status: '-> N: ...'; time if always-on or > 10s."""
     print(f"-> {step}: {body}{_status_time_suffix(duration_s)}")
+
+
+def _index_present(conn: sqlite3.Connection, name: str) -> bool:
+    """True when sqlite_master has this index name."""
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+        (name,),
+    ).fetchone()
+    return row is not None
 
 # WebBox archive night junk (audit 2026-10-22): non-zero PAC with ~0 radiation after
 # a clean sunset zero-gap. Deep night always untrusted; shoulder needs radiation.
@@ -176,12 +187,50 @@ def init_analytical_db(conn: sqlite3.Connection) -> None:
                 grid_export_kwh REAL,
                 power_l1_w INTEGER,
                 power_l2_w INTEGER,
-                power_l3_w INTEGER
+                power_l3_w INTEGER,
+                solar_l1_w INTEGER,
+                solar_l2_w INTEGER,
+                solar_l3_w INTEGER
             )
         """)
         # Existing databases were created before the Fluvius quarter columns.
         fluvius_import.ensure_history_grid_columns(conn)
         phase_power.ensure_history_phase_columns(conn)
+        phase_power.ensure_history_solar_phase_columns(conn)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_hist5m_ts ON history_5min(timestamp)"
+        )
+        if _table_exists(conn, "readings"):
+            phase_power.ensure_readings_phase_columns(conn)
+            reading_cols = {
+                str(info[1]) for info in conn.execute("PRAGMA table_info(readings)")
+            }
+            if {"power_l1_w", "power_l2_w", "power_l3_w"} <= reading_cols:
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_readings_p1_phases_nn "
+                    "ON readings(timestamp) WHERE power_l1_w IS NOT NULL "
+                    "AND power_l2_w IS NOT NULL AND power_l3_w IS NOT NULL"
+                )
+            if "wind_speed" in reading_cols:
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_readings_wind_nn "
+                    "ON readings(timestamp) WHERE wind_speed IS NOT NULL"
+                )
+            if "temp_module" in reading_cols:
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_readings_temp_module_nn "
+                    "ON readings(timestamp) WHERE temp_module IS NOT NULL"
+                )
+            if "solar_radiation" in reading_cols:
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_readings_solar_rad_nn "
+                    "ON readings(timestamp) WHERE solar_radiation IS NOT NULL"
+                )
+            if "gas" in reading_cols:
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_readings_gas_nn "
+                    "ON readings(timestamp) WHERE gas IS NOT NULL"
+                )
         fluvius_import.ensure_interval_schema(conn)
         sunnyportal_pull.ensure_staging_schema(conn)
 
@@ -530,13 +579,17 @@ def build_daily_history(
         where_clause = f"WHERE timestamp >= datetime('now', 'localtime', '-{days} days')"
 
     start_time = time.time()
+    split_daily = days_back is not None
     # Fall-out days take Fluvius kWh. The open local day stays on the counter delta.
+    t_ovr = time.time()
     if days_back is None:
         fluvius_import.prepare_day_overrides(conn, None, None)
     else:
         day_lo, day_hi = fluvius_import.local_span(conn, int(days_back))
         fluvius_import.prepare_day_overrides(conn, day_lo, day_hi)
+    ovr_s = time.time() - t_ovr
     ensure_weather_extreme_columns(conn)
+    t_sql = time.time()
     with conn:
         conn.execute(f"""
             INSERT OR REPLACE INTO daily_history (
@@ -692,15 +745,28 @@ def build_daily_history(
             FROM et_ends
             LEFT JOIN fluvius_day_override ovr ON ovr.date = et_ends.dt;
         """)
+        sql_s = time.time() - t_sql
+        t_ins = time.time()
         fluvius_import.insert_missing_override_days(conn)
+        ovr_s += time.time() - t_ins
 
     # A11: period m3 from P1 counters (+ Fluvius gas fallback). After the solar/grid upsert
     # so INSERT OR REPLACE above does not wipe gas_m3 / water_m3 on existing DBs that
     # still lack those columns in the REPLACE column list.
+    t_util = time.time()
     utility_volume.apply_utility_day_volumes(conn, days_back=days_back)
+    util_s = time.time() - t_util
+    t_batt = time.time()
     apply_battery_day_volumes(conn, days_back=days_back)
+    batt_s = time.time() - t_batt
 
     duration = time.time() - start_time
+    if split_daily:
+        # W4c: -daily step 3 internals so a slow last-3-day upsert can be split.
+        print(f"    3a: fluvius day overrides ({ovr_s:.1f}s)")
+        print(f"    3b: daily_history SQL upsert ({sql_s:.1f}s)")
+        print(f"    3c: utility m3 ({util_s:.1f}s)")
+        print(f"    3d: battery day volumes ({batt_s:.1f}s)")
     count = conn.execute("SELECT COUNT(*) FROM daily_history").fetchone()[0]
     if days_back:
         body = (
@@ -723,11 +789,16 @@ def apply_battery_day_volumes(
     """
     ensure_warehouse_battery_schema(conn)
     day_filter = ""
+    day_params: Tuple[object, ...] = ()
     if days_back is not None:
         days = int(days_back)
         if days < 1:
             raise ValueError(f"days_back must be >= 1, got {days_back}")
-        day_filter = f"AND substr(timestamp, 1, 10) >= date('now', 'localtime', '-{days} days')"
+        # Same calendar lower bound as before; timestamp range can use idx_readings_timestamp.
+        day_lo, _day_hi = fluvius_import.local_span(conn, days)
+        span_sql, span_params = fluvius_import.timestamp_span_where(day_lo, None)
+        day_filter = "AND " + span_sql
+        day_params = tuple(span_params)
 
     with conn:
         conn.execute(
@@ -749,7 +820,8 @@ def apply_battery_day_volumes(
               {day_filter}
             GROUP BY d
             HAVING COUNT(battery_chg_kwh) >= 2
-            """
+            """,
+            day_params,
         ).fetchall()
         for day, chg_min, chg_max, dis_min, dis_max, n_chg, n_dis in rows:
             chg_delta = None
@@ -957,13 +1029,15 @@ def _peak_surge_candidate(
     day_lo: Optional[str] = None,
     day_hi: Optional[str] = None,
 ) -> Optional[Tuple[str, float]]:
-    """Best PAC surge day + watts; optional inclusive calendar-day window on timestamp date."""
+    """Best PAC surge day + watts; optional inclusive calendar-day window on timestamp."""
     pac_expr = "COALESCE(solar_power_max_w, solar_power_w)"
     where = sql_pac_plausible(f"COALESCE(solar_power_max_w, solar_power_w, 0)")
     params: Tuple[object, ...] = ()
     if day_lo is not None and day_hi is not None:
-        where = f"{where} AND substr(timestamp, 1, 10) >= ? AND substr(timestamp, 1, 10) <= ?"
-        params = (day_lo, day_hi)
+        # Timestamp bounds keep idx_hist5m_ts usable. SELECT still groups the day via substr.
+        span_sql, span_params = fluvius_import.timestamp_span_where(day_lo, day_hi)
+        where = f"{where} AND {span_sql}"
+        params = tuple(span_params)
     row = conn.execute(
         f"""
         SELECT substr(timestamp, 1, 10) AS d, {pac_expr} AS val
@@ -1386,6 +1460,8 @@ def downsample_live_readings(
     start_time = time.time()
     phase_power.ensure_readings_phase_columns(conn)
     phase_power.ensure_history_phase_columns(conn)
+    phase_power.ensure_readings_solar_phase_columns(conn)
+    phase_power.ensure_history_solar_phase_columns(conn)
     ensure_warehouse_battery_schema(conn)
     # Open 5-min bucket in local time (exclude incomplete current slice)
     now_cut = """strftime('%Y-%m-%d %H:', datetime('now', 'localtime')) ||
@@ -1416,6 +1492,31 @@ def downsample_live_readings(
                     THEN CAST(ROUND(AVG(power_l3_w)) AS INTEGER)
                     ELSE NULL
                 END"""
+    # W4b S3: solar phase W uses the same all-samples-present rule as P1 phases.
+    solar_avg_l1 = """
+                CASE
+                    WHEN COUNT(*) = COUNT(solar_l1_w)
+                     AND COUNT(*) = COUNT(solar_l2_w)
+                     AND COUNT(*) = COUNT(solar_l3_w)
+                    THEN CAST(ROUND(AVG(solar_l1_w)) AS INTEGER)
+                    ELSE NULL
+                END"""
+    solar_avg_l2 = """
+                CASE
+                    WHEN COUNT(*) = COUNT(solar_l1_w)
+                     AND COUNT(*) = COUNT(solar_l2_w)
+                     AND COUNT(*) = COUNT(solar_l3_w)
+                    THEN CAST(ROUND(AVG(solar_l2_w)) AS INTEGER)
+                    ELSE NULL
+                END"""
+    solar_avg_l3 = """
+                CASE
+                    WHEN COUNT(*) = COUNT(solar_l1_w)
+                     AND COUNT(*) = COUNT(solar_l2_w)
+                     AND COUNT(*) = COUNT(solar_l3_w)
+                    THEN CAST(ROUND(AVG(solar_l3_w)) AS INTEGER)
+                    ELSE NULL
+                END"""
 
     # SensorBox live columns on readings (radiation / module / wind) must land on
     # history_5min or weather.php only sees radiation from this path.
@@ -1426,6 +1527,7 @@ def downsample_live_readings(
                 solar_power_w, solar_total_kwh, solar_radiation,
                 temp_module, wind_speed, sample_count, data_source,
                 power_l1_w, power_l2_w, power_l3_w,
+                solar_l1_w, solar_l2_w, solar_l3_w,
                 battery_power_w, battery_soc_pct
             )
             SELECT
@@ -1442,6 +1544,9 @@ def downsample_live_readings(
                 {phase_avg_l1},
                 {phase_avg_l2},
                 {phase_avg_l3},
+                {solar_avg_l1},
+                {solar_avg_l2},
+                {solar_avg_l3},
                 AVG(battery_power_w),
                 AVG(battery_soc_pct)
             FROM readings
@@ -1478,6 +1583,9 @@ def downsample_live_readings(
                 power_l1_w      = excluded.power_l1_w,
                 power_l2_w      = excluded.power_l2_w,
                 power_l3_w      = excluded.power_l3_w,
+                solar_l1_w      = excluded.solar_l1_w,
+                solar_l2_w      = excluded.solar_l2_w,
+                solar_l3_w      = excluded.solar_l3_w,
                 battery_power_w = excluded.battery_power_w,
                 battery_soc_pct = excluded.battery_soc_pct;
         """
@@ -1485,6 +1593,7 @@ def downsample_live_readings(
         cur = conn.execute(sql, where_params)
         changed = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else -1
         _rescale_history_phases(conn, where_sql, where_params)
+        _rescale_history_solar_phases(conn, where_sql, where_params)
     duration = time.time() - start_time
     rows_txt = f"{changed:,}" if isinstance(changed, int) and changed >= 0 else str(changed)
     _status_line(
@@ -1529,6 +1638,42 @@ def _rescale_history_phases(
             """
             UPDATE history_5min
             SET power_l1_w = ?, power_l2_w = ?, power_l3_w = ?
+            WHERE timestamp = ?
+            """,
+            updates,
+        )
+
+
+def _rescale_history_solar_phases(
+    conn: sqlite3.Connection,
+    where_sql: str,
+    where_params: Tuple[str, ...],
+) -> None:
+    """W4b: largest-remainder so solar_l1+l2+l3 == solar_power_w on filled buckets."""
+    rows = conn.execute(
+        f"""
+        SELECT timestamp, solar_power_w, solar_l1_w, solar_l2_w, solar_l3_w
+        FROM history_5min
+        WHERE solar_l1_w IS NOT NULL
+          AND solar_l2_w IS NOT NULL
+          AND solar_l3_w IS NOT NULL
+          AND solar_power_w IS NOT NULL
+          AND ({where_sql})
+        """,
+        where_params,
+    ).fetchall()
+    updates: List[Tuple[int, int, int, str]] = []
+    for ts, solar_w, l1, l2, l3 in rows:
+        raw = [int(l1), int(l2), int(l3)]
+        target = int(round(float(solar_w)))
+        scaled = phase_power.scale_phases_to_active(raw, target)
+        if scaled != raw:
+            updates.append((scaled[0], scaled[1], scaled[2], str(ts)))
+    if updates:
+        conn.executemany(
+            """
+            UPDATE history_5min
+            SET solar_l1_w = ?, solar_l2_w = ?, solar_l3_w = ?
             WHERE timestamp = ?
             """,
             updates,
@@ -1603,16 +1748,30 @@ if __name__ == '__main__':
                 print("=== SUCCESS: Open analytics.php / topn.php / standby.php in browser ===")
 
         elif '-daily' in args:
-            # Nightly steps: 1 downsample, 2 sunnyportal (silent if empty staging),
-            # Fluvius stitch (no status line), 3 daily, 4 monthly, 5 top_periods,
-            # 6 top_records, 7 standby_nightly (A34).
+            # Nightly steps: 1 downsample, 2 sunnyportal, 2b Fluvius stitch,
+            # 3 daily, 4 monthly, 5 top_periods, 6 top_records, 7 standby_nightly.
+            # W4c: always print elapsed seconds so a re-run can locate the stall.
+            _STATUS_ALWAYS_TIME = True
+            daily_t0 = time.time()
+            hist_idx = "present" if _index_present(conn, "idx_hist5m_ts") else "missing"
+            print(f"idx_hist5m_ts: {hist_idx}")
             downsample_live_readings(conn, step=1)
             stitch_lo, stitch_hi = fluvius_import.local_span(conn, 2)
+            t_sp = time.time()
             sp = sunnyportal_pull.stitch_solar_power(conn, stitch_lo, stitch_hi)
             sunnyportal_pull.print_stitch_summary(
-                sp, f"{stitch_lo}..{stitch_hi}", step=2
+                sp,
+                f"{stitch_lo}..{stitch_hi}",
+                step=2,
+                duration_s=time.time() - t_sp,
+                force=True,
             )
-            fluvius_import.stitch_electricity_curve(conn, stitch_lo, stitch_hi)
+            t_fv = time.time()
+            fv_n = fluvius_import.stitch_electricity_curve(conn, stitch_lo, stitch_hi)
+            print(
+                f"-> 2b: fluvius electricity stitch {stitch_lo}..{stitch_hi}; "
+                f"{fv_n} quarter point(s) ({time.time() - t_fv:.1f}s)"
+            )
             build_daily_history(conn, days_back=3, step=3)
             build_monthly_history(conn, step=4)
             build_top_periods(conn, step=5)
@@ -1620,6 +1779,7 @@ if __name__ == '__main__':
             refresh_top_records_from_recent(conn, stitch_lo, stitch_hi, step=6)
             # A34: derived nightly house-standby medians (01:00-05:00).
             standby_nightly.run_daily_step(conn, step=7)
+            print(f"-daily total: {time.time() - daily_t0:.1f}s")
 
         elif '-today' in args:
             sys.stderr.write(

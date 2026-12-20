@@ -50,6 +50,8 @@ SETTING_DEFAULTS = {
     # B1 Marstek Venus (observe)
     'marstek_ip': '',
     'marstek_unit_id': '1',
+    # W4b: battery phase for per-phase standby (L1 / L2 / L3 or empty).
+    'battery_phase': '',
     'site_lat': '',
     'site_lon': '',
     # A15: active flags are written on Save probe. Absent key + filled = grandfather active.

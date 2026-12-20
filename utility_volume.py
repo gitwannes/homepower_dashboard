@@ -36,17 +36,10 @@ def _local_today(conn: sqlite3.Connection) -> str:
 
 
 def _span_where(
-    day_lo: Optional[str], day_hi: Optional[str], col: str = "substr(timestamp, 1, 10)"
+    day_lo: Optional[str], day_hi: Optional[str], col: str = "timestamp"
 ) -> Tuple[str, List[str]]:
-    where = "1 = 1"
-    params: List[str] = []
-    if day_lo is not None:
-        where += f" AND {col} >= ?"
-        params.append(day_lo)
-    if day_hi is not None:
-        where += f" AND {col} <= ?"
-        params.append(day_hi)
-    return where, params
+    """Inclusive calendar span as timestamp bounds so a timestamp index can apply."""
+    return fluvius_import.timestamp_span_where(day_lo, day_hi, col)
 
 
 def _p1_counter_deltas(
@@ -166,7 +159,7 @@ def _fluvius_gas_day_m3(
     _elec, gas = fluvius_import.configured_eans(conn)
     if gas == "" or not fluvius_import._table_exists(conn, "fluvius_interval"):
         return {}
-    where, params = _span_where(day_lo, day_hi, "substr(interval_start, 1, 10)")
+    where, params = _span_where(day_lo, day_hi, "interval_start")
     params = [gas] + params
     rows = conn.execute(
         f"""

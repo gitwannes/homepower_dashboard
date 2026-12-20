@@ -3,7 +3,7 @@
 
 **Status:** **B1**–**B1d** / **B2a**–**B2d** / **B4**–**B6** / **B99** Done. **B2h** (filter UX) / **B2e** / **B2f** / **B2g** open. Future roadmap unlettered (no **B3+**).
 
-**Last updated:** 2026-12-18 (**W4** Done; Sequence **B2f**)
+**Last updated:** 2026-12-20 (**W4c** Done; Sequence **A36** / **B2f**)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -40,7 +40,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** / **A34** / **W4** (Done) → **B2f** → **B2e** → **B2g** → **B2h** → **W1**. Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
+**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** / **A34** / **W4** / **W4b** / **W4c** (Done) → **A36** → **B2f** → **B2e** → **B2g** → **B2h** → **W1**. Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |

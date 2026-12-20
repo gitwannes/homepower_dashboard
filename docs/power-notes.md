@@ -3,7 +3,7 @@
 
 Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Delivery backlog: [`todo/pipeline.md`](todo/pipeline.md).
 
-**Last checked:** 2026-12-18 (W4 / G28: standby circuits + residual on `-daily` step 8)
+**Last checked:** 2026-12-20 (W4c Done: Standby copy, timestamp-range daily filters, probe indexes)
 
 ---
 
@@ -85,19 +85,21 @@ rollup.py -purge_webbox_plus4h
 rollup.py -daily
 	1/ readings, last 2 local days -> history_5min (closed 5-minute buckets only)
 	2/ sunnyportal_pv_5min empty-fill solar_power_w (same 2-day span)
-	   status line omitted when staging has no rows for that span
-	   Fluvius electricity quarter stitch for those calendar days (no status line)
+	   -daily always prints step 2, including staging empty, with elapsed seconds
+	2b/ Fluvius electricity quarter stitch for those calendar days (timed status line)
 	3/ history_5min, last 3 local days -> daily_history
+	   -daily also prints 3a Fluvius day overrides, 3b SQL upsert, 3c utility m3, 3d battery day volumes
 	4/ full rewrite: monthly_history
 	5/ full rewrite: top_periods
 	6/ beat-update top_records when a day in that stitch span is a stricter extreme
-	7/ A34 standby_nightly: upsert closed 01:00-05:00 medians (lookback ~60 days)
-	8/ W4 standby circuits: G28 hi-res pull (WanOS 7-day) + residual recompute
+	7/ A34/W4b standby_nightly: upsert closed 01:00-05:00 medians (lookback ~60 days; phase + generation skip)
+	8/ W4/W4b standby circuits: G28 hi-res pull (per mapped meter, up to 9 closed nights) + residual recompute (~60 nights)
+	-daily prints idx_hist5m_ts present/missing, always-on step seconds, and a total wall time
 ```
 
 Today's closed 5-minute buckets land here. There is no `rollup.py -today`, no `importer.py -aggregate5min`, and no analytics "Generate today table".
 
-Standby page `standby.php` reads `standby_nightly` plus W4 `standby_circuit_nightly` / `standby_residual_nightly` (no page-load recompute, no WanOS pull). Newest closed night and circuit residual appear after this `-daily` (~00:05). Settings power-meter Add / Save / Remove writes `wanos_power_mappings` only; residual refresh waits for `-daily`. Optional CLI: `standby_nightly.py --ensure`.
+Standby page `standby.php` reads `standby_nightly` plus W4 `standby_circuit_nightly` / `standby_residual_nightly` (no page-load recompute, no WanOS pull). Newest closed night and circuit residual appear after this `-daily` (~00:05). Residual sums only qualified standby meters; a thin meter marks the night incomplete and does not drop the 21-night count. A 01:00-05:00 sample with solar_power > 0 skips that house night and residual. On 3-phase P1, per-phase house and residual use the same 21-night rule; meter phase comes from Settings. Unknown meter phase counts in the total residual only. Settings power-meter Add / Save / Remove and battery/meter phase writes stay in config only; residual refresh waits for `-daily`. Optional CLI: `standby_nightly.py --ensure`. `-daily` date filters on `readings` / `history_5min` (Fluvius fall-out, gas/water, battery day volumes, peak-surge beat) bound the span with timestamp ranges so the timestamp indexes apply.
 
 ---
 
@@ -146,6 +148,7 @@ rollup.py -buildalltoprecords
 ```
 readings
 	1-min from logger.py (live SoT). Never purged.
+	P1 phase W on 3-phase payloads. SMA/WebBox PV phase W only when all three present.
 
 sensorbox_history_5min
 	WebBox Mean staging (every WebBox year). Never purged.
@@ -206,7 +209,7 @@ standby_nightly
 	Rebuildable from readings.
 
 wanos_power_mappings
-	W4 config: G28 entity_id, show_dashboard, use_standby. Not purged.
+	W4 config: G28 entity_id, show_dashboard, use_standby, phase. Not purged.
 
 standby_circuit_nightly / standby_residual_nightly
 	W4 derived circuit medians + residual. Purged by -purge_derived.

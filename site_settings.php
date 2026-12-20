@@ -79,6 +79,8 @@ function hp_setting_defaults(): array
         'fluvius_ean_gas' => '',
         'marstek_ip' => '',
         'marstek_unit_id' => '1',
+        // W4b: battery phase for per-phase standby (L1 / L2 / L3 or empty).
+        'battery_phase' => '',
         'site_lat' => '',
         'site_lon' => '',
         // Raw Meter Registers optional rows (default on). '0' hides the row.
@@ -162,6 +164,49 @@ function hp_pdo(): PDO
     return $pdo;
 }
 
+/**
+ * W4c: partial indexes so existence probes on readings do not scan the table.
+ */
+function hp_ensure_readings_probe_indexes(PDO $pdo): void
+{
+    try {
+        $stmt = $pdo->query('PRAGMA table_info(readings)');
+        if ($stmt === false) {
+            return;
+        }
+        $cols = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $info) {
+            $cols[(string)($info['name'] ?? '')] = true;
+        }
+    } catch (Throwable $e) {
+        // readings may be absent on an empty install.
+        return;
+    }
+    $stmts = [];
+    if (isset($cols['power_l1_w'], $cols['power_l2_w'], $cols['power_l3_w'])) {
+        $stmts[] = 'CREATE INDEX IF NOT EXISTS idx_readings_p1_phases_nn ON readings(timestamp) WHERE power_l1_w IS NOT NULL AND power_l2_w IS NOT NULL AND power_l3_w IS NOT NULL';
+    }
+    if (isset($cols['wind_speed'])) {
+        $stmts[] = 'CREATE INDEX IF NOT EXISTS idx_readings_wind_nn ON readings(timestamp) WHERE wind_speed IS NOT NULL';
+    }
+    if (isset($cols['temp_module'])) {
+        $stmts[] = 'CREATE INDEX IF NOT EXISTS idx_readings_temp_module_nn ON readings(timestamp) WHERE temp_module IS NOT NULL';
+    }
+    if (isset($cols['solar_radiation'])) {
+        $stmts[] = 'CREATE INDEX IF NOT EXISTS idx_readings_solar_rad_nn ON readings(timestamp) WHERE solar_radiation IS NOT NULL';
+    }
+    if (isset($cols['gas'])) {
+        $stmts[] = 'CREATE INDEX IF NOT EXISTS idx_readings_gas_nn ON readings(timestamp) WHERE gas IS NOT NULL';
+    }
+    foreach ($stmts as $sql) {
+        try {
+            $pdo->exec($sql);
+        } catch (Throwable $e) {
+            // Index create can fail on a missing column or a busy warehouse.
+        }
+    }
+}
+
 function hp_ensure_schema(PDO $pdo): void
 {
     $pdo->exec(
@@ -190,6 +235,7 @@ function hp_ensure_schema(PDO $pdo): void
     if (function_exists('hp_vm_ensure_schema')) {
         hp_vm_ensure_schema($pdo);
     }
+    hp_ensure_readings_probe_indexes($pdo);
 }
 
 /**

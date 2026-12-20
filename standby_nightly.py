@@ -11,10 +11,12 @@ import argparse
 import os
 import sqlite3
 import sys
+import time
 from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import phase_power
 import site_config
 
 # Idle window: [01:00, 05:00) local -> 240 one-minute slots.
@@ -31,7 +33,7 @@ OUTLIER_POOL = 40
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    """Create standby_nightly if missing."""
+    """Create standby_nightly if missing; add W4b phase / generation columns."""
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS standby_nightly (
@@ -50,6 +52,28 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    have = {str(r[1]) for r in conn.execute("PRAGMA table_info(standby_nightly)")}
+    extras = {
+        "generation_skip": "INTEGER NOT NULL DEFAULT 0",
+        "median_l1_w": "REAL",
+        "median_l2_w": "REAL",
+        "median_l3_w": "REAL",
+        "sample_count_l1": "INTEGER",
+        "sample_count_l2": "INTEGER",
+        "sample_count_l3": "INTEGER",
+        "coverage_pct_l1": "REAL",
+        "coverage_pct_l2": "REAL",
+        "coverage_pct_l3": "REAL",
+        "qualified_l1": "INTEGER NOT NULL DEFAULT 0",
+        "qualified_l2": "INTEGER NOT NULL DEFAULT 0",
+        "qualified_l3": "INTEGER NOT NULL DEFAULT 0",
+        "outlier_dropped_l1": "INTEGER NOT NULL DEFAULT 0",
+        "outlier_dropped_l2": "INTEGER NOT NULL DEFAULT 0",
+        "outlier_dropped_l3": "INTEGER NOT NULL DEFAULT 0",
+    }
+    for col, decl in extras.items():
+        if col not in have:
+            conn.execute(f"ALTER TABLE standby_nightly ADD COLUMN {col} {decl}")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_standby_nightly_qualified "
         "ON standby_nightly(qualified, night_date)"
@@ -96,6 +120,31 @@ def night_is_closed(night: date, now: Optional[datetime] = None) -> bool:
     return when >= close_at
 
 
+def _phase_coverage(samples: List[float]) -> Dict[str, object]:
+    """Coverage / qualify / median for one phase sample list."""
+    sample_count = len(samples)
+    coverage_pct = (100.0 * sample_count / float(EXPECTED_SLOTS)) if EXPECTED_SLOTS else 0.0
+    qualified = 1 if sample_count >= int(MIN_COVERAGE * EXPECTED_SLOTS) else 0
+    med: Optional[float] = float(median(samples)) if samples else None
+    return {
+        "median_w": med,
+        "sample_count": sample_count,
+        "coverage_pct": round(coverage_pct, 2),
+        "qualified": qualified,
+    }
+
+
+def _battery_phase_ready(settings: Dict[str, str]) -> Optional[str]:
+    """Return L1/L2/L3 when phase math may run; None means skip per-phase."""
+    marstek_on = site_config.integration_active(settings, "marstek")
+    phase = (settings.get("battery_phase") or "").strip().upper()
+    if marstek_on:
+        if phase in ("L1", "L2", "L3"):
+            return phase
+        return None
+    return ""
+
+
 def compute_night_stats(
     conn: sqlite3.Connection, night: date
 ) -> Optional[Dict[str, object]]:
@@ -103,10 +152,12 @@ def compute_night_stats(
     Build stats for one closed night from readings.
     Returns None when there are zero usable H samples.
     """
+    phase_power.ensure_readings_phase_columns(conn)
     t0, t1 = night_window_bounds(night)
     rows = conn.execute(
         """
-        SELECT active_power, solar_power, battery_power_w
+        SELECT active_power, solar_power, battery_power_w,
+               power_l1_w, power_l2_w, power_l3_w
         FROM readings
         WHERE timestamp >= ? AND timestamp < ?
         ORDER BY timestamp ASC
@@ -114,43 +165,107 @@ def compute_night_stats(
         (t0, t1),
     ).fetchall()
 
+    settings = site_config.load_settings(conn)
+    batt_phase = _battery_phase_ready(settings)
     samples: List[float] = []
-    for active, solar, batt in rows:
+    phase_samples: List[List[float]] = [[], [], []]
+    generation = False
+    has_p1_phases = False
+    for active, solar, batt, p1, p2, p3 in rows:
+        if solar is not None and float(solar) > 0.0:
+            generation = True
         h = _house_w(active, solar, batt)
         if h is not None:
             samples.append(h)
+        if (
+            batt_phase is not None
+            and p1 is not None
+            and p2 is not None
+            and p3 is not None
+        ):
+            has_p1_phases = True
+            batt_w = float(batt) if batt is not None else 0.0
+            phases_w = [float(p1), float(p2), float(p3)]
+            batt_on = [0.0, 0.0, 0.0]
+            if batt_phase in ("L1", "L2", "L3"):
+                batt_on[{"L1": 0, "L2": 1, "L3": 2}[batt_phase]] = batt_w
+            # R4: kept nights have solar 0; compute H_Lx with solar_Lx = 0.
+            for i in range(3):
+                phase_samples[i].append(max(0.0, phases_w[i] - batt_on[i]))
 
     sample_count = len(samples)
     coverage_pct = (100.0 * sample_count / float(EXPECTED_SLOTS)) if EXPECTED_SLOTS else 0.0
     qualified = 1 if sample_count >= int(MIN_COVERAGE * EXPECTED_SLOTS) else 0
+    # S6 / G1: any night generation drops the house night and residual.
+    if generation:
+        qualified = 0
+
+    phase_stats = [_phase_coverage(phase_samples[i]) for i in range(3)]
+    if generation or not has_p1_phases or batt_phase is None:
+        for st in phase_stats:
+            st["qualified"] = 0
+            if not has_p1_phases or batt_phase is None:
+                st["median_w"] = None
+                st["sample_count"] = 0
+                st["coverage_pct"] = 0.0
+
+    empty_phases = {
+        "median_l1_w": None,
+        "median_l2_w": None,
+        "median_l3_w": None,
+        "sample_count_l1": 0,
+        "sample_count_l2": 0,
+        "sample_count_l3": 0,
+        "coverage_pct_l1": 0.0,
+        "coverage_pct_l2": 0.0,
+        "coverage_pct_l3": 0.0,
+        "qualified_l1": 0,
+        "qualified_l2": 0,
+        "qualified_l3": 0,
+    }
+
+    def _phase_fields() -> Dict[str, object]:
+        out: Dict[str, object] = {}
+        for i, key in enumerate(("l1", "l2", "l3")):
+            out["median_%s_w" % key] = phase_stats[i]["median_w"]
+            out["sample_count_%s" % key] = phase_stats[i]["sample_count"]
+            out["coverage_pct_%s" % key] = phase_stats[i]["coverage_pct"]
+            out["qualified_%s" % key] = phase_stats[i]["qualified"]
+        return out
 
     if sample_count == 0:
-        return {
+        row = {
             "night_date": night.isoformat(),
             "median_w": 0.0,
             "sample_count": 0,
             "expected_count": EXPECTED_SLOTS,
             "coverage_pct": 0.0,
             "qualified": 0,
+            "generation_skip": 1 if generation else 0,
             "h_min_w": None,
             "h_p25_w": None,
             "h_p75_w": None,
             "h_max_w": None,
         }
+        row.update(empty_phases)
+        return row
 
     ordered = sorted(samples)
-    return {
+    row = {
         "night_date": night.isoformat(),
         "median_w": float(median(ordered)),
         "sample_count": sample_count,
         "expected_count": EXPECTED_SLOTS,
         "coverage_pct": round(coverage_pct, 2),
         "qualified": qualified,
+        "generation_skip": 1 if generation else 0,
         "h_min_w": float(ordered[0]),
         "h_p25_w": float(_percentile_sorted(ordered, 25.0)),
         "h_p75_w": float(_percentile_sorted(ordered, 75.0)),
         "h_max_w": float(ordered[-1]),
     }
+    row.update(_phase_fields())
+    return row
 
 
 def upsert_night(conn: sqlite3.Connection, stats: Dict[str, object]) -> None:
@@ -161,8 +276,12 @@ def upsert_night(conn: sqlite3.Connection, stats: Dict[str, object]) -> None:
         INSERT INTO standby_nightly (
             night_date, median_w, sample_count, expected_count, coverage_pct,
             qualified, h_min_w, h_p25_w, h_p75_w, h_max_w,
-            outlier_dropped, computed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            outlier_dropped, computed_at, generation_skip,
+            median_l1_w, median_l2_w, median_l3_w,
+            sample_count_l1, sample_count_l2, sample_count_l3,
+            coverage_pct_l1, coverage_pct_l2, coverage_pct_l3,
+            qualified_l1, qualified_l2, qualified_l3
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(night_date) DO UPDATE SET
             median_w = excluded.median_w,
             sample_count = excluded.sample_count,
@@ -173,7 +292,20 @@ def upsert_night(conn: sqlite3.Connection, stats: Dict[str, object]) -> None:
             h_p25_w = excluded.h_p25_w,
             h_p75_w = excluded.h_p75_w,
             h_max_w = excluded.h_max_w,
-            computed_at = excluded.computed_at
+            computed_at = excluded.computed_at,
+            generation_skip = excluded.generation_skip,
+            median_l1_w = excluded.median_l1_w,
+            median_l2_w = excluded.median_l2_w,
+            median_l3_w = excluded.median_l3_w,
+            sample_count_l1 = excluded.sample_count_l1,
+            sample_count_l2 = excluded.sample_count_l2,
+            sample_count_l3 = excluded.sample_count_l3,
+            coverage_pct_l1 = excluded.coverage_pct_l1,
+            coverage_pct_l2 = excluded.coverage_pct_l2,
+            coverage_pct_l3 = excluded.coverage_pct_l3,
+            qualified_l1 = excluded.qualified_l1,
+            qualified_l2 = excluded.qualified_l2,
+            qualified_l3 = excluded.qualified_l3
         """,
         (
             stats["night_date"],
@@ -187,6 +319,19 @@ def upsert_night(conn: sqlite3.Connection, stats: Dict[str, object]) -> None:
             stats["h_p75_w"],
             stats["h_max_w"],
             now_s,
+            stats.get("generation_skip", 0),
+            stats.get("median_l1_w"),
+            stats.get("median_l2_w"),
+            stats.get("median_l3_w"),
+            stats.get("sample_count_l1", 0),
+            stats.get("sample_count_l2", 0),
+            stats.get("sample_count_l3", 0),
+            stats.get("coverage_pct_l1", 0.0),
+            stats.get("coverage_pct_l2", 0.0),
+            stats.get("coverage_pct_l3", 0.0),
+            stats.get("qualified_l1", 0),
+            stats.get("qualified_l2", 0),
+            stats.get("qualified_l3", 0),
         ),
     )
 
@@ -229,6 +374,34 @@ def refresh_outlier_flags(conn: sqlite3.Connection) -> int:
                 (d,),
             )
             flagged += 1
+    # G3: independent 1.5x outlier on each phase median.
+    for key in ("l1", "l2", "l3"):
+        prow = conn.execute(
+            f"""
+            SELECT night_date, median_{key}_w FROM standby_nightly
+            WHERE qualified_{key} = 1 AND median_{key}_w IS NOT NULL
+            ORDER BY night_date DESC
+            LIMIT ?
+            """,
+            (OUTLIER_POOL,),
+        ).fetchall()
+        conn.execute(f"UPDATE standby_nightly SET outlier_dropped_{key} = 0")
+        if not prow:
+            continue
+        pdates = [r[0] for r in prow]
+        pmed = {r[0]: float(r[1]) for r in prow}
+        for d in pdates:
+            others = [pmed[o] for o in pdates if o != d]
+            if not others:
+                continue
+            ref = float(median(others))
+            if ref <= 0:
+                continue
+            if pmed[d] > OUTLIER_MULT * ref:
+                conn.execute(
+                    f"UPDATE standby_nightly SET outlier_dropped_{key} = 1 WHERE night_date = ?",
+                    (d,),
+                )
     return flagged
 
 
@@ -300,9 +473,14 @@ def baseline_summary(conn: sqlite3.Connection) -> Dict[str, object]:
 def run_daily_step(conn: sqlite3.Connection, step: Optional[int] = None) -> int:
     """rollup.py -daily hook: ensure recent closed nights. Returns upsert count."""
     prefix = f"[{step}] " if step is not None else ""
+    t0 = time.time()
     n = ensure_closed_nights(conn, days_back=ENSURE_DAYS_BACK)
     conn.commit()
-    print(f"{prefix}Standby nightly: upserted/refreshed {n} closed night(s).")
+    elapsed = time.time() - t0
+    print(
+        f"{prefix}Standby nightly: upserted/refreshed {n} closed night(s). "
+        f"({elapsed:.1f}s)"
+    )
     # W4: circuit medians + residual after house nights exist.
     import standby_circuits
 

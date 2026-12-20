@@ -989,16 +989,24 @@ function hp_settings_from_post(array $stored): array
         $plantId = isset($stored['plant_id']) ? (string)$stored['plant_id'] : '';
     }
 
+    // Disabled blocked SMA/WebBox fields are omitted from POST; keep the stored side.
+    $smaIpPosted = array_key_exists('sma_ip', $_POST)
+        ? $text('sma_ip')
+        : (isset($stored['sma_ip']) ? trim((string)$stored['sma_ip']) : '');
+    $wbIpPosted = array_key_exists('sunnywebbox_ip', $_POST)
+        ? $text('sunnywebbox_ip')
+        : (isset($stored['sunnywebbox_ip']) ? trim((string)$stored['sunnywebbox_ip']) : '');
+
     $settings = [
         'p1_ip' => $p1,
-        'sma_ip' => $text('sma_ip'),
+        'sma_ip' => $smaIpPosted,
         // sma_user is not on the Settings form (removed from UI). SMA WebConnect login
         // does not take a free-text username: the stored value only selects role
         // "istl"/"installer" vs default "usr" (see logger.fetch_sma /
         // integration_probes.probe_sma). Keep whatever is already in the DB for now.
         'sma_user' => isset($stored['sma_user']) ? (string)$stored['sma_user'] : '',
         'sma_password' => $smaPassword,
-        'sunnywebbox_ip' => $text('sunnywebbox_ip'),
+        'sunnywebbox_ip' => $wbIpPosted,
         'sunnywebbox_password' => $wbPassword,
         'wanos_ip' => $text('wanos_ip'),
         'wanos_api_key' => $wanosApiKey,
@@ -1020,6 +1028,7 @@ function hp_settings_from_post(array $stored): array
         'fluvius_ean_gas' => (string)preg_replace('/\D/', '', $text('fluvius_ean_gas')),
         'marstek_ip' => $text('marstek_ip'),
         'marstek_unit_id' => $text('marstek_unit_id') !== '' ? $text('marstek_unit_id') : '1',
+        'battery_phase' => strtoupper($text('battery_phase')),
         'site_lat' => $text('site_lat'),
         'site_lon' => $text('site_lon'),
         'config_saved' => '1',
@@ -1027,6 +1036,16 @@ function hp_settings_from_post(array $stored): array
     $marstekUnit = $settings['marstek_unit_id'];
     if ($settings['marstek_ip'] !== '' && !preg_match('/^\d+$/', $marstekUnit)) {
         $errors[] = 'Marstek Modbus unit ID must be an integer (default 1).';
+    }
+    if ($settings['battery_phase'] !== '' && !in_array($settings['battery_phase'], ['L1', 'L2', 'L3'], true)) {
+        $errors[] = 'Battery phase must be L1, L2, L3, or empty.';
+        $settings['battery_phase'] = '';
+    }
+    // R6b: SMA and WebBox fields are mutually exclusive.
+    $smaFilled = ($settings['sma_ip'] !== '' || $settings['sma_password'] !== '');
+    $wbFilled = ($settings['sunnywebbox_ip'] !== '' || $settings['sunnywebbox_password'] !== '');
+    if ($smaFilled && $wbFilled) {
+        $errors[] = 'SMA and Sunny WebBox cannot both be filled. Clear one side before Save.';
     }
     if ($settings['site_lat'] !== '' && !is_numeric($settings['site_lat'])) {
         $errors[] = 'Site latitude must be a number or empty.';
@@ -1211,16 +1230,16 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                 <?= hp_integration_chip_html($chipSma) ?>
             </div>
             <label class="block text-sm font-semibold">SMA address
-                <input name="sma_ip" disabled value="<?= hp_h(hp_field($settings, 'sma_ip')) ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                <input name="sma_ip" disabled value="<?= hp_h(hp_field($settings, 'sma_ip')) ?>" class="js-lock-field js-sma-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
             </label>
             <div class="block text-sm font-semibold">SMA password
                 <div class="mt-1 flex gap-2 flex-wrap">
-                    <input type="password" name="sma_password" id="sma_password" autocomplete="new-password" disabled data-secret-set="<?= $smaSet ? '1' : '0' ?>" placeholder="<?= $smaSet ? '********' : '' ?>" class="js-lock-field flex-1 min-w-[10rem] border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                    <input type="password" name="sma_password" id="sma_password" autocomplete="new-password" disabled data-secret-set="<?= $smaSet ? '1' : '0' ?>" placeholder="<?= $smaSet ? '********' : '' ?>" class="js-lock-field js-sma-field flex-1 min-w-[10rem] border border-slate-200 rounded-xl px-3 py-2 font-normal">
                     <input type="hidden" name="sma_password_touched" id="sma_password_touched" value="0">
                     <input type="hidden" name="sma_password_clear" id="sma_password_clear" value="0">
                     <?php if ($smaSet): ?>
-                        <button type="button" disabled class="js-edit-pw js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed" data-target="sma_password">Edit</button>
-                        <button type="button" disabled class="js-clear-pw js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed" data-target="sma_password">Clear</button>
+                        <button type="button" disabled class="js-edit-pw js-lock-ctrl js-sma-field px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed" data-target="sma_password">Edit</button>
+                        <button type="button" disabled class="js-clear-pw js-lock-ctrl js-sma-field px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed" data-target="sma_password">Clear</button>
                     <?php endif; ?>
                 </div>
             </div>
@@ -1230,18 +1249,18 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             </div>
             <label class="block text-sm font-semibold">Sunny WebBox address
                 <div class="mt-1 flex gap-2 flex-wrap items-stretch">
-                    <input name="sunnywebbox_ip" disabled value="<?= hp_h(hp_field($settings, 'sunnywebbox_ip')) ?>" class="js-lock-field flex-1 min-w-[12rem] border border-slate-200 rounded-xl px-3 py-2 font-normal">
-                    <button type="button" id="lanFindWebbox" disabled class="js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Find</button>
+                    <input name="sunnywebbox_ip" disabled value="<?= hp_h(hp_field($settings, 'sunnywebbox_ip')) ?>" class="js-lock-field js-wb-field flex-1 min-w-[12rem] border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                    <button type="button" id="lanFindWebbox" disabled class="js-lock-ctrl js-wb-field px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Find</button>
                 </div>
             </label>
             <div class="block text-sm font-semibold">Sunny WebBox password
                 <div class="mt-1 flex gap-2 flex-wrap">
-                    <input type="password" name="sunnywebbox_password" id="sunnywebbox_password" autocomplete="new-password" disabled data-secret-set="<?= $webboxSet ? '1' : '0' ?>" placeholder="<?= $webboxSet ? '********' : '' ?>" class="js-lock-field flex-1 min-w-[10rem] border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                    <input type="password" name="sunnywebbox_password" id="sunnywebbox_password" autocomplete="new-password" disabled data-secret-set="<?= $webboxSet ? '1' : '0' ?>" placeholder="<?= $webboxSet ? '********' : '' ?>" class="js-lock-field js-wb-field flex-1 min-w-[10rem] border border-slate-200 rounded-xl px-3 py-2 font-normal">
                     <input type="hidden" name="sunnywebbox_password_touched" id="sunnywebbox_password_touched" value="0">
                     <input type="hidden" name="sunnywebbox_password_clear" id="sunnywebbox_password_clear" value="0">
                     <?php if ($webboxSet): ?>
-                        <button type="button" disabled class="js-edit-pw js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed" data-target="sunnywebbox_password">Edit</button>
-                        <button type="button" disabled class="js-clear-pw js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed" data-target="sunnywebbox_password">Clear</button>
+                        <button type="button" disabled class="js-edit-pw js-lock-ctrl js-wb-field px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed" data-target="sunnywebbox_password">Edit</button>
+                        <button type="button" disabled class="js-clear-pw js-lock-ctrl js-wb-field px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed" data-target="sunnywebbox_password">Clear</button>
                     <?php endif; ?>
                 </div>
             </div>
@@ -1391,7 +1410,22 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                     <h3 class="text-sm font-semibold text-slate-800">WanOS power meters</h3>
                     <button type="button" id="wanosPowerAddBtn" disabled class="js-lock-ctrl px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Add power meter</button>
                 </div>
-                <p class="text-xs text-slate-500">Two flags, both off by default: show on Raw readings and index; use for standby consumption. Leaf circuits only — nesting is operator-owned.</p>
+                <p class="text-xs text-slate-500">Two flags, both off by default: show on Raw readings and index; use for standby consumption. Leaf circuits only — nesting is operator-owned. A standby meter left on phase unknown counts in the total residual only.</p>
+                <?php
+                $unknownStandbyRows = 0;
+                foreach ($wanosPowerMappings as $pmUnknown) {
+                    if ((int)($pmUnknown['use_standby'] ?? 0) === 1
+                        && strtolower((string)($pmUnknown['phase'] ?? 'unknown')) === 'unknown'
+                    ) {
+                        $unknownStandbyRows++;
+                    }
+                }
+                ?>
+                <?php if ($unknownStandbyRows > 0): ?>
+                    <p class="text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2" id="wanosPowerUnknownWarn">
+                        <?= (int)$unknownStandbyRows ?> standby meter(s) still have phase unknown. Set L1, L2, L3, or 3-phase so per-phase residual can subtract that load. Save is not blocked.
+                    </p>
+                <?php endif; ?>
                 <div id="wanosPowerList" class="space-y-2 text-sm">
                     <?php if (count($wanosPowerMappings) === 0): ?>
                     <p class="text-xs text-slate-400" id="wanosPowerEmpty">No power meters mapped yet.</p>
@@ -1409,6 +1443,19 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                             <label class="text-xs text-slate-600 flex items-center gap-1">
                                 <input type="checkbox" disabled class="js-lock-field js-power-standby" <?= ((int)$pm['use_standby'] === 1) ? 'checked' : '' ?>> Use for standby
                             </label>
+                            <label class="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">Phase
+                                <select disabled class="js-lock-field js-power-phase mt-1 border border-slate-200 rounded-xl px-2 py-1.5 text-sm">
+                                    <?php
+                                    $pmPhase = strtolower((string)($pm['phase'] ?? 'unknown'));
+                                    foreach (['unknown' => 'unknown', 'l1' => 'L1', 'l2' => 'L2', 'l3' => 'L3', '3-phase' => '3-phase'] as $pv => $pl):
+                                    ?>
+                                    <option value="<?= hp_h($pv) ?>" <?= $pmPhase === $pv ? 'selected' : '' ?>><?= hp_h($pl) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </label>
+                            <?php if ((int)$pm['use_standby'] === 1 && $pmPhase === 'unknown'): ?>
+                                <p class="w-full text-xs text-amber-800">Phase unknown: this standby meter is subtracted from the total residual only. Per-phase residual stays equal to phase standby until you set L1, L2, L3, or 3-phase.</p>
+                            <?php endif; ?>
                             <button type="button" disabled class="js-lock-ctrl js-power-save text-xs text-blue-700 font-semibold disabled:opacity-50" data-id="<?= (int)$pm['id'] ?>">Save</button>
                             <button type="button" disabled class="js-lock-ctrl js-power-del text-xs text-red-600 font-semibold disabled:opacity-50" data-id="<?= (int)$pm['id'] ?>">Remove</button>
                         </div>
@@ -1428,6 +1475,15 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                     </label>
                     <label class="text-xs text-slate-600 flex items-center gap-1">
                         <input type="checkbox" id="wanosPowerAddStandby" disabled class="js-lock-field"> Use for standby
+                    </label>
+                    <label class="block text-xs font-semibold text-slate-600">Phase
+                        <select id="wanosPowerAddPhase" disabled class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 text-sm">
+                            <option value="unknown">unknown</option>
+                            <option value="l1">L1</option>
+                            <option value="l2">L2</option>
+                            <option value="l3">L3</option>
+                            <option value="3-phase">3-phase</option>
+                        </select>
                     </label>
                     <div class="flex gap-2">
                         <button type="button" id="wanosPowerAddConfirm" disabled class="js-lock-ctrl px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold disabled:opacity-50">Add</button>
@@ -1491,6 +1547,18 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             <label class="block text-sm font-semibold">Modbus unit ID
                 <input name="marstek_unit_id" inputmode="numeric" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'marstek_unit_id') !== '' ? hp_field($settings, 'marstek_unit_id') : '1') ?>" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
             </label>
+            <label class="block text-sm font-semibold">Battery phase
+                <select name="battery_phase" disabled class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
+                    <?php
+                    $battPhase = strtoupper(hp_field($settings, 'battery_phase'));
+                    $battOpts = ['' => 'Not set', 'L1' => 'L1', 'L2' => 'L2', 'L3' => 'L3'];
+                    foreach ($battOpts as $val => $lab):
+                    ?>
+                    <option value="<?= hp_h($val) ?>" <?= $battPhase === $val ? 'selected' : '' ?>><?= hp_h($lab) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
+            <p class="text-xs text-slate-500">Required for per-phase standby when Marstek is active. Whole battery W is assigned to this phase.</p>
             <div class="grid grid-cols-2 gap-3">
                 <label class="block text-sm font-semibold">Site latitude
                     <input name="site_lat" inputmode="decimal" autocomplete="off" disabled value="<?= hp_h(hp_field($settings, 'site_lat')) ?>" placeholder="e.g. 51.05" class="js-lock-field mt-1 w-full border border-slate-200 rounded-xl px-3 py-2 font-normal">
@@ -1594,6 +1662,12 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
 
     <section class="bg-white border border-slate-200 rounded-2xl p-6 space-y-3 shadow-sm">
         <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Database backup</h2>
+        <?php
+        $hpDbFile = hp_db_path();
+        $hpDbBytes = (is_file($hpDbFile) ? (int)filesize($hpDbFile) : 0);
+        $hpDbMb = number_format($hpDbBytes / (1024 * 1024), 2, '.', '');
+        ?>
+        <p class="text-xs text-slate-500">Database file size: <?= htmlspecialchars($hpDbMb, ENT_QUOTES, 'UTF-8') ?> MB (<code class="text-[10px]"><?= htmlspecialchars(basename($hpDbFile), ENT_QUOTES, 'UTF-8') ?></code> only; WAL sidecar not included).</p>
         <p class="text-xs text-slate-500">Download is an encrypted copy of the whole database. The plain backup and the encrypted file are deleted on the server after the download. Restore replaces the live database. Unlock Settings before download or restore. Restore always asks for the admin password.</p>
         <div class="flex flex-wrap gap-2">
             <button type="button" id="downloadBackup" disabled class="js-lock-ctrl px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Download full backup</button>
@@ -1904,6 +1978,48 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             return snapshotForm() !== baseline;
         }
 
+        function solarSideFilled(ipName, pwId) {
+            var ipEl = document.querySelector('[name="' + ipName + '"]');
+            var pwEl = document.getElementById(pwId);
+            var ipFilled = !!(ipEl && String(ipEl.value || '').trim() !== '');
+            var pwFilled = false;
+            if (pwEl) {
+                var cleared = document.getElementById(pwId + '_clear');
+                if (cleared && cleared.value === '1') {
+                    pwFilled = false;
+                } else if (pwEl.getAttribute('data-secret-set') === '1') {
+                    pwFilled = true;
+                } else if (String(pwEl.value || '') !== '') {
+                    pwFilled = true;
+                }
+            }
+            return ipFilled || pwFilled;
+        }
+
+        function applySolarSourceExclusion(unlockedNow) {
+            var smaFilled = solarSideFilled('sma_ip', 'sma_password');
+            var wbFilled = solarSideFilled('sunnywebbox_ip', 'sunnywebbox_password');
+            // Both filled: leave both editable so one side can be cleared; Save still rejects.
+            var blockSma = unlockedNow && wbFilled && !smaFilled;
+            var blockWb = unlockedNow && smaFilled && !wbFilled;
+            function setSide(selector, blocked) {
+                Array.prototype.forEach.call(document.querySelectorAll(selector), function (el) {
+                    if (!unlockedNow || blocked) {
+                        el.disabled = true;
+                        return;
+                    }
+                    if (el.getAttribute('data-secret-set') === '1') {
+                        var touched = document.getElementById(el.id + '_touched');
+                        el.disabled = !(touched && touched.value === '1');
+                        return;
+                    }
+                    el.disabled = false;
+                });
+            }
+            setSide('.js-sma-field', blockSma);
+            setSide('.js-wb-field', blockWb);
+        }
+
         function setControlsEnabled(enabled) {
             Array.prototype.forEach.call(document.querySelectorAll('.js-lock-ctrl'), function (el) {
                 el.disabled = !enabled;
@@ -1947,6 +2063,10 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                         input.disabled = false;
                     }
                 });
+            }
+            // R6b last: a blocked SMA/WebBox side stays disabled, including secrets.
+            if (typeof applySolarSourceExclusion === 'function') {
+                applySolarSourceExclusion(enabled);
             }
         }
 
@@ -2255,8 +2375,43 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                     clearFlag.value = '1';
                 }
                 refreshPrimaryButton();
+                if (typeof applySolarSourceExclusion === 'function') {
+                    applySolarSourceExclusion(true);
+                }
             });
         });
+        var smaIpEl = document.querySelector('[name="sma_ip"]');
+        var wbIpEl = document.querySelector('[name="sunnywebbox_ip"]');
+        if (smaIpEl) {
+            smaIpEl.addEventListener('input', function () {
+                if (unlocked) {
+                    setControlsEnabled(true);
+                }
+            });
+        }
+        if (wbIpEl) {
+            wbIpEl.addEventListener('input', function () {
+                if (unlocked) {
+                    setControlsEnabled(true);
+                }
+            });
+        }
+        var smaPwEl = document.getElementById('sma_password');
+        var wbPwEl = document.getElementById('sunnywebbox_password');
+        if (smaPwEl) {
+            smaPwEl.addEventListener('input', function () {
+                if (unlocked) {
+                    setControlsEnabled(true);
+                }
+            });
+        }
+        if (wbPwEl) {
+            wbPwEl.addEventListener('input', function () {
+                if (unlocked) {
+                    setControlsEnabled(true);
+                }
+            });
+        }
 
         document.getElementById('openAdminChange').addEventListener('click', function () {
             if (!unlocked) {
@@ -3459,6 +3614,7 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
             var nameInp = document.getElementById('wanosPowerAddName');
             var showInp = document.getElementById('wanosPowerAddShow');
             var standbyInp = document.getElementById('wanosPowerAddStandby');
+            var phaseInp = document.getElementById('wanosPowerAddPhase');
             var confirmBtn = document.getElementById('wanosPowerAddConfirm');
             var cancelBtn = document.getElementById('wanosPowerAddCancel');
             if (!pane || !addBtn || !addForm || !listEl || !entitySel) {
@@ -3484,7 +3640,35 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                 return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
             }
 
+            function renderPowerUnknownWarn(rows) {
+                var n = 0;
+                (rows || []).forEach(function (pm) {
+                    if (String(pm.use_standby) === '1' && String(pm.phase || 'unknown') === 'unknown') {
+                        n += 1;
+                    }
+                });
+                var warn = document.getElementById('wanosPowerUnknownWarn');
+                if (n < 1) {
+                    if (warn) {
+                        warn.remove();
+                    }
+                    return;
+                }
+                if (!warn) {
+                    warn = document.createElement('p');
+                    warn.id = 'wanosPowerUnknownWarn';
+                    warn.className = 'text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2';
+                    var pane = document.getElementById('wanosPowerPane');
+                    var listElNow = document.getElementById('wanosPowerList');
+                    if (pane && listElNow) {
+                        pane.insertBefore(warn, listElNow);
+                    }
+                }
+                warn.textContent = n + ' standby meter(s) still have phase unknown. Set L1, L2, L3, or 3-phase so per-phase residual can subtract that load. Save is not blocked.';
+            }
+
             function renderPower(rows) {
+                renderPowerUnknownWarn(rows);
                 if (!rows || rows.length === 0) {
                     listEl.innerHTML = '<p class="text-xs text-slate-400">No power meters mapped yet.</p>';
                     return;
@@ -3502,6 +3686,17 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                         + (String(pm.show_dashboard) === '1' ? ' checked' : '') + dis + '> Show raw + index</label>'
                         + '<label class="text-xs text-slate-600 flex items-center gap-1"><input type="checkbox" class="js-lock-field js-power-standby"'
                         + (String(pm.use_standby) === '1' ? ' checked' : '') + dis + '> Use for standby</label>'
+                        + '<label class="text-[10px] font-semibold text-slate-500 uppercase tracking-wide">Phase'
+                        + '<select class="js-lock-field js-power-phase mt-1 border border-slate-200 rounded-xl px-2 py-1.5 text-sm"' + dis + '>'
+                        + ['unknown', 'l1', 'l2', 'l3', '3-phase'].map(function (pv) {
+                            var lab = pv === 'l1' ? 'L1' : (pv === 'l2' ? 'L2' : (pv === 'l3' ? 'L3' : pv));
+                            var sel = String(pm.phase || 'unknown') === pv ? ' selected' : '';
+                            return '<option value="' + pv + '"' + sel + '>' + lab + '</option>';
+                        }).join('')
+                        + '</select></label>'
+                        + ((String(pm.use_standby) === '1' && String(pm.phase || 'unknown') === 'unknown')
+                            ? '<p class="w-full text-xs text-amber-800">Phase unknown: this standby meter is subtracted from the total residual only. Per-phase residual stays equal to phase standby until you set L1, L2, L3, or 3-phase.</p>'
+                            : '')
                         + '<button type="button" class="js-lock-ctrl js-power-save text-xs text-blue-700 font-semibold" data-id="' + pm.id + '"' + dis + '>Save</button>'
                         + '<button type="button" class="js-lock-ctrl js-power-del text-xs text-red-600 font-semibold" data-id="' + pm.id + '"' + dis + '>Remove</button>'
                         + '</div></div>';
@@ -3551,7 +3746,8 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                             entity_id: entitySel.value,
                             display_name: nameInp.value || '',
                             show_dashboard: showInp.checked ? '1' : '0',
-                            use_standby: standbyInp.checked ? '1' : '0'
+                            use_standby: standbyInp.checked ? '1' : '0',
+                            phase: phaseInp ? phaseInp.value : 'unknown'
                         }).then(function (data) {
                             if (!data || !data.ok) {
                                 alert((data && data.error) ? data.error : 'Add failed.');
@@ -3581,12 +3777,14 @@ if (hp_integration_active($settings, 'sunnywebbox', $stored)) {
                     var nameEl = row.querySelector('.js-power-name');
                     var showEl = row.querySelector('.js-power-show');
                     var stEl = row.querySelector('.js-power-standby');
+                    var phEl = row.querySelector('.js-power-phase');
                     vmWithPassword(function () {
                         powerPost('wanos_power_update', {
                             id: String(t.getAttribute('data-id') || ''),
                             display_name: nameEl ? nameEl.value : '',
                             show_dashboard: (showEl && showEl.checked) ? '1' : '0',
-                            use_standby: (stEl && stEl.checked) ? '1' : '0'
+                            use_standby: (stEl && stEl.checked) ? '1' : '0',
+                            phase: phEl ? phEl.value : 'unknown'
                         }).then(function (data) {
                             if (!data || !data.ok) {
                                 alert((data && data.error) ? data.error : 'Save failed.');

@@ -13,7 +13,11 @@ import fcntl
 from datetime import datetime
 
 import site_config
-from phase_power import compute_phase_powers
+from phase_power import (
+    compute_phase_powers,
+    ensure_readings_solar_phase_columns,
+    solar_phases_if_complete,
+)
 from marstek.schema import ensure_warehouse_battery_schema
 
 # Allow both cron (www-data) and personal user to access created database
@@ -21,6 +25,40 @@ os.umask(0)
 
 # Database path matches site_config (Synology: beside the app; else /var/log/p1 or /dev/shm).
 DB_FILE = site_config.resolve_db_path()
+
+
+def ensure_readings_probe_indexes(conn: sqlite3.Connection) -> None:
+    """W4c: partial indexes for SELECT 1 FROM readings WHERE col IS NOT NULL LIMIT 1."""
+    cols = {str(info[1]) for info in conn.execute("PRAGMA table_info(readings)")}
+    stmts = []
+    if {"power_l1_w", "power_l2_w", "power_l3_w"} <= cols:
+        stmts.append(
+            "CREATE INDEX IF NOT EXISTS idx_readings_p1_phases_nn "
+            "ON readings(timestamp) WHERE power_l1_w IS NOT NULL "
+            "AND power_l2_w IS NOT NULL AND power_l3_w IS NOT NULL"
+        )
+    if "wind_speed" in cols:
+        stmts.append(
+            "CREATE INDEX IF NOT EXISTS idx_readings_wind_nn "
+            "ON readings(timestamp) WHERE wind_speed IS NOT NULL"
+        )
+    if "temp_module" in cols:
+        stmts.append(
+            "CREATE INDEX IF NOT EXISTS idx_readings_temp_module_nn "
+            "ON readings(timestamp) WHERE temp_module IS NOT NULL"
+        )
+    if "solar_radiation" in cols:
+        stmts.append(
+            "CREATE INDEX IF NOT EXISTS idx_readings_solar_rad_nn "
+            "ON readings(timestamp) WHERE solar_radiation IS NOT NULL"
+        )
+    if "gas" in cols:
+        stmts.append(
+            "CREATE INDEX IF NOT EXISTS idx_readings_gas_nn "
+            "ON readings(timestamp) WHERE gas IS NOT NULL"
+        )
+    for sql in stmts:
+        conn.execute(sql)
 
 
 def init_db():
@@ -52,7 +90,10 @@ def init_db():
                 water REAL,
                 power_l1_w INTEGER,
                 power_l2_w INTEGER,
-                power_l3_w INTEGER
+                power_l3_w INTEGER,
+                solar_l1_w INTEGER,
+                solar_l2_w INTEGER,
+                solar_l3_w INTEGER
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_readings_timestamp ON readings(timestamp)")
@@ -64,6 +105,10 @@ def init_db():
         for col in ("power_l1_w", "power_l2_w", "power_l3_w"):
             if col not in reading_cols:
                 conn.execute(f"ALTER TABLE readings ADD COLUMN {col} INTEGER")
+        # W4b: 3-phase PV W when the inverter publishes all three phases.
+        ensure_readings_solar_phase_columns(conn)
+        # W4c: partial indexes so existence probes (LIMIT 1) do not scan readings.
+        ensure_readings_probe_indexes(conn)
         # B1: battery columns + minute snap + intent tables.
         ensure_warehouse_battery_schema(conn)
 
@@ -190,7 +235,10 @@ def fetch_sma(ip, user, password, last_state):
         'device_id': last_sma.get('device_id', 'SMA Inverter'),
         'current_w': 0,
         'today_kwh': last_sma.get('today_kwh'),
-        'total_kwh': last_sma.get('total_kwh')
+        'total_kwh': last_sma.get('total_kwh'),
+        'phase_l1_w': None,
+        'phase_l2_w': None,
+        'phase_l3_w': None,
     }
 
     if not user or not password:
@@ -221,7 +269,16 @@ def fetch_sma(ip, user, password, last_state):
                 return state, None  # Session busy
             return None, f"SMA Inverter Error: Inverter rejected login (Code {err_code})."
 
-        keys = ["6100_40263F00", "6100_0046C200", "6400_00262200", "6400_00260100"]
+        # Total Pac / DC / yield, plus Sofie-verified GridMs.W.phsA/B/C keys.
+        keys = [
+            "6100_40263F00",
+            "6100_0046C200",
+            "6400_00262200",
+            "6400_00260100",
+            "6100_40464000",
+            "6100_40464100",
+            "6100_40464200",
+        ]
         val_req = urllib.request.Request(
             f"https://{ip}/dyn/getValues.json?sid={sid}",
             data=json.dumps({"destDev": [], "keys": keys}).encode("utf-8"),
@@ -248,6 +305,15 @@ def fetch_sma(ip, user, password, last_state):
 
             state['status'] = 'Online'
             state['current_w'] = int(current_w)
+            # W4b R5: store phase W only when all three SMA keys return a value.
+            p1, p2, p3 = solar_phases_if_complete(
+                extract_sma_val(dev_data, "6100_40464000"),
+                extract_sma_val(dev_data, "6100_40464100"),
+                extract_sma_val(dev_data, "6100_40464200"),
+            )
+            state['phase_l1_w'] = p1
+            state['phase_l2_w'] = p2
+            state['phase_l3_w'] = p3
             if today is not None:
                 state['today_kwh'] = today / 1000.0
             if total is not None:
@@ -299,6 +365,28 @@ def rpc_webbox(ip, proc, params=None, passwd=None):
         return json.loads(resp.read().decode('utf-8'))
 
 
+def _webbox_phase_slot(meta, cname):
+    """Return 0/1/2 when a WebBox channel looks like L1/L2/L3 AC power."""
+    blob = ((meta or "") + " " + (cname or "")).lower()
+    powerish = (
+        "pac" in blob
+        or "pwr" in blob
+        or "watt" in blob
+        or "power" in blob
+        or "leistung" in blob
+        or "gridms.w" in blob
+    )
+    if not powerish:
+        return None
+    if "phsa" in blob or "phase a" in blob or "phase l1" in blob or "pac l1" in blob:
+        return 0
+    if "phsb" in blob or "phase b" in blob or "phase l2" in blob or "pac l2" in blob:
+        return 1
+    if "phsc" in blob or "phase c" in blob or "phase l3" in blob or "pac l3" in blob:
+        return 2
+    return None
+
+
 def fetch_webbox(ip, password, last_state):
     """
     Queries Sunny WebBox gateway via JSON-RPC.
@@ -314,7 +402,10 @@ def fetch_webbox(ip, password, last_state):
         'today_kwh': last_wb.get('today_kwh'),
         'total_kwh': last_wb.get('total_kwh'),
         'devices': last_wb.get('devices', []),
-        'sensorbox': last_wb.get('sensorbox', None)
+        'sensorbox': last_wb.get('sensorbox', None),
+        'phase_l1_w': None,
+        'phase_l2_w': None,
+        'phase_l3_w': None,
     }
 
     if not password:
@@ -403,6 +494,10 @@ def fetch_webbox(ip, password, last_state):
         total_inv_today = 0.0
         total_inv_total = 0.0
         inverter_found = False
+        # W4b: sum inverter phase W only when every contributing inverter has all three.
+        phase_sum = [0.0, 0.0, 0.0]
+        phase_inverters = 0
+        phase_complete = True
         parsed_devices = []
         sensorbox_obj = None
 
@@ -474,6 +569,7 @@ def fetch_webbox(ip, password, last_state):
                 today_k = None
                 total_k = None
 
+                inv_phase = [None, None, None]
                 for c in channels:
                     meta = (c.get("meta") or "").lower()
                     cname = (c.get("name") or "").lower()
@@ -482,6 +578,13 @@ def fetch_webbox(ip, password, last_state):
                     try:
                         fval = float(str(raw_val).replace(',', '.'))
                     except (ValueError, TypeError):
+                        continue
+
+                    slot = _webbox_phase_slot(meta, cname)
+                    if slot is not None:
+                        if 'kw' in unit:
+                            fval *= 1000.0
+                        inv_phase[slot] = max(0.0, fval)
                         continue
 
                     # 1. AC Active Power (Pac)
@@ -510,6 +613,13 @@ def fetch_webbox(ip, password, last_state):
 
                 inverter_found = True
                 total_inv_w += p_w
+                if inv_phase[0] is not None and inv_phase[1] is not None and inv_phase[2] is not None:
+                    phase_sum[0] += inv_phase[0]
+                    phase_sum[1] += inv_phase[1]
+                    phase_sum[2] += inv_phase[2]
+                    phase_inverters += 1
+                else:
+                    phase_complete = False
 
                 # Fallback to plant overview values if inverter channels were empty (night standby)
                 dev_today = today_k if today_k is not None else (plant_today if plant_today is not None else 0.0)
@@ -535,6 +645,13 @@ def fetch_webbox(ip, password, last_state):
             state['current_w'] = int(total_inv_w)
             state['today_kwh'] = total_inv_today if total_inv_today > 0 else plant_today
             state['total_kwh'] = total_inv_total if total_inv_total > 0 else plant_total
+            if phase_complete and phase_inverters > 0:
+                sp1, sp2, sp3 = solar_phases_if_complete(
+                    phase_sum[0], phase_sum[1], phase_sum[2]
+                )
+                state['phase_l1_w'] = sp1
+                state['phase_l2_w'] = sp2
+                state['phase_l3_w'] = sp3
         elif plant_power is not None:
             state['current_w'] = int(plant_power)
             state['today_kwh'] = plant_today
@@ -658,10 +775,18 @@ def run_poll():
         today_solar_kwh = 0.0
         total_solar_kwh = 0.0
         has_solar = False
+        solar_l1_w = None
+        solar_l2_w = None
+        solar_l3_w = None
 
         if sma_data is not None:
             has_solar = True
             total_solar_w += sma_data.get('current_w', 0)
+            solar_l1_w, solar_l2_w, solar_l3_w = solar_phases_if_complete(
+                sma_data.get('phase_l1_w'),
+                sma_data.get('phase_l2_w'),
+                sma_data.get('phase_l3_w'),
+            )
             if sma_data.get('today_kwh') is not None:
                 today_solar_kwh += sma_data['today_kwh']
             if sma_data.get('total_kwh') is not None:
@@ -670,6 +795,12 @@ def run_poll():
         if webbox_data is not None:
             has_solar = True
             total_solar_w += webbox_data.get('current_w', 0)
+            # R6: SMA and WebBox are mutually exclusive; WebBox phases replace SMA.
+            solar_l1_w, solar_l2_w, solar_l3_w = solar_phases_if_complete(
+                webbox_data.get('phase_l1_w'),
+                webbox_data.get('phase_l2_w'),
+                webbox_data.get('phase_l3_w'),
+            )
             if webbox_data.get('today_kwh') is not None:
                 today_solar_kwh += webbox_data['today_kwh']
             if webbox_data.get('total_kwh') is not None:
@@ -775,8 +906,9 @@ def run_poll():
                      total_import, total_export, capacity_peak_w, solar_total_kwh,
                      solar_radiation, temp_module, wind_speed, gas, water,
                      power_l1_w, power_l2_w, power_l3_w,
+                     solar_l1_w, solar_l2_w, solar_l3_w,
                      battery_power_w, battery_soc_pct, battery_chg_kwh, battery_dis_kwh)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     timestamp,
                     active_power,
@@ -797,6 +929,9 @@ def run_poll():
                     power_l1_w,
                     power_l2_w,
                     power_l3_w,
+                    solar_l1_w,
+                    solar_l2_w,
+                    solar_l3_w,
                     batt_power,
                     batt_soc,
                     batt_chg,

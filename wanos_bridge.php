@@ -424,9 +424,37 @@ function hp_wanos_ensure_power_schema(PDO $pdo): void
             display_name TEXT NOT NULL,
             show_dashboard INTEGER NOT NULL DEFAULT 0,
             use_standby INTEGER NOT NULL DEFAULT 0,
+            phase TEXT NOT NULL DEFAULT \'unknown\',
             created_at TEXT NOT NULL DEFAULT (datetime(\'now\', \'localtime\'))
         )'
     );
+    $cols = $pdo->query('PRAGMA table_info(wanos_power_mappings)');
+    $havePhase = false;
+    if ($cols) {
+        foreach ($cols->fetchAll(PDO::FETCH_ASSOC) as $col) {
+            if ((string)($col['name'] ?? '') === 'phase') {
+                $havePhase = true;
+                break;
+            }
+        }
+    }
+    if (!$havePhase) {
+        $pdo->exec(
+            "ALTER TABLE wanos_power_mappings ADD COLUMN phase TEXT NOT NULL DEFAULT 'unknown'"
+        );
+    }
+}
+
+/**
+ * @param mixed $raw
+ */
+function hp_wanos_normalize_meter_phase($raw): string
+{
+    $phase = strtolower(trim((string)$raw));
+    if (in_array($phase, ['l1', 'l2', 'l3', '3-phase', 'unknown'], true)) {
+        return $phase;
+    }
+    return 'unknown';
 }
 
 /**
@@ -454,7 +482,7 @@ function hp_wanos_list_power_mappings(PDO $pdo): array
 {
     hp_wanos_ensure_power_schema($pdo);
     $stmt = $pdo->query(
-        'SELECT id, entity_id, display_name, show_dashboard, use_standby
+        'SELECT id, entity_id, display_name, show_dashboard, use_standby, phase
          FROM wanos_power_mappings ORDER BY id ASC'
     );
     $rows = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
@@ -471,6 +499,7 @@ function hp_wanos_power_mapping_create(PDO $pdo, array $post, array $settings): 
     $displayName = trim((string)($post['display_name'] ?? ''));
     $show = isset($post['show_dashboard']) && (string)$post['show_dashboard'] === '1' ? 1 : 0;
     $standby = isset($post['use_standby']) && (string)$post['use_standby'] === '1' ? 1 : 0;
+    $phase = hp_wanos_normalize_meter_phase($post['phase'] ?? 'unknown');
     if ($entityId === '') {
         return ['ok' => false, 'error' => 'entity_id is required.'];
     }
@@ -493,10 +522,10 @@ function hp_wanos_power_mapping_create(PDO $pdo, array $post, array $settings): 
     }
     try {
         $stmt = $pdo->prepare(
-            'INSERT INTO wanos_power_mappings (entity_id, display_name, show_dashboard, use_standby)
-             VALUES (:e, :n, :s, :u)'
+            'INSERT INTO wanos_power_mappings (entity_id, display_name, show_dashboard, use_standby, phase)
+             VALUES (:e, :n, :s, :u, :p)'
         );
-        $stmt->execute([':e' => $entityId, ':n' => $displayName, ':s' => $show, ':u' => $standby]);
+        $stmt->execute([':e' => $entityId, ':n' => $displayName, ':s' => $show, ':u' => $standby, ':p' => $phase]);
         return ['ok' => true, 'id' => (int)$pdo->lastInsertId()];
     } catch (Throwable $e) {
         return ['ok' => false, 'error' => 'Could not add power meter (maybe already mapped).'];
@@ -515,15 +544,16 @@ function hp_wanos_power_mapping_update(PDO $pdo, int $id, array $post): array
     $displayName = trim((string)($post['display_name'] ?? ''));
     $show = isset($post['show_dashboard']) && (string)$post['show_dashboard'] === '1' ? 1 : 0;
     $standby = isset($post['use_standby']) && (string)$post['use_standby'] === '1' ? 1 : 0;
+    $phase = hp_wanos_normalize_meter_phase($post['phase'] ?? 'unknown');
     if ($displayName === '') {
         return ['ok' => false, 'error' => 'Display name is required.'];
     }
     $stmt = $pdo->prepare(
         'UPDATE wanos_power_mappings
-         SET display_name = :n, show_dashboard = :s, use_standby = :u
+         SET display_name = :n, show_dashboard = :s, use_standby = :u, phase = :p
          WHERE id = :id'
     );
-    $stmt->execute([':n' => $displayName, ':s' => $show, ':u' => $standby, ':id' => $id]);
+    $stmt->execute([':n' => $displayName, ':s' => $show, ':u' => $standby, ':p' => $phase, ':id' => $id]);
     if ($stmt->rowCount() < 1) {
         $chk = $pdo->prepare('SELECT id FROM wanos_power_mappings WHERE id = :id');
         $chk->execute([':id' => $id]);

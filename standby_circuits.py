@@ -13,6 +13,7 @@ import os
 import sqlite3
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +30,16 @@ MIN_COVERAGE = standby_nightly.MIN_COVERAGE
 ROLLING_KEPT = standby_nightly.ROLLING_KEPT
 
 
+def _ensure_residual_incomplete_column(conn: sqlite3.Connection) -> None:
+    """W4b: existing DBs created before the incomplete flag."""
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(standby_residual_nightly)")}
+    if "incomplete" not in cols:
+        conn.execute(
+            "ALTER TABLE standby_residual_nightly "
+            "ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0"
+        )
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """Create W4 derived and mapping tables if missing."""
     conn.execute(
@@ -39,6 +50,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             display_name TEXT NOT NULL,
             show_dashboard INTEGER NOT NULL DEFAULT 0,
             use_standby INTEGER NOT NULL DEFAULT 0,
+            phase TEXT NOT NULL DEFAULT 'unknown',
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
         )
         """
@@ -67,11 +79,47 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             residual_w REAL,
             qualified INTEGER NOT NULL,
             over_accounted INTEGER NOT NULL DEFAULT 0,
+            incomplete INTEGER NOT NULL DEFAULT 0,
             skip_reason TEXT,
             computed_at TEXT NOT NULL
         )
         """
     )
+    _ensure_residual_incomplete_column(conn)
+    map_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(wanos_power_mappings)")}
+    if "phase" not in map_cols:
+        conn.execute(
+            "ALTER TABLE wanos_power_mappings "
+            "ADD COLUMN phase TEXT NOT NULL DEFAULT 'unknown'"
+        )
+    res_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(standby_residual_nightly)")}
+    for col, decl in (
+        ("house_l1_w", "REAL"),
+        ("house_l2_w", "REAL"),
+        ("house_l3_w", "REAL"),
+        ("sum_c_l1_w", "REAL"),
+        ("sum_c_l2_w", "REAL"),
+        ("sum_c_l3_w", "REAL"),
+        ("residual_l1_w", "REAL"),
+        ("residual_l2_w", "REAL"),
+        ("residual_l3_w", "REAL"),
+        ("qualified_l1", "INTEGER NOT NULL DEFAULT 0"),
+        ("qualified_l2", "INTEGER NOT NULL DEFAULT 0"),
+        ("qualified_l3", "INTEGER NOT NULL DEFAULT 0"),
+        ("over_accounted_l1", "INTEGER NOT NULL DEFAULT 0"),
+        ("over_accounted_l2", "INTEGER NOT NULL DEFAULT 0"),
+        ("over_accounted_l3", "INTEGER NOT NULL DEFAULT 0"),
+        ("incomplete_l1", "INTEGER NOT NULL DEFAULT 0"),
+        ("incomplete_l2", "INTEGER NOT NULL DEFAULT 0"),
+        ("incomplete_l3", "INTEGER NOT NULL DEFAULT 0"),
+        ("skip_reason_l1", "TEXT"),
+        ("skip_reason_l2", "TEXT"),
+        ("skip_reason_l3", "TEXT"),
+    ):
+        if col not in res_cols:
+            conn.execute(
+                "ALTER TABLE standby_residual_nightly ADD COLUMN %s %s" % (col, decl)
+            )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS standby_circuit_meta (
@@ -141,19 +189,23 @@ def mapped_meters(conn: sqlite3.Connection) -> List[Dict[str, object]]:
     ensure_schema(conn)
     rows = conn.execute(
         """
-        SELECT entity_id, display_name, show_dashboard, use_standby
+        SELECT entity_id, display_name, show_dashboard, use_standby, phase
         FROM wanos_power_mappings
         ORDER BY id ASC
         """
     ).fetchall()
     out: List[Dict[str, object]] = []
     for r in rows:
+        phase = str(r[4] or "unknown").strip().lower()
+        if phase not in ("l1", "l2", "l3", "3-phase", "unknown"):
+            phase = "unknown"
         out.append(
             {
                 "entity_id": str(r[0]),
                 "display_name": str(r[1]),
                 "show_dashboard": int(r[2]),
                 "use_standby": int(r[3]),
+                "phase": phase,
             }
         )
     return out
@@ -255,11 +307,25 @@ def pull_hires_nights(
     return True, "pulled"
 
 
+def split_equal_three(median_w: float) -> Tuple[int, int, int]:
+    """G4: largest-remainder equal split so L1+L2+L3 equals rounded median."""
+    n = int(round(float(median_w)))
+    sign = 1 if n >= 0 else -1
+    a = abs(n)
+    base = a // 3
+    rem = a % 3
+    parts = [base, base, base]
+    for i in range(rem):
+        parts[i] += 1
+    return sign * parts[0], sign * parts[1], sign * parts[2]
+
+
 def recompute_residual(conn: sqlite3.Connection, days_back: int = 60) -> int:
     """Rebuild residual rows from house standby_nightly + current standby flags."""
     ensure_schema(conn)
     standby_nightly.ensure_schema(conn)
     meters = [m for m in mapped_meters(conn) if int(m["use_standby"]) == 1]
+    unknown_phase = any(str(m.get("phase") or "unknown") == "unknown" for m in meters)
     today = datetime.now().date()
     written = 0
     for i in range(days_back + 1):
@@ -267,7 +333,10 @@ def recompute_residual(conn: sqlite3.Connection, days_back: int = 60) -> int:
         night_s = night.isoformat()
         house = conn.execute(
             """
-            SELECT median_w, qualified, outlier_dropped
+            SELECT median_w, qualified, outlier_dropped,
+                   median_l1_w, median_l2_w, median_l3_w,
+                   qualified_l1, qualified_l2, qualified_l3,
+                   outlier_dropped_l1, outlier_dropped_l2, outlier_dropped_l3
             FROM standby_nightly WHERE night_date = ?
             """,
             (night_s,),
@@ -284,12 +353,16 @@ def recompute_residual(conn: sqlite3.Connection, days_back: int = 60) -> int:
         residual: Optional[float] = None
         over = 0
         qualified = 0
+        incomplete = 0
+        meter_rows: List[Tuple[Dict[str, object], Optional[float], bool]] = []
         if skip is None:
             if not meters:
                 skip = "no standby meters"
             else:
+                # W4b: sum only qualified meters; thin meters do not drop the night.
                 total = 0.0
-                missing = False
+                ok_n = 0
+                thin = False
                 for meter in meters:
                     row = conn.execute(
                         """
@@ -298,31 +371,135 @@ def recompute_residual(conn: sqlite3.Connection, days_back: int = 60) -> int:
                         """,
                         (night_s, str(meter["entity_id"])),
                     ).fetchone()
-                    if row is None or int(row[1]) != 1 or row[0] is None:
-                        missing = True
-                        break
-                    total += float(row[0])
-                if missing:
-                    skip = "circuit coverage"
+                    ok = not (row is None or int(row[1]) != 1 or row[0] is None)
+                    med = float(row[0]) if ok and row is not None else None
+                    meter_rows.append((meter, med, ok))
+                    if not ok:
+                        thin = True
+                        continue
+                    total += float(med)
+                    ok_n += 1
+                if ok_n == 0:
+                    skip = "no qualified circuits"
                 else:
                     sum_c = total
                     residual = float(house_med) - total
                     over = 1 if total > float(house_med) else 0
                     qualified = 1
+                    incomplete = 1 if thin else 0
+        if not meter_rows and meters:
+            for meter in meters:
+                row = conn.execute(
+                    """
+                    SELECT median_w, qualified FROM standby_circuit_nightly
+                    WHERE night_date = ? AND entity_id = ?
+                    """,
+                    (night_s, str(meter["entity_id"])),
+                ).fetchone()
+                ok = not (row is None or int(row[1]) != 1 or row[0] is None)
+                med = float(row[0]) if ok and row is not None else None
+                meter_rows.append((meter, med, ok))
+        phase_out: Dict[str, object] = {}
+        for idx, key in enumerate(("l1", "l2", "l3")):
+            phase_out["house_%s_w" % key] = None
+            phase_out["sum_c_%s_w" % key] = None
+            phase_out["residual_%s_w" % key] = None
+            phase_out["qualified_%s" % key] = 0
+            phase_out["over_accounted_%s" % key] = 0
+            phase_out["incomplete_%s" % key] = 0
+            phase_out["skip_reason_%s" % key] = None
+            if house is None:
+                phase_out["skip_reason_%s" % key] = "no house night"
+                continue
+            h_med = house[3 + idx]
+            h_qual = int(house[6 + idx] or 0)
+            h_out = int(house[9 + idx] or 0)
+            phase_out["house_%s_w" % key] = float(h_med) if h_med is not None else None
+            if h_qual != 1 or h_out == 1 or h_med is None:
+                phase_out["skip_reason_%s" % key] = "house phase not kept"
+                continue
+            if not meters:
+                phase_out["skip_reason_%s" % key] = "no standby meters"
+                continue
+            p_sum = 0.0
+            p_ok = 0
+            p_thin = False
+            assigned = False
+            for meter, med, ok in meter_rows:
+                phase = str(meter.get("phase") or "unknown")
+                if phase == "unknown":
+                    continue
+                share: Optional[float] = None
+                if phase == key:
+                    assigned = True
+                    share = med
+                elif phase == "3-phase" and med is not None:
+                    assigned = True
+                    parts = split_equal_three(med)
+                    share = float(parts[idx])
+                elif phase == "3-phase":
+                    assigned = True
+                    share = None
+                else:
+                    continue
+                if not ok or share is None:
+                    p_thin = True
+                    continue
+                p_sum += float(share)
+                p_ok += 1
+            # No meter on this phase: residual is the house phase load.
+            # Assigned meters that all stayed thin: skip, same as total K5.
+            if assigned and p_ok == 0:
+                phase_out["skip_reason_%s" % key] = "no qualified circuits"
+                continue
+            phase_out["sum_c_%s_w" % key] = p_sum
+            phase_out["residual_%s_w" % key] = float(h_med) - p_sum
+            phase_out["qualified_%s" % key] = 1
+            phase_out["over_accounted_%s" % key] = 1 if p_sum > float(h_med) else 0
+            phase_out["incomplete_%s" % key] = 1 if (p_thin or unknown_phase) else 0
         conn.execute(
             """
             INSERT INTO standby_residual_nightly (
                 night_date, house_median_w, sum_c_w, residual_w,
-                qualified, over_accounted, skip_reason, computed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                qualified, over_accounted, incomplete, skip_reason, computed_at,
+                house_l1_w, house_l2_w, house_l3_w,
+                sum_c_l1_w, sum_c_l2_w, sum_c_l3_w,
+                residual_l1_w, residual_l2_w, residual_l3_w,
+                qualified_l1, qualified_l2, qualified_l3,
+                over_accounted_l1, over_accounted_l2, over_accounted_l3,
+                incomplete_l1, incomplete_l2, incomplete_l3,
+                skip_reason_l1, skip_reason_l2, skip_reason_l3
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(night_date) DO UPDATE SET
                 house_median_w = excluded.house_median_w,
                 sum_c_w = excluded.sum_c_w,
                 residual_w = excluded.residual_w,
                 qualified = excluded.qualified,
                 over_accounted = excluded.over_accounted,
+                incomplete = excluded.incomplete,
                 skip_reason = excluded.skip_reason,
-                computed_at = excluded.computed_at
+                computed_at = excluded.computed_at,
+                house_l1_w = excluded.house_l1_w,
+                house_l2_w = excluded.house_l2_w,
+                house_l3_w = excluded.house_l3_w,
+                sum_c_l1_w = excluded.sum_c_l1_w,
+                sum_c_l2_w = excluded.sum_c_l2_w,
+                sum_c_l3_w = excluded.sum_c_l3_w,
+                residual_l1_w = excluded.residual_l1_w,
+                residual_l2_w = excluded.residual_l2_w,
+                residual_l3_w = excluded.residual_l3_w,
+                qualified_l1 = excluded.qualified_l1,
+                qualified_l2 = excluded.qualified_l2,
+                qualified_l3 = excluded.qualified_l3,
+                over_accounted_l1 = excluded.over_accounted_l1,
+                over_accounted_l2 = excluded.over_accounted_l2,
+                over_accounted_l3 = excluded.over_accounted_l3,
+                incomplete_l1 = excluded.incomplete_l1,
+                incomplete_l2 = excluded.incomplete_l2,
+                incomplete_l3 = excluded.incomplete_l3,
+                skip_reason_l1 = excluded.skip_reason_l1,
+                skip_reason_l2 = excluded.skip_reason_l2,
+                skip_reason_l3 = excluded.skip_reason_l3
             """,
             (
                 night_s,
@@ -331,8 +508,30 @@ def recompute_residual(conn: sqlite3.Connection, days_back: int = 60) -> int:
                 residual,
                 qualified,
                 over,
+                incomplete,
                 skip,
                 _now_s(),
+                phase_out["house_l1_w"],
+                phase_out["house_l2_w"],
+                phase_out["house_l3_w"],
+                phase_out["sum_c_l1_w"],
+                phase_out["sum_c_l2_w"],
+                phase_out["sum_c_l3_w"],
+                phase_out["residual_l1_w"],
+                phase_out["residual_l2_w"],
+                phase_out["residual_l3_w"],
+                phase_out["qualified_l1"],
+                phase_out["qualified_l2"],
+                phase_out["qualified_l3"],
+                phase_out["over_accounted_l1"],
+                phase_out["over_accounted_l2"],
+                phase_out["over_accounted_l3"],
+                phase_out["incomplete_l1"],
+                phase_out["incomplete_l2"],
+                phase_out["incomplete_l3"],
+                phase_out["skip_reason_l1"],
+                phase_out["skip_reason_l2"],
+                phase_out["skip_reason_l3"],
             ),
         )
         written += 1
@@ -342,6 +541,7 @@ def recompute_residual(conn: sqlite3.Connection, days_back: int = 60) -> int:
 def run_daily_step(conn: sqlite3.Connection, step: Optional[int] = None) -> None:
     """After A34 house nights: pull G28 if WanOS active, then residual."""
     prefix = "[%s] " % step if step is not None else ""
+    t0 = time.time()
     ensure_schema(conn)
     settings = site_config.load_settings(conn)
     filled = (settings.get("wanos_ip") or "").strip() != "" and (
@@ -352,21 +552,36 @@ def run_daily_step(conn: sqlite3.Connection, step: Optional[int] = None) -> None
     if not filled:
         recompute_residual(conn)
         conn.commit()
-        print("%sStandby circuits: WanOS not configured; residual recomputed." % prefix)
+        elapsed = time.time() - t0
+        print(
+            "%sStandby circuits: WanOS not configured; residual recomputed. (%.1fs)"
+            % (prefix, elapsed)
+        )
         return
     if not active:
         _set_meta(conn, False, "WanOS bridge inactive")
         recompute_residual(conn)
         conn.commit()
-        print("%sStandby circuits: WanOS inactive; residual recomputed from store." % prefix)
+        elapsed = time.time() - t0
+        print(
+            "%sStandby circuits: WanOS inactive; residual recomputed from store. (%.1fs)"
+            % (prefix, elapsed)
+        )
         return
     ok, msg = pull_hires_nights(conn, settings)
     recompute_residual(conn)
     conn.commit()
+    elapsed = time.time() - t0
     if ok:
-        print("%sStandby circuits: %s; residual recomputed." % (prefix, msg))
+        print(
+            "%sStandby circuits: %s; residual recomputed. (%.1fs)"
+            % (prefix, msg, elapsed)
+        )
     else:
-        print("%sStandby circuits: pull failed (%s); residual from last store." % (prefix, msg))
+        print(
+            "%sStandby circuits: pull failed (%s); residual from last store. (%.1fs)"
+            % (prefix, msg, elapsed)
+        )
 
 
 def purge_derived(conn: sqlite3.Connection) -> None:

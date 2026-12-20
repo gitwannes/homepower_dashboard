@@ -307,6 +307,29 @@ def local_span(conn: sqlite3.Connection, days_back: int) -> Tuple[str, str]:
     return str(row[0]), str(row[1])
 
 
+def timestamp_span_where(
+    day_lo: Optional[str],
+    day_hi: Optional[str],
+    col: str = "timestamp",
+) -> Tuple[str, List[str]]:
+    """Inclusive local calendar span as timestamp bounds so a timestamp index can apply.
+
+    day_lo / day_hi are YYYY-MM-DD. Bounds are [day_lo 00:00:00, day_after_hi 00:00:00).
+    """
+    where = "1 = 1"
+    params: List[str] = []
+    if day_lo is not None:
+        where += " AND " + col + " >= ?"
+        params.append(day_lo + " 00:00:00")
+    if day_hi is not None:
+        nxt = (datetime.strptime(day_hi, "%Y-%m-%d") + timedelta(days=1)).strftime(
+            "%Y-%m-%d"
+        )
+        where += " AND " + col + " < ?"
+        params.append(nxt + " 00:00:00")
+    return where, params
+
+
 class _ElecIndex:
     """Electricity kWh rows for one EAN, grouped for the backfill."""
 
@@ -422,14 +445,7 @@ def fallout_days(
     today = local_today(conn)
     out: Set[str] = set()
     if _table_exists(conn, "readings"):
-        where = "1 = 1"
-        params: List[str] = []
-        if day_lo is not None:
-            where += " AND substr(timestamp, 1, 10) >= ?"
-            params.append(day_lo)
-        if day_hi is not None:
-            where += " AND substr(timestamp, 1, 10) <= ?"
-            params.append(day_hi)
+        where, params = timestamp_span_where(day_lo, day_hi)
         brackets = conn.execute(
             f"""
             SELECT substr(timestamp, 1, 10) AS d
@@ -676,14 +692,7 @@ def prepare_day_overrides(
     for start, _occ in index.quarters:
         candidate_days.add(start[:10])
     if _table_exists(conn, "readings"):
-        where = "1 = 1"
-        params: List[str] = []
-        if day_lo is not None:
-            where += " AND substr(timestamp, 1, 10) >= ?"
-            params.append(day_lo)
-        if day_hi is not None:
-            where += " AND substr(timestamp, 1, 10) <= ?"
-            params.append(day_hi)
+        where, params = timestamp_span_where(day_lo, day_hi)
         rows = conn.execute(
             f"SELECT DISTINCT substr(timestamp, 1, 10) FROM readings WHERE {where}",
             params,

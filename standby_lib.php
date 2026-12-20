@@ -36,6 +36,45 @@ function hp_standby_ensure_schema(PDO $pdo): void
             computed_at TEXT NOT NULL
         )'
     );
+    hp_standby_ensure_nightly_phase_columns($pdo);
+}
+
+/**
+ * W4b: phase / generation columns on existing standby_nightly rows.
+ */
+function hp_standby_ensure_nightly_phase_columns(PDO $pdo): void
+{
+    $cols = $pdo->query('PRAGMA table_info(standby_nightly)');
+    if ($cols === false) {
+        return;
+    }
+    $have = [];
+    foreach ($cols->fetchAll(PDO::FETCH_ASSOC) as $col) {
+        $have[(string)($col['name'] ?? '')] = true;
+    }
+    $extras = [
+        'generation_skip' => 'INTEGER NOT NULL DEFAULT 0',
+        'median_l1_w' => 'REAL',
+        'median_l2_w' => 'REAL',
+        'median_l3_w' => 'REAL',
+        'sample_count_l1' => 'INTEGER',
+        'sample_count_l2' => 'INTEGER',
+        'sample_count_l3' => 'INTEGER',
+        'coverage_pct_l1' => 'REAL',
+        'coverage_pct_l2' => 'REAL',
+        'coverage_pct_l3' => 'REAL',
+        'qualified_l1' => 'INTEGER NOT NULL DEFAULT 0',
+        'qualified_l2' => 'INTEGER NOT NULL DEFAULT 0',
+        'qualified_l3' => 'INTEGER NOT NULL DEFAULT 0',
+        'outlier_dropped_l1' => 'INTEGER NOT NULL DEFAULT 0',
+        'outlier_dropped_l2' => 'INTEGER NOT NULL DEFAULT 0',
+        'outlier_dropped_l3' => 'INTEGER NOT NULL DEFAULT 0',
+    ];
+    foreach ($extras as $name => $decl) {
+        if (!isset($have[$name])) {
+            $pdo->exec('ALTER TABLE standby_nightly ADD COLUMN ' . $name . ' ' . $decl);
+        }
+    }
 }
 
 /**
@@ -70,7 +109,10 @@ function hp_standby_fetch_nights(PDO $pdo, int $limit = 40): array
     $stmt = $pdo->query(
         'SELECT night_date, median_w, sample_count, expected_count, coverage_pct,
                 qualified, h_min_w, h_p25_w, h_p75_w, h_max_w,
-                outlier_dropped, computed_at
+                outlier_dropped, computed_at, generation_skip,
+                median_l1_w, median_l2_w, median_l3_w,
+                qualified_l1, qualified_l2, qualified_l3,
+                outlier_dropped_l1, outlier_dropped_l2, outlier_dropped_l3
          FROM standby_nightly
          ORDER BY night_date DESC
          LIMIT ' . (int)$limit
@@ -237,10 +279,13 @@ function hp_standby_ensure_circuit_schema(PDO $pdo): void
             residual_w REAL,
             qualified INTEGER NOT NULL,
             over_accounted INTEGER NOT NULL DEFAULT 0,
+            incomplete INTEGER NOT NULL DEFAULT 0,
             skip_reason TEXT,
             computed_at TEXT NOT NULL
         )'
     );
+    hp_standby_ensure_residual_incomplete_column($pdo);
+    hp_standby_ensure_residual_phase_columns($pdo);
     $pdo->exec(
         'CREATE TABLE IF NOT EXISTS standby_circuit_meta (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -250,6 +295,68 @@ function hp_standby_ensure_circuit_schema(PDO $pdo): void
         )'
     );
     $pdo->exec('INSERT OR IGNORE INTO standby_circuit_meta (id, last_pull_ok) VALUES (1, 0)');
+}
+
+/**
+ * W4b: existing DBs created before the incomplete flag.
+ */
+function hp_standby_ensure_residual_incomplete_column(PDO $pdo): void
+{
+    $cols = $pdo->query('PRAGMA table_info(standby_residual_nightly)');
+    if ($cols === false) {
+        return;
+    }
+    foreach ($cols->fetchAll(PDO::FETCH_ASSOC) as $col) {
+        if ((string)($col['name'] ?? '') === 'incomplete') {
+            return;
+        }
+    }
+    $pdo->exec(
+        'ALTER TABLE standby_residual_nightly ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0'
+    );
+}
+
+/**
+ * W4b: per-phase residual columns.
+ */
+function hp_standby_ensure_residual_phase_columns(PDO $pdo): void
+{
+    $cols = $pdo->query('PRAGMA table_info(standby_residual_nightly)');
+    if ($cols === false) {
+        return;
+    }
+    $have = [];
+    foreach ($cols->fetchAll(PDO::FETCH_ASSOC) as $col) {
+        $have[(string)($col['name'] ?? '')] = true;
+    }
+    $extras = [
+        'house_l1_w' => 'REAL',
+        'house_l2_w' => 'REAL',
+        'house_l3_w' => 'REAL',
+        'sum_c_l1_w' => 'REAL',
+        'sum_c_l2_w' => 'REAL',
+        'sum_c_l3_w' => 'REAL',
+        'residual_l1_w' => 'REAL',
+        'residual_l2_w' => 'REAL',
+        'residual_l3_w' => 'REAL',
+        'qualified_l1' => 'INTEGER NOT NULL DEFAULT 0',
+        'qualified_l2' => 'INTEGER NOT NULL DEFAULT 0',
+        'qualified_l3' => 'INTEGER NOT NULL DEFAULT 0',
+        'over_accounted_l1' => 'INTEGER NOT NULL DEFAULT 0',
+        'over_accounted_l2' => 'INTEGER NOT NULL DEFAULT 0',
+        'over_accounted_l3' => 'INTEGER NOT NULL DEFAULT 0',
+        'incomplete_l1' => 'INTEGER NOT NULL DEFAULT 0',
+        'incomplete_l2' => 'INTEGER NOT NULL DEFAULT 0',
+        'incomplete_l3' => 'INTEGER NOT NULL DEFAULT 0',
+        'skip_reason_l1' => 'TEXT',
+        'skip_reason_l2' => 'TEXT',
+        'skip_reason_l3' => 'TEXT',
+    ];
+    foreach ($extras as $name => $decl) {
+        if (!isset($have[$name])) {
+            $pdo->exec('ALTER TABLE standby_residual_nightly ADD COLUMN ' . $name . ' ' . $decl);
+        }
+    }
 }
 
 /**
@@ -270,14 +377,15 @@ function hp_standby_recompute_residual(PDO $pdo, int $daysBack = 60): void
     $ins = $pdo->prepare(
         'INSERT INTO standby_residual_nightly (
             night_date, house_median_w, sum_c_w, residual_w,
-            qualified, over_accounted, skip_reason, computed_at
-        ) VALUES (:d, :h, :s, :r, :q, :o, :k, :c)
+            qualified, over_accounted, incomplete, skip_reason, computed_at
+        ) VALUES (:d, :h, :s, :r, :q, :o, :i, :k, :c)
         ON CONFLICT(night_date) DO UPDATE SET
             house_median_w = excluded.house_median_w,
             sum_c_w = excluded.sum_c_w,
             residual_w = excluded.residual_w,
             qualified = excluded.qualified,
             over_accounted = excluded.over_accounted,
+            incomplete = excluded.incomplete,
             skip_reason = excluded.skip_reason,
             computed_at = excluded.computed_at'
     );
@@ -305,12 +413,15 @@ function hp_standby_recompute_residual(PDO $pdo, int $daysBack = 60): void
         $residual = null;
         $over = 0;
         $qual = 0;
+        $incomplete = 0;
         if ($skip === null) {
             if ($meters === []) {
                 $skip = 'no standby meters';
             } else {
+                // W4b: sum only qualified meters; thin meters do not drop the night.
                 $total = 0.0;
-                $missing = false;
+                $okN = 0;
+                $thin = false;
                 $cStmt = $pdo->prepare(
                     'SELECT median_w, qualified FROM standby_circuit_nightly
                      WHERE night_date = :d AND entity_id = :e'
@@ -319,18 +430,20 @@ function hp_standby_recompute_residual(PDO $pdo, int $daysBack = 60): void
                     $cStmt->execute([':d' => $nightS, ':e' => (string)$meter['entity_id']]);
                     $row = $cStmt->fetch(PDO::FETCH_ASSOC);
                     if (!is_array($row) || (int)$row['qualified'] !== 1 || $row['median_w'] === null) {
-                        $missing = true;
-                        break;
+                        $thin = true;
+                        continue;
                     }
                     $total += (float)$row['median_w'];
+                    $okN++;
                 }
-                if ($missing) {
-                    $skip = 'circuit coverage';
+                if ($okN === 0) {
+                    $skip = 'no qualified circuits';
                 } else {
                     $sumC = $total;
                     $residual = (float)$houseMed - $total;
                     $over = ($total > (float)$houseMed) ? 1 : 0;
                     $qual = 1;
+                    $incomplete = $thin ? 1 : 0;
                 }
             }
         }
@@ -341,6 +454,7 @@ function hp_standby_recompute_residual(PDO $pdo, int $daysBack = 60): void
             ':r' => $residual,
             ':q' => $qual,
             ':o' => $over,
+            ':i' => $incomplete,
             ':k' => $skip,
             ':c' => $now,
         ]);
@@ -365,7 +479,12 @@ function hp_standby_fetch_residual_nights(PDO $pdo, int $limit = 40): array
 {
     hp_standby_ensure_circuit_schema($pdo);
     $stmt = $pdo->query(
-        'SELECT night_date, house_median_w, sum_c_w, residual_w, qualified, over_accounted, skip_reason, computed_at
+        'SELECT night_date, house_median_w, sum_c_w, residual_w, qualified, over_accounted, incomplete, skip_reason, computed_at,
+                residual_l1_w, residual_l2_w, residual_l3_w,
+                qualified_l1, qualified_l2, qualified_l3,
+                over_accounted_l1, over_accounted_l2, over_accounted_l3,
+                incomplete_l1, incomplete_l2, incomplete_l3,
+                skip_reason_l1, skip_reason_l2, skip_reason_l3
          FROM standby_residual_nightly
          ORDER BY night_date DESC
          LIMIT ' . (int)$limit
@@ -383,11 +502,12 @@ function hp_standby_fetch_residual_nights(PDO $pdo, int $limit = 40): array
  * Residual headline from qualified residual nights (newest first).
  *
  * @param list<array<string, mixed>> $rows
- * @return array{kept_n: int, need_k: int, trusted: bool, s_w: ?float, s_w_raw: ?float, over: bool}
+ * @return array{kept_n: int, need_k: int, trusted: bool, s_w: ?float, s_w_raw: ?float, over: bool, incomplete: bool}
  */
 function hp_standby_residual_baseline(array $rows): array
 {
     $kept = [];
+    $incomplete = false;
     foreach ($rows as $row) {
         if ((int)($row['qualified'] ?? 0) !== 1) {
             continue;
@@ -396,6 +516,9 @@ function hp_standby_residual_baseline(array $rows): array
             continue;
         }
         $kept[] = (float)$row['residual_w'];
+        if (count($kept) <= HP_STANDBY_ROLLING_N && (int)($row['incomplete'] ?? 0) === 1) {
+            $incomplete = true;
+        }
     }
     $n = count($kept);
     $used = array_slice($kept, 0, HP_STANDBY_ROLLING_N);
@@ -410,6 +533,7 @@ function hp_standby_residual_baseline(array $rows): array
         's_w' => $s !== null ? round($s) : null,
         's_w_raw' => $s,
         'over' => ($s !== null && $s < 0.0),
+        'incomplete' => $incomplete,
     ];
 }
 
@@ -422,7 +546,7 @@ function hp_standby_circuit_rows_for_night(PDO $pdo, string $nightDate): array
 {
     hp_standby_ensure_circuit_schema($pdo);
     $stmt = $pdo->prepare(
-        'SELECT m.entity_id, m.display_name, c.median_w, c.sample_count, c.coverage_pct, c.qualified
+        'SELECT m.entity_id, m.display_name, m.phase, c.median_w, c.sample_count, c.coverage_pct, c.qualified
          FROM wanos_power_mappings m
          LEFT JOIN standby_circuit_nightly c
            ON c.entity_id = m.entity_id AND c.night_date = :d

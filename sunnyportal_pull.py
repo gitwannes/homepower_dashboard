@@ -804,18 +804,29 @@ def print_stitch_summary(
     result: Dict[str, object],
     span_label: str = "",
     step: Optional[int] = None,
+    duration_s: Optional[float] = None,
+    force: bool = False,
 ) -> None:
     """ASCII console summary after a sunnyportal -> history_5min merge.
 
-    Silent when staging is empty (nothing to empty-fill). Optional step prefixes
-    the first line as '-> N: ...' for -daily numbering.
+    Silent when staging is empty unless force=True (-daily always prints step 2).
+    Optional step prefixes the first line as '-> N: ...'. duration_s appends elapsed.
     """
     staging_rows = int(result.get("staging_rows", 0) or 0)
     written = int(result.get("written", 0) or 0)
+    time_sfx = f" ({duration_s:.1f}s)" if duration_s is not None else ""
     if staging_rows == 0 and written == 0:
+        if not force:
+            return
+        suffix = f" ({span_label})" if span_label else ""
+        empty = f"sunnyportal -> history_5min{suffix}; staging empty"
+        if step is not None:
+            print(f"-> {step}: {empty}{time_sfx}")
+        else:
+            print(f"{empty}{time_sfx}")
         return
     suffix = f" ({span_label})" if span_label else ""
-    title = f"sunnyportal -> history_5min{suffix}"
+    title = f"sunnyportal -> history_5min{suffix}{time_sfx}"
     if step is not None:
         print(f"-> {step}: {title}")
     else:
