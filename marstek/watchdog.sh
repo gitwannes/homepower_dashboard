@@ -48,11 +48,13 @@
 
 set -euo pipefail
 
-# B2f.7: stdout (DSM mail/console) AND poller.log, both with the source tag.
+# B2f.7: stdout (DSM mail/console) AND poller.log. Both carry a timestamp; poller.log
+# also carries the source tag. Console keeps the [marstek-watchdog] prefix.
 log() {
-    local line
-    line="$(date '+%Y-%m-%d %H:%M:%S') [watchdog src=${SRC}] $*"
-    echo "[marstek-watchdog] $*"
+    local ts line
+    ts="$(date '+%Y-%m-%d %H:%M:%S')"
+    line="${ts} [watchdog src=${SRC}] $*"
+    echo "${ts} [marstek-watchdog] $*"
     { echo "${line}" >> "${LOG_FILE}"; } 2>/dev/null || true
 }
 
@@ -179,7 +181,7 @@ _WD_RUN_T0="$(_now_ms)"
 # captured by $(...); mixing vlog into stdout caused false orphan sweeps / SIGKILL errors.
 vlog() {
     [[ "${VERBOSE}" -eq 1 ]] || return 0
-    echo "[marstek-watchdog] verbose: $*" >&2
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [marstek-watchdog] verbose: $*" >&2
 }
 
 # Print elapsed ms for label since t0 (from _now_ms). Safe to nest: pass saved t0.
@@ -677,28 +679,31 @@ cmd_status() {
         proc_state="stale_lock"
     fi
 
-    echo "marstek_ip=${marstek_ip:-<empty>}"
-    echo "proc=${proc_state}"
-    echo "lock_file=${LOCK_FILE}"
-    echo "lock_pid=${lock_pid:-<none>}"
-    echo "orphan_pids=${orphan_pids:-<none>}"
-    echo "all_pids=${all_pids:-<none>}"
-    echo "heartbeat_file=${HEARTBEAT_FILE}"
+    # status runs without -v; timestamp every line so non-verbose console matches poller.log.
+    local ts
+    ts="$(date '+%Y-%m-%d %H:%M:%S')"
+    echo "${ts} marstek_ip=${marstek_ip:-<empty>}"
+    echo "${ts} proc=${proc_state}"
+    echo "${ts} lock_file=${LOCK_FILE}"
+    echo "${ts} lock_pid=${lock_pid:-<none>}"
+    echo "${ts} orphan_pids=${orphan_pids:-<none>}"
+    echo "${ts} all_pids=${all_pids:-<none>}"
+    echo "${ts} heartbeat_file=${HEARTBEAT_FILE}"
     if [[ "${hb_ts}" -gt 0 ]]; then
-        echo "heartbeat_ts=${hb_ts}"
-        echo "heartbeat_age_s=${hb_age}"
+        echo "${ts} heartbeat_ts=${hb_ts}"
+        echo "${ts} heartbeat_age_s=${hb_age}"
     else
-        echo "heartbeat_ts=<none>"
-        echo "heartbeat_age_s=<n/a>"
+        echo "${ts} heartbeat_ts=<none>"
+        echo "${ts} heartbeat_age_s=<n/a>"
     fi
-    echo "last_restart_ts=${last_ts:-<none>}"
-    echo "last_restart_reason=${last_reason:-<none>}"
+    echo "${ts} last_restart_ts=${last_ts:-<none>}"
+    echo "${ts} last_restart_reason=${last_reason:-<none>}"
     if [[ -n "${marstek_ip}" && "${proc_state}" == "running" && "${hb_ts}" -gt 0 && "${hb_age}" -le "${STALE_SEC}" ]]; then
-        echo "health=ok"
+        echo "${ts} health=ok"
     elif [[ -z "${marstek_ip}" ]]; then
-        echo "health=disabled_no_ip"
+        echo "${ts} health=disabled_no_ip"
     else
-        echo "health=not_ok"
+        echo "${ts} health=not_ok"
     fi
     vtotal
 }

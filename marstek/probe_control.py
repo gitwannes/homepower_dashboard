@@ -104,8 +104,10 @@ DISCHARGE_HEARTBEAT_STALE_S = 30.0
 
 
 def _log(msg: str) -> None:
-    """ASCII-safe console line."""
-    print(msg.encode("ascii", "replace").decode("ascii"), flush=True)
+    """ASCII-safe console line, prefixed with a local timestamp like poller.log."""
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"{stamp} {msg}"
+    print(line.encode("ascii", "replace").decode("ascii"), flush=True)
 
 
 def _poller_seems_running() -> Tuple[bool, str]:

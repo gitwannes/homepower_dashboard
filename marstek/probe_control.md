@@ -19,13 +19,11 @@ Operator tool (B2a). Kept for re-validation, register smoke, and fail-safe check
 
 ## Hard rules
 
-1. **Stop the poller first** — single Modbus owner only:
+1. **Pause the poller first** — single Modbus owner only. `pause` stops the poller and blocks the DSM `ensure` Task until expiry or `resume`. Do not disable the Task.
    ```bash
-   /volume1/web/marstek/watchdog.sh stop
+   /volume1/web/marstek/watchdog.sh pause 8
    ```
-2. **Disable the Synology Task Scheduler job** that runs `watchdog.sh ensure` (normally every **1 minute** on the NAS).  
-   If that Task stays enabled, `ensure` will see a missing/stale poller and **start it again** while you are probing — two Modbus clients, flaky reads/writes, and a fight over force-charge.  
-   Re-enable the Task only after you have finished probing, run `revert` if needed, and started the poller cleanly.
+2. After the probe, `./watchdog.sh resume`. `ensure` restarts the poller within about one minute.
 3. Do **not** run this while B2b product force-charge is active on the live poller.
 4. Venus **keeps force-charging** if this process dies without `revert` (Q1.3). Always run `revert` (or confirm Self Consumption in the Marstek app) before restarting the poller after a failed/killed charge.
 5. Prefer `/volume1/web/run_python.sh` on Synology (not bare `python3`).
@@ -71,17 +69,17 @@ Forced discharge with a house-load cap and an export guard. Acceptance export gu
 - Normal end: ramp to 0 W, then revert.
 - Revert verifies readback: `42010=0`, `42021=0`, `42000=0x55BB`, `43000=1`. The forced-state record is cleared only after that readback matches. If it does not, the record stays for the watchdog failsafe.
 - Exit codes: 0 pass; 1 abort or revert not verified; 2 refused before any write.
-- Liveness: the probe rewrites `marstek/probe_discharge.heartbeat` every tick and removes it after the revert. During a pause, the watchdog reverts forced discharge only when that file is missing or older than 30 s, so a live probe is never reverted underneath. If the probe dies (kill -9, dropped SSH), the watchdog reverts within about 90 s instead of at pause expiry. Not yet tested on the NAS.
+- Liveness: the probe rewrites `marstek/probe_discharge.heartbeat` every tick and removes it after the revert. During a pause, the watchdog reverts forced discharge only when that file is missing or older than 30 s, so a live probe is never reverted underneath. If the probe dies (kill -9, dropped SSH), the watchdog reverts within about 90 s instead of at pause expiry. After a successful failsafe clear, `failsafe_revert.py` also removes a leftover heartbeat. Console lines from the probe and from `watchdog.sh` (`log`, `vlog`, and `status`) start with a `YYYY-MM-DD HH:MM:SS` timestamp.
 - Guard trips on single samples (no debounce). Known limit: an export swing after arming trips the guard, it is not prevented.
 
 ## After probing
 
 ```bash
-/volume1/web/marstek/watchdog.sh start
+/volume1/web/marstek/watchdog.sh resume
 /volume1/web/marstek/watchdog.sh status
 ```
 
-Re-enable the DSM **watchdog ensure** Task. Confirm health=ok and Marstek app / `/marstek` show Self Consumption (not stuck force-charge).
+Leave the DSM **watchdog ensure** Task enabled. Confirm health=ok and Marstek app / `/marstek` show Self Consumption (not stuck force-charge).
 
 ## Live lock (be90, 2026-12-06)
 

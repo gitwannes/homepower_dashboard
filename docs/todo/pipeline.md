@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-22 (**H8** Done; **A36** Sequence #1)
+**Last updated:** 2026-12-22 (**B2f** Done; **A36** Sequence #1; **B2e** unblocked)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -101,14 +101,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **W4b** | bugfix: residual nights stay counted when a standby meter is thin; fold Nightly medians + Circuits; per-phase standby/residual; store 3-phase PV W. Live Standby 2026-12-20 — **2026-12-20** — [`phaseW-wanos.md`](phaseW-wanos.md) · [`architecture.md`](../architecture.md) |
 | **W4c** | Standby 1-liners; incomplete explainers; `-daily` timestamp-range filters; readings probe indexes; Database backup file size; unknown-phase warning. DS723 `-daily` 8.6s. Smoke OK 2026-12-20 — **2026-12-20** — [`phaseW-wanos.md`](phaseW-wanos.md) · [`architecture.md`](../architecture.md) |
 | **H8** | bugfix: poller heartbeat daemon thread; watchdog start-grace; leftover heartbeat cleared after kill; no second poller while a SIGKILL survivor lives. BE90 + Sofie smoke OK 2026-12-22 — **2026-12-22** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
-
----
-
-## In progress (carry-over)
-
-| Status | Id | What remains | Dependency |
-|---|---|---|---|
-| in progress | **B2f** | Verify clean SIGTERM handling (**B2f.5**) and the discharge-case watchdog kill/revert (**B2f.6**). The high-SOC observation (**B2f.2**) remains open but is non-blocking. | May continue while **A36** starts; **B2e** waits for B2f to close. See [`phaseB-battery.md`](phaseB-battery.md). |
+| **B2f** | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death; forced-state persist; failsafe; SIGTERM; `pause`/`resume`. DS723 smokes PASS. **B2f.2** closed on operator statement that -2492 W discharge is already smoked — **2026-12-22** — [`phaseB-battery.md`](phaseB-battery.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) · [`marstek/probe_control.md`](../../marstek/probe_control.md) |
 
 ---
 
@@ -122,8 +115,8 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | 4 | open | S | **B2h** | Edit / refine Charge cycles table filters (`/marstek`) | [`phaseB-battery.md`](phaseB-battery.md) |
 | 5 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
  
-**Next kickoff:** **A36** (#1). Sequence numbers govern kickoff order; the already-started **B2f** is the sole carry-over exception above. **B2e** cannot start until B2f closes.
-**Note:** Done **B2a**–**B2d**. Unfinished letter B: **B2h**, **B2e**, **B2f** (in progress), **B2g**. Historical: operator "B3"/"B4" (2026-12-09) → **B2f**/**B2g**; **B4** Done as pack RTE.
+**Next kickoff:** **A36** (#1). Sequence numbers govern kickoff order. **B2e** is unblocked.
+**Note:** Done **B2a**–**B2d** and **B2f**. Unfinished letter B: **B2h**, **B2e**, **B2g**. Historical: operator "B3"/"B4" (2026-12-09) → **B2f**/**B2g**; **B4** Done as pack RTE.
 **Related:** Done **W4** ↔ WanOS **G28**. Done **W4b**. Done **W4c**. **B2g** soak / **A34** share standby statistic shape — definition SoT **A34** (21-night mean). **W3** Parallel may overlap bridge files with **W4**/**G28**; sauna/cap stays **W3**. **B2g** Sauna prep still needs **W3** cap write when that submode ships.
 
 ---
@@ -177,7 +170,7 @@ Done Ops stay in **Done** only.
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
 | **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A34** Done; **A35** Parallel open; **A36** Sequence #1) |
-| **B** | Marstek battery: B1–B1d / **B2a**–**B2d** / **B4**–**B6** / **B99** Done; **B2h**, **B2e**, **B2f**, **B2g** open; Future roadmap unlettered | [`phaseB-battery.md`](phaseB-battery.md) |
+| **B** | Marstek battery: B1–B1d / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** Done; **B2h**, **B2e**, **B2g** open; Future roadmap unlettered | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done; detail archived) | [`phaseP-portals.md`](_archive/phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** / **W4** / **W4b** / **W4c** Done; **W1** Sequence #6; **W3** Parallel) | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | **H** | Operational & Settings hardening (**H1**–**H5** / **H8** Done; **H6** / **H7** Parallel) | [`phaseH-hardening.md`](phaseH-hardening.md) |
