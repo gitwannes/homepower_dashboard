@@ -3,7 +3,7 @@
 
 Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Delivery backlog: [`todo/pipeline.md`](todo/pipeline.md).
 
-**Last checked:** 2026-12-20 (W4c Done: Standby copy, timestamp-range daily filters, probe indexes)
+**Last checked:** 2026-12-22 (H8 Done: poller heartbeat thread; watchdog does not start a second poller while a SIGKILL survivor lives)
 
 ---
 

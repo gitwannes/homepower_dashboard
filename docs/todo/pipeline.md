@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-20 (**W4c** Done; **A36** Sequence #1; Fluvius `-daily` speed Future roadmap, only if required)
+**Last updated:** 2026-12-22 (**H8** Done; **A36** Sequence #1)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -99,6 +99,7 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 | **W4** | Standby phase 2: WanOS power-meter catalog + accounted circuits + unknown residual. Cross-repo WanOS **G28**. DS723 smoke 2026-12-18 (`-daily` pull ok; residual page) — **2026-12-18** — [`phaseW-wanos.md`](phaseW-wanos.md) · [`architecture.md`](../architecture.md) · WanOS `docs/integration_power_bridge.md` |
 | **W4b** | bugfix: residual nights stay counted when a standby meter is thin; fold Nightly medians + Circuits; per-phase standby/residual; store 3-phase PV W. Live Standby 2026-12-20 — **2026-12-20** — [`phaseW-wanos.md`](phaseW-wanos.md) · [`architecture.md`](../architecture.md) |
 | **W4c** | Standby 1-liners; incomplete explainers; `-daily` timestamp-range filters; readings probe indexes; Database backup file size; unknown-phase warning. DS723 `-daily` 8.6s. Smoke OK 2026-12-20 — **2026-12-20** — [`phaseW-wanos.md`](phaseW-wanos.md) · [`architecture.md`](../architecture.md) |
+| **H8** | bugfix: poller heartbeat daemon thread; watchdog start-grace; leftover heartbeat cleared after kill; no second poller while a SIGKILL survivor lives. BE90 + Sofie smoke OK 2026-12-22 — **2026-12-22** — [`phaseH-hardening.md`](phaseH-hardening.md) · [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) |
 
 ---
 
@@ -169,4 +170,4 @@ Done Ops stay in **Done** only.
 | **B** | Marstek battery: B1–B1d / **B2a**–**B2d** / **B4**–**B6** / **B99** Done; **B2h**, **B2e**, **B2f**, **B2g** open; Future roadmap unlettered | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done — move file offline when convenient) | [`phaseP-portals.md`](phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** / **W4** / **W4b** / **W4c** Done; **W1** Sequence #6; **W3** Parallel) | [`phaseW-wanos.md`](phaseW-wanos.md) |
-| **H** | Operational & Settings hardening (**H1**–**H5** Done; **H6** / **H7** Parallel) | [`phaseH-hardening.md`](phaseH-hardening.md) |
+| **H** | Operational & Settings hardening (**H1**–**H5** / **H8** Done; **H6** / **H7** Parallel) | [`phaseH-hardening.md`](phaseH-hardening.md) |

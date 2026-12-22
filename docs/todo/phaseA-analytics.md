@@ -2,7 +2,7 @@
 # Phase A (continued) â Analytics UI + plant config
 
 **Status:** **A4**-**A34** Done; **A35** Parallel open; **A36** Sequence open. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-20 (**W4c** Done; **A36** Sequence #1)  
+**Last updated:** 2026-12-22 (**H8** Done; **A36** Sequence #1)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) - `standby.php` - `standby_nightly.py` - `chart_yaxis.js` - `chart_phases_series.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
@@ -2095,7 +2095,7 @@ No product code until `kickoff A35` + `implement`.
 
 ## A36 — PV-per-phase graphs
 
-**Status:** open (Sequence #1, after **W4c** Done). Triaged 2026-12-19. Not kicked off. **W4b** Done 2026-12-20. **W4c** Done 2026-12-20.  
+**Status:** open (Sequence #1, after **H8** Done). Triaged 2026-12-19. Not kicked off. **W4b** Done 2026-12-20. **W4c** Done 2026-12-20. **H8** Done 2026-12-22.  
 **Size:** TBD at kickoff  
 **Depends on:** **W4b** storing 3-phase PV generation W on `readings` and `history_5min`.  
 **Placement:** [`pipeline.md`](pipeline.md) Sequence #1. Affinity **A** (analytics UI). Not a duplicate of **A18** / **A31** (those are grid phases).

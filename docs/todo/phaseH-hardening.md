@@ -1,8 +1,8 @@
 <!-- --- file: docs/todo/phaseH-hardening.md --- -->
 # Phase H — Operational & Settings Hardening
 
-**Status:** **H1**–**H5** Done; **H6** / **H7** Parallel open (operator reorder 2026-12-16)  
-**Last updated:** 2026-12-16 (**H6** / **H7** Sequence → Parallel)  
+**Status:** **H1**–**H5** / **H8** Done; **H6** / **H7** Parallel open  
+**Last updated:** 2026-12-22 (**H8** Done; smoke BE90 + Sofie OK)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/power-notes.md`](../power-notes.md) · `marstek/poller.py` · `marstek/watchdog.sh` · `backup/power_db_backup.sh` · `settings.php` · `find_lan_devices.py`
 
 ---
@@ -22,12 +22,29 @@ Operational reliability, configuration/probe boundary safety, error diagnostics,
 | **H3** | Done 2026-12-04 | M | bugfix: poller survive SQLite lock + file heartbeat; Ops5 weekly `marstek_raw` |
 | **H4** | Done 2026-12-04 | M | bugfix: throttle live_json 20s + Ops5 30min ceiling + timings/`-v`/log |
 | **H5** | Done 2026-12-15 | M | Settings LAN Find P1 / Marstek / WebBox; auto IP rewrite when unreachable |
+| **H8** | Done 2026-12-22 | S–M | bugfix: poller heartbeat daemon thread; watchdog start-grace; leftover heartbeat cleared; no second poller on SIGKILL survivor |
 | **H6** | open (Parallel) | TBD | Logging approach for future features (how we log across the system; not Marstek-only). Triage only; size TBD at kickoff |
 | **H7** | open (Parallel) | TBD | bugfix: index hero formula consistency (Solar + Grid - Battery = Home). Size TBD at kickoff |
 
 ---
 
 ## Verbatim inbox
+
+### 2026-12-22 — close H8
+
+> close H8
+
+**H8** closed. Smoke: BE90 + Sofie `watchdog.sh status` `health=ok`; heartbeat age 0–2 s; last restart = H8 deploy `manual_start` 2026-12-21 ~08:54. Product SoT: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md).
+
+### 2026-12-21 — H8 triage + kickoff (BE90 poller stale-heartbeat storm)
+
+> @C:\data\git\homepower_dashboard\marstek\poller.be90.log check logs for tonight, what is wrong?
+
+> triage this as bugfix phase, then kickoff
+
+**Placement (operator 2026-12-21):** **H8**. Letter **H** (Operational hardening; same family as Done **H2** / **H3** / **H4**). Sequence **#1**, ahead of **A36**. New phase, not a reopen of **H3**, not folded into **B2f**. Size TBD until locks.
+
+Related, not this phase unless kickoff folds them in: **B2f** already owns watchdog failsafe revert on poller death; overnight log also has one `shutdown: revert failed (Unexpected PDU FC=0x3)` at 06:14:29.
 
 ### 2026-12-09 — H7 triage (hero formula consistency)
 
@@ -180,3 +197,43 @@ Two minute Tasks only; no boot poller; `ensure` exit 3 on recover; `-v` timings.
 - [x] Last DoD docs audit (`close phase` 2026-12-15)  
 
 **Note:** Letter H is **not** fully Done (**H6** / **H7** still open) — keep this file in-repo until those close; do not archive the whole phase file yet.
+
+---
+
+## H8 — bugfix: BE90 poller stale-heartbeat kill loop (Done)
+
+**Status:** Done 2026-12-22  
+**Product:** [`docs/architecture.md`](../architecture.md) § Marstek observe / Watchdog · [`docs/deploy.md`](../deploy.md)
+
+### Shipped summary
+
+- Poller writes `poller.heartbeat` at lock acquire and from a daemon thread every **5 s**, so a warehouse wait cannot age the file past the **30 s** watchdog gate.
+- Watchdog: **30 s** start-grace on a young lock pid; leftover heartbeat cleared after a successful kill; no second poller while a SIGKILL survivor lives.
+- H3 sqlite soft-fail and B2f failsafe unchanged. Heartbeat **5 s** / stale **30 s** / sqlite timeout **30 s** unchanged.
+
+### Smoke (operator 2026-12-22)
+
+- BE90 + Sofie `watchdog.sh status`: `health=ok`, heartbeat age **0–2 s**, last restart = H8 `manual_start` 2026-12-21 ~08:54.
+- Overnight 2026-12-21/22 logs: no `stale_hb` storm. BE90 sqlite locked/busy soft-fails only.
+
+### Locks (operator confirmed 2026-12-21)
+
+| Id | Lock |
+|---|---|
+| **K1** | Success: poller stays up through 04:00 Ops5, including day-1 **D+M**. Watchdog kills only a poller that is actually not looping. |
+| **K2** | Fix and smoke **both** BE90 and Sofie. |
+| **K3** | In scope: stale_hb storm; SIGKILL survivors; leftover `poller.heartbeat` after `ensure` kill; 06:14 PDU revert fail; sqlite locked/busy soft-fail lines. |
+| **K4** | Keep `HEARTBEAT_SEC=5`, `STALE_SEC=30`, sqlite connect `timeout=30`. |
+| **K5** | **H8** edited `poller.py` / `watchdog.sh`. **B2f** stayed Sequence after **H8**. |
+| **K6** | Locked without Sofie overnight log and without `power_db_backup.log`. |
+| **K7** | sqlite locked/busy soft-fail stays **H3**: log and continue. |
+| **K8** | PDU revert fail: keep **B2f** failsafe. No new Modbus fix. |
+| **K9** | Do **not** start a second poller while a SIGKILL survivor PID is still alive. |
+
+### Definition of Done (H8)
+
+- [x] Triage + kickoff locks K1–K9
+- [x] `implement`
+- [x] Product docs + README pointer via architecture/deploy
+- [x] Operator smoke BE90 and Sofie (K2) 2026-12-22
+- [x] Last DoD docs audit (`close phase` 2026-12-22)

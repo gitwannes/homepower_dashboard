@@ -87,6 +87,7 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
       - **B99** Done: header **Battery** link to `/marstek` on index/analytics/summary/topn/weather; Settings link moved to the dashboard status bar (out of every header); **Poll now** moved to Settings behind unlock (the P1-unavailable card keeps its Run Poller Now button).
       - **H2** Done: live ingest = two DSM minute Tasks only (`logger.py -poll` + `marstek/watchdog.sh ensure`); no boot `poller.py` Task; ensure exit `3` on recovery for DSM abnormal mail; `-v` timings. See [`deploy.md`](deploy.md).
       - **H3** Done: poller soft-fails SQLite locked/busy; health SoT `marstek/poller.heartbeat`; Ops5 **D**/**M** warehouse-only, **W** includes `marstek_raw`. See [`architecture.md`](architecture.md) · [`deploy.md`](deploy.md).
+      - **H8** Done: heartbeat daemon thread so Ops5 warehouse waits cannot stale the 30 s gate; watchdog start-grace; leftover heartbeat cleared after kill; no second poller while a SIGKILL survivor lives. BE90 + Sofie smoke OK 2026-12-22. See [`architecture.md`](architecture.md) · [`deploy.md`](deploy.md).
       - **H4** Done: `marstek_live_json` / `link_ok` at most every 20 s or on change; Ops5 begin/end/elapsed, 30 min warehouse `.backup` ceiling, `-v` step timings, `backup/power_db_backup.log`. See [`architecture.md`](architecture.md) · [`deploy.md`](deploy.md).
       - Cross-navigation between hubs.
 - [x] Day Explorer on `analytics.php` (**A5b** + **A19** + **A29** + **A30** + **A31**):

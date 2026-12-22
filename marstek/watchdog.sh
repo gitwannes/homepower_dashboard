@@ -25,12 +25,16 @@
 #   - Empty marstek_ip -> exit 0 (no start)
 #   - Single live poller + poller.heartbeat age <= 30s -> exit 0 (healthy)
 #   - Missing poller, duplicate/orphan PIDs, or stale heartbeat file (>30s) -> sweep, then start one
+#   - H8: lock-pid poller younger than POLLER_START_GRACE_SEC is still starting; do not kill it
+#   - H8: after a kill, remove leftover poller.heartbeat so the next start is not re-killed
+#   - H8: if any poller PID survives SIGKILL, do not start a second poller (retry next tick)
 #   - Inactive-but-configured: may start (poller idles)
 #   - Always backgrounds a new poller and exits (do not hold the DSM task forever)
 # B2f.4: if app_settings marstek_forced_state is set (poller died while forcing), ensure
 #   and stop run failsafe_revert.py (Modbus revert WITHOUT the poller) before any restart.
 #   Healthy path never calls it. A failed revert keeps the record; poller startup retries.
 # H3: heartbeat SoT is marstek/poller.heartbeat (file), not app_settings.
+# H8: poller writes that file from a daemon thread, including during warehouse waits.
 #
 # ensure exit codes (DSM "abnormal" mail = any non-zero):
 #   0 = healthy or disabled no-op (no restart)
@@ -576,6 +580,23 @@ kill_all_pollers() {
     return 0
 }
 
+# H8: drop leftover heartbeat after a successful kill so a new poller is not
+# judged against the previous process timestamp.
+clear_heartbeat_file() {
+    rm -f "${HEARTBEAT_FILE}"
+}
+
+# H8 K9: refuse restart while a survivor is still alive. Next ensure tick retries kill.
+refuse_start_if_poller_alive() {
+    local left
+    left="$(find_all_poller_pids)"
+    if [[ -n "${left}" ]]; then
+        log "ERROR: poller pid(s) still alive (${left}); not starting a second poller"
+        return 1
+    fi
+    return 0
+}
+
 # B2f.8: never unlink poller.lock while a poller process is alive. A live poller holds flock on
 # that inode; a new file would let a second poller take a second lock (two Modbus writers).
 clear_lock() {
@@ -687,7 +708,11 @@ cmd_stop() {
     if [[ -n "${lock_pid}" ]] && ! is_our_poller "${lock_pid}"; then
         log "lock pid ${lock_pid} is not our poller; will clear stale lock"
     fi
-    kill_all_pollers "manual_stop"
+    kill_all_pollers "manual_stop" || true
+    if ! refuse_start_if_poller_alive; then
+        vtotal
+        exit 1
+    fi
     reset_poller_state "manual_stop"
     # B2f.4: a SIGKILLed poller may have left forced state; revert it now.
     failsafe_if_forced
@@ -714,8 +739,13 @@ cmd_start() {
     fi
     # Sweep any stale/orphan pollers so two instances never fight over Marstek :502.
     if [[ -n "${all_pids}" || -n "${lock_pid}" ]]; then
-        kill_all_pollers "manual_start_sweep"
+        kill_all_pollers "manual_start_sweep" || true
+        if ! refuse_start_if_poller_alive; then
+            vtotal
+            exit 1
+        fi
         clear_lock
+        clear_heartbeat_file
     fi
     failsafe_if_forced
     launch_poller "manual_start"
@@ -754,7 +784,11 @@ cmd_pause() {
     exp=$(( $(date +%s) + PAUSE_MIN * 60 ))
     echo "${exp}" > "${PAUSE_FILE}"
     log "pause requested: ${PAUSE_MIN} min, expires epoch ${exp}"
-    kill_all_pollers "maintenance_pause"
+    kill_all_pollers "maintenance_pause" || true
+    if ! refuse_start_if_poller_alive; then
+        vtotal
+        exit 1
+    fi
     reset_poller_state "maintenance_pause"
     # B2f.4: a poller killed mid-force leaves a record; revert it before the window opens.
     failsafe_if_forced
@@ -807,6 +841,15 @@ cmd_ensure() {
     velapsed "ensure.health_gate" "${t_gate}"
 
     local reason
+    # H8 K1: a lock-pid poller younger than the start grace is still starting.
+    # Do not kill it for a missing or leftover stale heartbeat.
+    if [[ -n "${lock_pid}" ]] && is_our_poller "${lock_pid}" && [[ -z "${orphan_pids}" ]]; then
+        if [[ "$(proc_age_s "${lock_pid}")" -lt "${POLLER_START_GRACE_SEC}" ]]; then
+            log "lock pid ${lock_pid} younger than ${POLLER_START_GRACE_SEC}s (still starting); not killed"
+            vtotal
+            exit 0
+        fi
+    fi
     # B2f.8: young orphans are still starting (they take poller.lock or exit within seconds).
     # Do not sweep them; re-check on the next tick.
     if [[ -n "${orphan_pids}" && -z "$(mature_pids "${orphan_pids}")" ]]; then
@@ -815,16 +858,27 @@ cmd_ensure() {
         exit 0
     fi
     if [[ -n "${orphan_pids}" ]]; then
-        kill_all_pollers "watchdog_orphan_sweep"
+        kill_all_pollers "watchdog_orphan_sweep" || true
+        if ! refuse_start_if_poller_alive; then
+            vtotal
+            exit 1
+        fi
         clear_lock
+        clear_heartbeat_file
         reason="watchdog_sweep_orphans"
     elif [[ -n "${lock_pid}" ]] && is_our_poller "${lock_pid}"; then
-        kill_all_pollers "stale_hb_${hb_age}s"
+        kill_all_pollers "stale_hb_${hb_age}s" || true
+        if ! refuse_start_if_poller_alive; then
+            vtotal
+            exit 1
+        fi
         clear_lock
+        clear_heartbeat_file
         reason="watchdog_kill_stale_hb_${hb_age}s"
     elif [[ -n "${lock_pid}" ]]; then
         log "clearing stale lock (pid=${lock_pid})"
         clear_lock
+        clear_heartbeat_file
         reason="watchdog_start_clear_lock"
     else
         reason="watchdog_start"
@@ -836,6 +890,12 @@ cmd_ensure() {
         log "heartbeat became fresh during check; skip start"
         vtotal
         exit 0
+    fi
+
+    # H8 K9: re-check after failsafe prep; never launch beside a live poller PID.
+    if ! refuse_start_if_poller_alive; then
+        vtotal
+        exit 1
     fi
 
     # B2f.4: revert leftover forced state BEFORE the poller restarts.

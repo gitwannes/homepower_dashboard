@@ -12,6 +12,8 @@ DSM (H2 / H3):
       sqlite locked/busy soft-fails (Ops5 .backup must not kill the daemon).
   H4: marstek_live_json / marstek_link_ok at most every 20 s or on meaningful change
       (SOC / battery W / power_state / link) so Ops5 .backup is not thrashed.
+  H8: heartbeat file is written by a daemon thread (and at lock acquire) so a
+      warehouse wait cannot age poller.heartbeat past the 30 s watchdog gate.
 
 B1c: rich marstek_live_json for /marstek (pack energy, state, flows, daily counters).
 B2b/B5: consumes marstek_intent force_charge (PHP UI) via Modbus write path from B2a.
@@ -30,6 +32,7 @@ import os
 import signal
 import sqlite3
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -123,6 +126,28 @@ def _write_heartbeat_file() -> None:
             fh.write(f"{int(time.time())}\n")
     except OSError as exc:
         _log(f"heartbeat file write failed: {exc}")
+
+
+# H8: daemon thread keeps poller.heartbeat fresh while the main loop waits on
+# meter_history (sqlite timeout=30). Watchdog STALE_SEC stays 30.
+_HEARTBEAT_STOP = threading.Event()
+
+
+def _heartbeat_thread_main() -> None:
+    """Write poller.heartbeat every HEARTBEAT_SEC until process shutdown."""
+    while not _HEARTBEAT_STOP.wait(HEARTBEAT_SEC):
+        _write_heartbeat_file()
+
+
+def _start_heartbeat_thread() -> None:
+    """Write the first heartbeat now, then keep it fresh off the SQLite path."""
+    _write_heartbeat_file()
+    thread = threading.Thread(
+        target=_heartbeat_thread_main,
+        name="marstek-heartbeat",
+        daemon=True,
+    )
+    thread.start()
 
 
 def _live_warehouse_sig(
@@ -1080,7 +1105,18 @@ def _shutdown_revert(
 def run_forever() -> None:
     import sqlite3
 
-    # Q1.9: empty IP = no start (same gate as watchdog.sh). Check before lock.
+    # H8: take the lock and start the heartbeat before any warehouse wait.
+    # Watchdog start-grace then sees a live lock pid with a fresh heartbeat,
+    # even if _settings_bundle() sits on sqlite timeout=30.
+    lock_fd = _acquire_lock()
+    _start_heartbeat_thread()
+    _log(
+        "marstek poller starting "
+        f"(force_charge W {msk_control.FORCE_CHARGE_W_MIN}-"
+        f"{msk_control.FORCE_CHARGE_W_MAX} step {msk_control.FORCE_CHARGE_W_STEP})"
+    )
+
+    # Q1.9: empty IP = no start (same gate as watchdog.sh).
     settings, stored, meter_db = _settings_bundle()
     if not (settings.get("marstek_ip") or "").strip():
         print("marstek_ip empty; poller not starting.", flush=True)
@@ -1090,13 +1126,6 @@ def run_forever() -> None:
     if _maintenance_pause_active():
         print("marstek maintenance pause active; poller not starting.", flush=True)
         sys.exit(0)
-
-    lock_fd = _acquire_lock()
-    _log(
-        "marstek poller starting "
-        f"(force_charge W {msk_control.FORCE_CHARGE_W_MIN}-"
-        f"{msk_control.FORCE_CHARGE_W_MAX} step {msk_control.FORCE_CHARGE_W_STEP})"
-    )
     start_reason = (os.environ.get("MARSTEK_START_REASON") or "boot_or_direct_start").strip()
     _record_start(meter_db, start_reason)
     raw_path = resolve_raw_db_path(meter_db)
@@ -1141,6 +1170,13 @@ def run_forever() -> None:
             try:
                 while True:
                     loop_start = time.time()
+                    # H8 belt: main loop still stamps heartbeat; the daemon thread
+                    # is what keeps it fresh across a warehouse wait.
+                    now = time.time()
+                    if (now - last_heartbeat) >= HEARTBEAT_SEC:
+                        _write_heartbeat_file()
+                        last_heartbeat = now
+
                     # H3: warehouse lock must not stop Modbus or file heartbeat.
                     try:
                         settings, stored, meter_db = _settings_bundle()
@@ -1156,11 +1192,6 @@ def run_forever() -> None:
                         _log("marstek_ip cleared; poller exiting")
                         stop = True
                         break
-
-                    now = time.time()
-                    if (now - last_heartbeat) >= HEARTBEAT_SEC:
-                        _write_heartbeat_file()
-                        last_heartbeat = now
 
                     if not _marstek_active(settings, stored):
                         # Configured but inactive: keep file heartbeat, no Modbus spam.
@@ -1418,6 +1449,7 @@ def run_forever() -> None:
                 _log("marstek poller fatal:\n" + traceback.format_exc())
                 raise
     finally:
+        _HEARTBEAT_STOP.set()
         if pending:
             try:
                 _flush_samples(raw_conn, pending)
