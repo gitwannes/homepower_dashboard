@@ -3,7 +3,7 @@
 
 **Status:** **B1**–**B1d** / **B2a**–**B2d** / **B4**–**B6** / **B99** Done. **B2h** (filter UX) / **B2e** / **B2f** / **B2g** open. Future roadmap unlettered (no **B3+**).
 
-**Last updated:** 2026-12-22 (**H8** Done; **A36** Sequence #1; **B2f** Sequence #2)
+**Last updated:** 2026-12-22 (**H8** Done; **A36** next kickoff; **B2f** in-progress carry-over)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -40,7 +40,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** / **A34** / **W4** / **W4b** / **W4c** / **H8** (Done) → **A36** → **B2f** → **B2e** → **B2g** → **B2h** → **W1**. Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
+**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B4**–**B6** / **B99** / **A34** / **W4** / **W4b** / **W4c** / **H8** (Done) → **A36** → **B2f** → **B2e** → **B2g** → **B2h** → **W1**. **B2f** is already in progress as carry-over; A36 is the next kickoff, and B2e waits for B2f to close. Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -55,7 +55,7 @@
 | **B2d** | **Done** 2026-12-09 | Charge-cycle history + Option D filters + ΔSOC&lt;1%. Product: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md). |
 | **B2h** | open (triaged) | Edit / refine Charge cycles table filters on `/marstek`. Section 6i2. |
 | **B2e** | open | Prior **B2** body: Peak Guard / Heavy-Load / BMS cal + remaining Q4.2 states (design locks `Q1`–`Q5` / `Q6.1`–`Q6.2`). |
-| **B2f** | coding (B2f.1 / B2f.3 / B2f.4 / B2f.5 / B2f.7 / B2f.8 written 2026-12-09; B2f.1 PASS 50 W run 19 (2026-12-17); B2f.2 / B2f.6 open) | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death. Section 6k. |
+| **B2f** | in progress (carry-over; B2f.1 PASS; B2f.5 clean SIGTERM verification and B2f.6 discharge-case watchdog test remain; B2f.2 is open but non-blocking) | Discharge probe (`42010=2` / `42021`) + watchdog revert on poller death. Section 6k. |
 | **B2g** | open (triaged) | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped). Section 6l. |
 | **B4** | **Done** 2026-12-06 | Pack lifetime lost + RTE on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
 | **B5** | **Done** 2026-12-06 | Force W ±500; Pack %/h + endurance. Product: [`architecture.md`](../architecture.md) § Marstek. |
@@ -571,7 +571,7 @@ No product code until `kickoff B2e` + `implement` (after **W1** unless operator 
 * **Behaviour (confirmed by operator 2026-12-09, option "resume"):** every poller start writes the Self Consumption revert when no charge is open, so a native work-mode change is reset on each restart (locked Q2). A watchdog revert during an open charge is followed by a re-apply on restart, so the failsafe pauses a charge for about one minute rather than stopping it. **B2f.6 test expectation:** revert in the log, then re-apply after restart while the charge intent is open.
 * **Failsafe test run (2026-12-09, DS723, charge id=7 500 W goal 75%):** `kill -9` on the poller at about 15:51. Watchdog restarted it at 15:52:05. `[failsafe] OK revert: force_mode 42010=0 work_mode 43000=1`. Startup resumed id=7 at 15:52:07 (soc 70.0). **PASS for the revert-then-resume path.** Startup wording fixed 2026-12-09 (see B2f.7 above). **Completion PASS (2026-12-09, DS723):** charge id=7 reached soc 75.0 at 16:27:46 and logged `completed`; the completed line is written only after the revert succeeds and the forced-state record is deleted. The `marstek_forced_state` row is absent in `app_settings` (operator query, empty result). Clean SIGTERM (B2f.5) still to verify.
 
-**Status:** open (Sequence **#1**, ahead of **W1**). Triaged 2026-12-09. Kicked off 2026-12-09 (decisions locked below; proposals and insights still need operator ack; no product code; `implement` not given).  
+**Status:** in progress as a carry-over from the earlier queue. Triaged and kicked off 2026-12-09. It is not the next kickoff: **A36** is next; **B2e** must wait for B2f to close. Remaining close-out checks: verify clean SIGTERM handling (**B2f.5**) and the discharge-case watchdog kill/revert (**B2f.6**). **B2f.2** remains open but is non-blocking per the locked decision below.  
 **Size:** S (probe) + M (watchdog subphases)  
 **Id note:** Operator order 2026-12-09 was `B3`. `B4` was already Done, so the operator confirmed re-lettering to **B2f** (2026-12-09). Former **B3+** backlog is now unlettered **Future roadmap**.
 

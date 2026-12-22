@@ -47,7 +47,7 @@
 | **A26** | Done | bugfix: purge WebBox +4h :00 clones; Virtual best-day yield + integer Y |
 | **A27** | Done | weather period avgs + Records (wind/module/rad) |
 
-**Parallel:** **A35** open. **A36** Sequence #2, not kicked off. **A14**-**A34** + **A11** + **A23** + **A32** Done.
+**Parallel:** **A35** open. **A36** is Sequence #1 and the next kickoff; not kicked off. **A14**-**A34** + **A11** + **A23** + **A32** Done.
 
 **Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** unit-snap Y + arrows (Done 2026-12-07). **A31** Done: Phases series checkboxes + keep-zoom + Reset view defaults.
 

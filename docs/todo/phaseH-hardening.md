@@ -13,7 +13,7 @@ Operational reliability, configuration/probe boundary safety, error diagnostics,
 
 ---
 
-## Sequence (this letter)
+## Closed sequence (this letter)
 
 | Id | Status | Size | What |
 |---|---|---|---|
@@ -23,8 +23,13 @@ Operational reliability, configuration/probe boundary safety, error diagnostics,
 | **H4** | Done 2026-12-04 | M | bugfix: throttle live_json 20s + Ops5 30min ceiling + timings/`-v`/log |
 | **H5** | Done 2026-12-15 | M | Settings LAN Find P1 / Marstek / WebBox; auto IP rewrite when unreachable |
 | **H8** | Done 2026-12-22 | S–M | bugfix: poller heartbeat daemon thread; watchdog start-grace; leftover heartbeat cleared; no second poller on SIGKILL survivor |
-| **H6** | open (Parallel) | TBD | Logging approach for future features (how we log across the system; not Marstek-only). Triage only; size TBD at kickoff |
-| **H7** | open (Parallel) | TBD | bugfix: index hero formula consistency (Solar + Grid - Battery = Home). Size TBD at kickoff |
+
+## Parallel
+
+| Id | Status | Size | What |
+|---|---|---|---|
+| **H6** | open | TBD | Logging approach for future features (how we log across the system; not Marstek-only). Triage only; size TBD at kickoff |
+| **H7** | open | TBD | bugfix: index hero formula consistency (Solar + Grid - Battery = Home). Size TBD at kickoff |
 
 ---
 

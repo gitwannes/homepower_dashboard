@@ -1,9 +1,9 @@
-# --- file: docs/todo/phaseP-portals.md ---
+# --- file: docs/todo/_archive/phaseP-portals.md ---
 # Phase P — Cloud / utility portal ingest
 
-**Status:** **Done** (P1–P3). Ready for offline archive — operator moves this file.  
+**Status:** **Done** (P1–P3); archived.
 **Last updated:** 2026-10-28 (P1 close)  
-**Product pointers:** [`docs/architecture.md`](../architecture.md) · [`docs/power-notes.md`](../power-notes.md) · [`docs/deploy.md`](../deploy.md)
+**Product pointers:** [`docs/architecture.md`](../../architecture.md) · [`docs/power-notes.md`](../../power-notes.md) · [`docs/deploy.md`](../../deploy.md)
 
 ---
 
@@ -21,7 +21,7 @@ Pull historical / periodic data from **cloud or utility portals** into the wareh
 | **P2** | Done | Duplicate of P1 — closed 2026-10-27 |
 | **P3** | Done | Fluvius manual CSV into `fluvius_interval` — **2026-10-26** |
 
-**Product:** [`docs/architecture.md`](../architecture.md) (portal + Fluvius paragraphs, Rollup CLI).
+**Product:** [`docs/architecture.md`](../../architecture.md) (portal + Fluvius paragraphs, Rollup CLI).
 
 ---
 
@@ -144,7 +144,7 @@ Pull historical / periodic data from **cloud or utility portals** into the wareh
 
 ### Done summary
 
-`sunnyportal_pull.py` (`-pullall` / `-lastdays -n` / `-probe`) writes never-purged `sunnyportal_pv_5min` from Settings credentials. `rollup.py -buildall` / `-daily` / `-buildallsunnyportal` empty-fill `history_5min.solar_power_w` only (new rows `data_source` `sunnyportal`). Dead `.env`→settings importers removed. Sofie portable ATTACH migration done. Product text: [`docs/architecture.md`](../architecture.md) · [`docs/power-notes.md`](../power-notes.md).
+`sunnyportal_pull.py` (`-pullall` / `-lastdays -n` / `-probe`) writes never-purged `sunnyportal_pv_5min` from Settings credentials. `rollup.py -buildall` / `-daily` / `-buildallsunnyportal` empty-fill `history_5min.solar_power_w` only (new rows `data_source` `sunnyportal`). Dead `.env`→settings importers removed. Sofie portable ATTACH migration done. Product text: [`docs/architecture.md`](../../architecture.md) · [`docs/power-notes.md`](../../power-notes.md).
 
 ### Locks (operator 2026-10-27)
 
@@ -311,7 +311,7 @@ Operator confirmed P1 and P2 are the same portal. All cloud-history work for thi
 ## P3 — Fluvius Energy Portal
 
 **Status:** **Done** 2026-10-26 (NAS CSV import smoked; `-buildall` not run)  
-**Product:** [`docs/architecture.md`](../architecture.md) (Fluvius paragraphs, Rollup CLI)
+**Product:** [`docs/architecture.md`](../../architecture.md) (Fluvius paragraphs, Rollup CLI)
 
 ### Done summary
 
@@ -348,7 +348,7 @@ Manual CSV only, into `fluvius_interval`, for the electricity and gas EANs on th
 > for gas: this becomes hours and days
 > - agree? what is the impact of this?
 
-The 30-minute hole was dropped from the fall-out test. A long hole is stitched quarter by quarter. Fall-out stays the midnight brackets and a counter step down over 0.01 kWh. Product text: [`docs/architecture.md`](../architecture.md).
+The 30-minute hole was dropped from the fall-out test. A long hole is stitched quarter by quarter. Fall-out stays the midnight brackets and a counter step down over 0.01 kWh. Product text: [`docs/architecture.md`](../../architecture.md).
 
 ### Verbatim — 2026-10-26 (curve columns + EANs)
 
