@@ -67,10 +67,12 @@ LOG_FILE="${SCRIPT_DIR}/poller.log"
 POLLER_PY="${SCRIPT_DIR}/poller.py"
 FAILSAFE_PY="${SCRIPT_DIR}/failsafe_revert.py"
 PAUSE_FILE="${SCRIPT_DIR}/watchdog.pause"
-# B2f.1 probe liveness: probe_control.py rewrites this file every tick while it holds forced
-# discharge. During a pause, ensure reverts only when it is missing or older than the stale limit.
+# B2f.1 / B2j probe liveness: probe_control.py rewrites one of these files every tick
+# while it holds forced discharge or candidate Hold. During a pause, ensure reverts
+# only when both files are missing or older than the stale limit.
 # Keep DISCHARGE_HEARTBEAT_STALE_S in step with probe_control.py.
 DISCHARGE_HEARTBEAT_FILE="${SCRIPT_DIR}/probe_discharge.heartbeat"
+HOLD_HEARTBEAT_FILE="${SCRIPT_DIR}/probe_hold.heartbeat"
 DISCHARGE_HEARTBEAT_STALE_SEC=30
 RUN_PYTHON="${WEB_ROOT}/run_python.sh"
 SRC="cli"       # B2f.7 source tag, refined after argument parsing
@@ -767,15 +769,21 @@ pause_active() {
     [[ "${now}" -lt "${exp}" ]]
 }
 
-# B2f.1: true only when the discharge probe heartbeat is fresh. Missing, unreadable or
-# stale counts as no live probe (the watchdog may then revert forced discharge).
-probe_alive() {
-    local ts="" now
-    [[ -f "${DISCHARGE_HEARTBEAT_FILE}" ]] || return 1
-    read -r ts _ < "${DISCHARGE_HEARTBEAT_FILE}" 2>/dev/null || true
+# B2f.1 / B2j: true when a discharge or Hold probe heartbeat is fresh. Missing,
+# unreadable or stale counts as no live probe (the watchdog may then revert).
+heartbeat_fresh() {
+    local file="$1" ts="" now
+    [[ -f "${file}" ]] || return 1
+    read -r ts _ < "${file}" 2>/dev/null || true
     [[ "${ts}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
     now="$(date +%s)"
     [[ $(( now - ${ts%.*} )) -lt ${DISCHARGE_HEARTBEAT_STALE_SEC} ]]
+}
+
+probe_alive() {
+    heartbeat_fresh "${DISCHARGE_HEARTBEAT_FILE}" && return 0
+    heartbeat_fresh "${HOLD_HEARTBEAT_FILE}" && return 0
+    return 1
 }
 
 cmd_pause() {

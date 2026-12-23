@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1**–**B1d** / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** Done. **B2i** coding (close held). **B2j** kickoff. **B2h** (filter UX) / **B2e** / **B2g** open. Future roadmap unlettered (no **B3+**).
+**Status:** **B1**–**B1d** / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** Done. **B2i** coding (close held). **B2j** Hold coded (close held: Sofie smoke unconfirmed). **B2h** (filter UX) / **B2e** / **B2g** open. Future roadmap unlettered (no **B3+**).
 
-**Last updated:** 2026-12-23 (**B2j** triaged + kickoff started; **B2i** close held)
+**Last updated:** 2026-12-23 (**B2j** close held; BE90 Hold smoke OK; **B2i** close held)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -28,7 +28,7 @@
 * [6i. B2d — Charge-cycle history table (Done)](#6i-b2d--charge-cycle-history-table-done)
 * [6i2. B2h — Charge-cycle filter UX (open, triaged)](#6i2-b2h--charge-cycle-filter-ux-open-triaged)
 * [6i3. B2i — Marstek P1 / CT drop detect + root cause (kickoff)](#6i3-b2i--marstek-p1--ct-drop-detect--root-cause-kickoff)
-* [6i4. B2j — Mode Hold until time or manual de-hold (kickoff)](#6i4-b2j--mode-hold-until-time-or-manual-de-hold-kickoff)
+* [6i4. B2j — Mode Hold until time or manual de-hold (close held)](#6i4-b2j--mode-hold-until-time-or-manual-de-hold-close-held)
 * [6j. B2e — Policy engine remainder (open)](#6j-b2e--policy-engine-remainder-open)
 * [6k. B2f — Discharge probe + watchdog revert (Done)](#6k-b2f--discharge-probe--watchdog-revert-done)
 * [6l. B2g — Budget + peak modes + force-capped submode (open, triaged)](#6l-b2g--budget--peak-modes--force-capped-submode-open-triaged)
@@ -42,7 +42,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** / **A34** / **W4** / **W4b** / **W4c** / **H8** (Done) → **B2j** → **A36** → **B2e** → **B2g** → **B2h** → **W1**. **B2i** In progress (close held). Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
+**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** / **A34** / **W4** / **W4b** / **W4c** / **H8** (Done) → **B2j** → **A36** → **B2e** → **B2g** → **B2h** → **W1**. **B2i** and **B2j** In progress (close held). Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -57,7 +57,7 @@
 | **B2d** | **Done** 2026-12-09 | Charge-cycle history + Option D filters + ΔSOC&lt;1%. Product: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md). |
 | **B2h** | open (triaged) | Edit / refine Charge cycles table filters on `/marstek`. Section 6i2. |
 | **B2i** | coding (close held) | bugfix: Marstek lost HomeWizard P1 / CT; battery idle, grid imported. Detect + root cause. Code in clone. Deploy/smoke unconfirmed. Section 6i3. |
-| **B2j** | kickoff | `/marstek` mode Hold: no charge or discharge until a chosen time, or indefinite until manual de-hold. Kickoff 2026-12-23. Locks not closed. Section 6i4. |
+| **B2j** | coded (close held) | `/marstek` mode Hold until a time, or indefinite until de-hold. BE90 smoke OK 2026-12-23. Sofie smoke unconfirmed. Section 6i4. Product: [`architecture.md`](../architecture.md) § Marstek. |
 | **B2e** | kickoff | Prior **B2** body: Peak Guard / Heavy-Load / BMS cal + remaining Q4.2 states. Kickoff 2026-12-22. Locks not closed. |
 | **B2f** | **Done** 2026-12-22 | Discharge probe + watchdog revert on poller death. Section 6k. Product: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) · [`probe_control.md`](../../marstek/probe_control.md). |
 | **B2g** | open (triaged) | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped). Section 6l. |
@@ -633,11 +633,11 @@ Operator ordered `close phase`. Last DoD docs audit ran. Product docs match the 
 
 ---
 
-## 6i4. B2j — Mode Hold until time or manual de-hold (kickoff)
+## 6i4. B2j — Mode Hold until time or manual de-hold (close held)
 
-**Status:** kickoff 2026-12-23. Locks not closed.  
-**Size:** TBD  
-**Depends on:** **B1** observe, **B2b/B5** force-charge write path, **B2c** mode bar, **B2f** forced-state / failsafe. Not the same as **B1c** battery-state Hold (±50 W). Not the same as **B2e** HOLD (keep SOC until a heavy load). **B2g** owns the later mode-bar rewrite.
+**Status:** product Hold coded 2026-12-23. BE90 hold/de-hold smoke OK. Close held: Sofie smoke unconfirmed.  
+**Size:** M  
+**Depends on:** **B1** observe, **B2b/B5** force-charge write path, **B2c** mode bar, **B2f** forced-state / failsafe, **B2i** detect. Not the same as **B1c** battery-state Hold (±50 W). Not the same as **B2e** HOLD (keep SOC until a heavy load). **B2g** owns the later mode-bar rewrite.
 
 ### Verbatim (2026-12-23, operator)
 
@@ -650,22 +650,111 @@ Placement answers 2026-12-23: new letter-**B** subphase **B2j**; Sequence **#1**
 * `/marstek` mode bar today: **Native zero-sum**, **Force charge**, **Peak shaving** / **Sauna prep** (disabled, “Coming in B2e”).
 * Product poller writes force-charge and reverts to Self Consumption. It does not command a timed Hold.
 * `42010=0` is documented as stop/standby. **B2e O11:** a true SOC-hold register was never probed. `42010=0` is not proven to block both charge and discharge under Self Consumption.
-* B2f failsafe reverts leftover forced state when the poller dies. A B2j Hold that uses Modbus must survive or explicitly revert on poller death — not locked.
+* B2f failsafe reverts leftover forced state when the poller dies. B2j.8 locks the same pattern: revert on poller death, re-apply Hold on restart if not expired.
 * **B2i** detect raises when SOC > 14%, `|battery|` ≤ 50 W, and grid import ≥ 100 W for 4 minutes in Self Consumption. An intentional Hold would match that symptom unless B2i is gated.
 
-### Open for kickoff
+### Kickoff Wave 1 answers (2026-12-23; superseded by locks below)
 
-Wave 1 (asked 2026-12-23; answers not locked):
+Operator text:
 
-1. Control path: prove `42010=0` holds AC at ~0 W, or another write, or wait for an O11 probe.
-2. Until-time: clock time today only, or date+time. Timezone Europe/Brussels.
-3. At until-time: return to Native zero-sum, or stay Hold until de-hold.
-4. Force-charge while Hold is selected: refuse, cancel Hold, or queue.
-5. B2i detect during Hold: suppress, or leave it to alarm.
-6. Sites: BE90 and Sofie, same as L8.
-7. Persist Hold across poller restart / NAS reboot.
+> 1 what is an 011 probe? give recommendation for this Q
+> 2 data & time or HH:MM until automatic unhold - give best UI recommendation for this
+> 3 return to native
+> 4 when force-charge (or later peak shaving or sauna prep) is active: add warning: which mode is active and that enabling this will disable that mode
+> 5 when B2i is detected: all actions must be disabled until fault is restored: all modes must be disabled
+> 6 yes
+> 7 yes, same as force charge, confirm
 
-No product code until locks are in this section and the operator says `implement`.
+| # | Answer | Status |
+| :--- | :--- | :--- |
+| **1** | O11 explained. Probe-first candidate `42000=0x55AA` + `42010=0`. | locked in B2j.3 / B2j.4 |
+| **2** | Date+time pane + indefinite de-hold. | locked in B2j.5 |
+| **3** | At until-time: return to Native zero-sum. | locked in B2j.6 |
+| **4** | Warn which mode is active; confirm cancels that mode and starts Hold. | locked in B2j.7 |
+| **5** | B2i cancels all modes; restore returns to Self Consumption. | locked in B2j.10 |
+| **6** | BE90 and Sofie (L8). | locked in B2j.1 |
+| **7** | Persist Hold same as force-charge, including the one-minute Native gap. | locked in B2j.8 |
+
+#### What O11 is
+
+**O11** is an open kickoff item from the original B2 policy, not a Marstek register number. It means: probe the hardware for a dedicated **HOLD** write that keeps charged SOC until a heavy load starts (Q4.2 state `HOLD`). That HOLD is for Sauna prep. It is not B2j Hold (no charge and no discharge until a time). Community maps document `42010=0` as stop/standby. Product revert uses `42010=0` only as part of `42000=0x55BB` + `43000=1`, which returns **Self Consumption**, and Self Consumption **does** charge and discharge. `42010=0` with RS485 still enabled (`42000=0x55AA`) has never been probed as AC idle.
+
+#### Recommendation for Q1
+
+Do **not** wait for B2e O11. Do **not** ship B2j on the revert sequence. Probe one candidate on BE90 before product code: RS485 enable + `42010=0` (setpoints 0), poller paused, watch battery W in sun (would otherwise charge) and under house load (would otherwise discharge). Pass only if `|battery|` stays within the B1c Hold deadband (±50 W) for the hold window. If that write fails, hunt another register then, including an O11-style HOLD if one exists. Product Hold uses the proven write only.
+
+#### Recommendation for Q2 UI
+
+On `/marstek`, Hold is a fifth mode button plus a pane, same pattern as Force charge. The pane has two exclusive choices:
+
+* **Until date and time** — one `datetime-local` field, Europe/Brussels, must be in the future.
+* **Until I de-hold** — indefinite; no clock.
+
+Do not use HH:MM alone: at 22:00, `07:00` is overnight and needs a date. While Hold is active, show the until-stamp or “until de-hold”, plus **De-hold** (returns to Native). Start and De-hold use the existing in-page confirm modal. No admin password (same as Force charge).
+
+#### Force-charge persist (Q7 confirm)
+
+Verified product behaviour, not Q1.3 hardware:
+
+* The `force_charge` intent row survives poller restart and NAS reboot.
+* Clean SIGTERM / `watchdog.sh stop`: poller reverts to Self Consumption first.
+* Dead poller with a forced-state record: watchdog failsafe reverts to Self Consumption.
+* Next poller start: if the intent is still open, force-charge is **re-applied**. The pack is Native for about one watchdog minute, then charging resumes.
+
+“Same as force-charge” for Hold means: persist the Hold intent; on poller death revert to Native (battery may charge/discharge for about a minute); on restart re-apply Hold if the until-time has not passed (or if indefinite). It does **not** mean the pack stays at 0 W the whole time the poller is down.
+
+### Kickoff Wave 2 answers (2026-12-23; superseded by locks below)
+
+Operator text:
+
+> all ok/yes
+> 6: B2i cancels all modes: when B2i is restored: revert to default (self consumption)
+
+| # | Answer | Status |
+| :--- | :--- | :--- |
+| **1** | Accept probe-first. | locked in B2j.3 / B2j.4 |
+| **2** | Accept date+time pane + indefinite de-hold. | locked in B2j.5 |
+| **3** | Confirm cancels the other mode and starts Hold. | locked in B2j.7 |
+| **4** | Suppress B2i while Hold is active. | locked in B2j.9 |
+| **5** | B2j ships B2i mode-cancel on `/marstek`. Revises B2i.6. | locked in B2j.10 |
+| **6** | B2i cancels all modes; restore returns to Self Consumption. | locked in B2j.10 |
+| **7** | Accept the one-minute Native gap on poller death. | locked in B2j.8 |
+| **8** | Manual De-hold returns to Native. | locked in B2j.6 |
+| **9** | Refuse Start if until-time is already in the past. | locked in B2j.6 |
+
+Wave 1 items **3**, **4**, **6**, **7** stay as answered, pending the same lock pass.
+
+#### Hold vs B2i (closed 2026-12-23)
+
+Operator selected: suppress B2i only while Hold is active. If B2i is active otherwise: cancel all modes, disable the mode bar, restore to Self Consumption. Cost accepted: a P1/CT drop during Hold stays hidden until Hold ends.
+
+### Locks (2026-12-23)
+
+| ID | Lock |
+| :--- | :--- |
+| **B2j.1 Scope** | `/marstek` mode **Hold**: battery must not charge or discharge until a chosen date+time, or indefinitely until manual De-hold. Sites BE90 and Sofie (L8). |
+| **B2j.2 Not these** | Not B1c observe Hold (±50 W classification). Not B2e / O11 sauna SOC-hold. |
+| **B2j.3 Control path** | Do not wait for O11. Do not use the Self Consumption revert sequence as Hold. Candidate write: `42000=0x55AA`, setpoints 0, `42010=0`. Product Hold uses only a write that has passed the BE90 probe. If the candidate fails, hunt another register then. |
+| **B2j.4 Probe gate** | Before product `implement`: operator probe on BE90, poller paused. Pass = `|battery|` stays within ±50 W while the candidate write is held, covering a charge-risk interval (sun) and a discharge-risk interval (house load). Agent does not deploy or run the probe. Sofie uses the same proven write at deploy smoke. |
+| **B2j.5 UI** | Fifth mode button **Hold** plus a pane, same pattern as Force charge. Exclusive choices: **Until date and time** (`datetime-local`, Europe/Brussels, must be in the future) or **Until I de-hold**. While active: show until-stamp or “until de-hold”, plus **De-hold**. Start / De-hold / mode switch use the in-page confirm modal. No admin password. |
+| **B2j.6 End** | At until-time, or on De-hold: return to Native zero-sum (Self Consumption). Refuse Start if until-time is already in the past. |
+| **B2j.7 Mode switch** | If Force charge (or later Peak shaving / Sauna prep) is active, warn which mode is active and that enabling Hold will disable that mode. Confirm **cancels** that mode and starts Hold. |
+| **B2j.8 Persist** | Same as force-charge: Hold intent survives poller restart and NAS reboot. Poller death / SIGTERM / failsafe reverts to Self Consumption (about one watchdog minute Native). Restart re-applies Hold if still open and not expired; if expired, stay Native. |
+| **B2j.9 B2i during Hold** | Suppress B2i detect while B2j Hold is active. Reset the 4-minute hold. After Hold ends, B2i may raise on the normal rule. |
+| **B2j.10 B2i cancel** | When B2i is active: cancel all modes (Hold, Force charge, later Peak / Sauna), disable the mode bar, write Self Consumption. When B2i is restored: stay / revert to default Self Consumption. Revises **B2i.6** (detect may cause a revert write). |
+| **B2j.11 Out** | No index Hold banner unless later asked. No Hold-drift alarm. No B2e policy engine. Peak / Sauna stay placeholders. |
+
+### DoD (before code / at ship)
+
+* [x] Hold probe CLI in clone (`probe_control.py hold`); operator deploys it, then confirms BE90 Hold probe PASS (B2j.4) — run 21 discharge-stop and run 25 charge-stop, both `|battery|=0 W`
+* [x] Operator says `implement`
+* [x] Product code + docs match locks B2j.1–B2j.11
+* [x] Operator confirmed BE90 hold/de-hold, both indefinite and timed (2026-12-23). Live `/marstek` shows the Hold pane and remaining-time script.
+* [ ] Operator confirms Sofie Hold smoke
+
+### Close (2026-12-23) — held
+
+Operator ordered `close phase`. Last DoD docs audit ran. Product docs match the shipped Hold behaviour. **Done is held:** Sofie Hold smoke is not confirmed in this chat. No B2j migrator to delete.
 
 ---
 

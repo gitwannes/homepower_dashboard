@@ -115,6 +115,7 @@ def inputs_suppressed(
         return True
     if force_open or forced_state:
         return True
+    # hold_open is folded into force_open by the poller (B2j.9: suppress during Hold).
     if work_mode != 1:
         return True
     return False

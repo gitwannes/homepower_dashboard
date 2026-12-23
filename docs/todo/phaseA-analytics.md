@@ -2,7 +2,7 @@
 # Phase A (continued) â Analytics UI + plant config
 
 **Status:** **A4**-**A34** Done; **A35** Parallel open; **A36** Sequence open. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-23 (**B2j** Sequence #1; **A36** remains Sequence #2)  
+**Last updated:** 2026-12-23 (**B2j** Sequence #1 close held; **A36** remains Sequence #2)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) - `standby.php` - `standby_nightly.py` - `chart_yaxis.js` - `chart_phases_series.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---

@@ -25,6 +25,7 @@ B2f.3: forced-state record (app_settings marstek_forced_state) written BEFORE an
 B2f.5: startup reconcile of leftover forced state; SIGTERM/SIGINT revert Modbus state on exit.
        Watchdog failsafe (B2f.4) lives in failsafe_revert.py and reads the same record.
 B2i: detect idle-with-import (lost Marstek P1 / CT) and persist banners + system_logs.
+B2j: Hold intent (until-time or indefinite) via proven AC-idle write; B2i cancels modes.
 """
 from __future__ import annotations
 
@@ -699,7 +700,8 @@ def _fetch_open_intent(
             ensure_warehouse_battery_schema(conn)
             row = conn.execute(
                 """
-                SELECT id, intent_type, target_soc_pct, status, created_at, applied_at, charge_w
+                SELECT id, intent_type, target_soc_pct, status, created_at, applied_at,
+                       charge_w, target_start_ts
                 FROM marstek_intent
                 WHERE intent_type = ?
                   AND status IN ('pending', 'active', 'cancel_requested')
@@ -725,6 +727,7 @@ def _fetch_open_intent(
         "created_at": int(row[4]) if row[4] is not None else 0,
         "applied_at": None if row[5] is None else int(row[5]),
         "charge_w": None if row[6] is None else int(row[6]),
+        "target_start_ts": None if row[7] is None else int(row[7]),
     }
 
 
@@ -983,6 +986,136 @@ def _handle_force_charge_intent(
     return applied_intent_id, applied_charge_w
 
 
+def _hold_until_expired(intent: Dict[str, Any], now_ts: int) -> bool:
+    """True when a timed Hold has reached its until-time. Indefinite Hold never expires."""
+    until = intent.get("target_start_ts")
+    if until is None:
+        return False
+    try:
+        return int(now_ts) >= int(until)
+    except (TypeError, ValueError):
+        return False
+
+
+def _cancel_open_intent(meter_db: str, intent_type: str, reason: str) -> None:
+    """Mark an open intent cancel_requested so the handler reverts on this or next tick."""
+    intent = _fetch_open_intent(meter_db, intent_type, strict=False)
+    if intent is None:
+        return
+    status = str(intent.get("status") or "")
+    if status == "cancel_requested":
+        return
+    _set_intent_status(meter_db, int(intent["id"]), "cancel_requested")
+    _log(f"{intent_type} id={intent['id']} cancel_requested ({reason})")
+
+
+def _b2i_fault_active(detector: msk_p1_drop.P1DropDetector) -> bool:
+    """True while the persisted B2i incident is active."""
+    return str(detector.record.get("state") or "") == msk_p1_drop.STATE_ACTIVE
+
+
+def _handle_hold_intent(
+    meter_db: str,
+    client: ModbusTcpClient,
+    applied_intent_id: Optional[int],
+) -> Optional[int]:
+    """Apply / re-assert / expire / cancel a B2j Hold intent. Returns applied id or None."""
+    intent = _fetch_open_intent(meter_db, "hold")
+    if intent is None:
+        return None
+
+    intent_id = int(intent["id"])
+    status = str(intent["status"])
+    now_ts = int(time.time())
+
+    if status == "cancel_requested" or _hold_until_expired(intent, now_ts):
+        end_status = "cancelled" if status == "cancel_requested" else "completed"
+        try:
+            msk_control.revert_self_consumption(client)
+            _clear_forced_state(meter_db)
+            _set_intent_status(meter_db, intent_id, end_status)
+            _log(f"hold id={intent_id} {end_status} -> Self Consumption")
+        except ModbusTcpError as exc:
+            _log(f"hold end revert failed id={intent_id}: {exc}")
+            return applied_intent_id
+        return None
+
+    if status in ("pending", "active"):
+        need_apply = applied_intent_id != intent_id or status == "pending"
+        if need_apply:
+            if not _set_forced_state(meter_db, "force_hold", intent_id, 0):
+                return applied_intent_id
+            try:
+                msk_control.apply_hold(client)
+                _set_intent_status(meter_db, intent_id, "active", set_applied=True)
+                until = intent.get("target_start_ts")
+                until_s = "indefinite" if until is None else str(int(until))
+                _log(f"hold id={intent_id} active until={until_s}")
+                return intent_id
+            except ModbusTcpError as exc:
+                _log(f"hold apply failed id={intent_id}: {exc}")
+                return applied_intent_id
+        return intent_id
+
+    return applied_intent_id
+
+
+def _handle_mode_intents(
+    meter_db: str,
+    client: ModbusTcpClient,
+    sample: Dict[str, Any],
+    applied_force_intent_id: Optional[int],
+    applied_force_charge_w: Optional[int],
+    applied_hold_intent_id: Optional[int],
+) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    """One tick of Force charge and Hold. A cancel finishes before the other mode applies."""
+    force_now = _fetch_open_intent(meter_db)
+    hold_now = _fetch_open_intent(meter_db, "hold")
+    if (
+        hold_now is not None
+        and str(hold_now.get("status") or "") in ("pending", "active")
+        and force_now is not None
+        and str(force_now.get("status") or "") != "cancel_requested"
+    ):
+        _cancel_open_intent(meter_db, "force_charge", "hold open")
+        force_now = _fetch_open_intent(meter_db)
+    force_cancelling = (
+        force_now is not None and str(force_now.get("status") or "") == "cancel_requested"
+    )
+    hold_cancelling = (
+        hold_now is not None and str(hold_now.get("status") or "") == "cancel_requested"
+    )
+
+    if force_cancelling:
+        applied_force_intent_id, applied_force_charge_w = _handle_force_charge_intent(
+            meter_db,
+            client,
+            sample,
+            applied_force_intent_id,
+            applied_force_charge_w,
+        )
+        force_now = _fetch_open_intent(meter_db)
+
+    if hold_cancelling or (hold_now is not None and force_now is None):
+        applied_hold_intent_id = _handle_hold_intent(
+            meter_db, client, applied_hold_intent_id
+        )
+        hold_now = _fetch_open_intent(meter_db, "hold")
+
+    if hold_now is None and not force_cancelling:
+        applied_force_intent_id, applied_force_charge_w = _handle_force_charge_intent(
+            meter_db,
+            client,
+            sample,
+            applied_force_intent_id,
+            applied_force_charge_w,
+        )
+    elif hold_now is not None:
+        applied_force_intent_id, applied_force_charge_w = None, None
+
+    return applied_force_intent_id, applied_force_charge_w, applied_hold_intent_id
+
+
 def _handle_probe_request(meter_db: str, client: Optional[ModbusTcpClient]) -> None:
     req = _get_setting(meter_db, "marstek_probe_request_ts").strip()
     if not req:
@@ -1050,6 +1183,8 @@ def _startup_reconcile(meter_db: str, client: ModbusTcpClient) -> None:
 
     - Leftover force_discharge (record or open intent): revert, close intent as failed.
       A discharge never resumes after a restart.
+    - Leftover force_hold probe (record, no open hold intent): revert. A Hold probe never resumes.
+    - Open product hold intent: leave it; the hold handler resumes it unless the until-time passed.
     - No open force_charge: revert (idempotent, locked Q2), clear record.
     - Open force_charge: leave it; the intent handler resumes it, record kept.
 
@@ -1062,12 +1197,38 @@ def _startup_reconcile(meter_db: str, client: ModbusTcpClient) -> None:
     discharge_leftover = discharge_open is not None or (
         state is not None and state.get("kind") == "force_discharge"
     )
+    hold_open = _fetch_open_intent(meter_db, "hold", strict=True)
+    hold_probe_leftover = (
+        state is not None
+        and state.get("kind") == "force_hold"
+        and hold_open is None
+    )
     if discharge_leftover:
         msk_control.revert_self_consumption(client)
         if discharge_open is not None:
             _set_intent_status(meter_db, int(discharge_open["id"]), "failed")
         _clear_forced_state(meter_db)
         _log("startup: leftover force_discharge reverted to Self Consumption; intent closed failed")
+        return
+    if hold_probe_leftover:
+        msk_control.revert_self_consumption(client)
+        _clear_forced_state(meter_db)
+        _log("startup: leftover force_hold probe reverted to Self Consumption")
+        return
+    if hold_open is not None:
+        if _hold_until_expired(hold_open, int(time.time())):
+            msk_control.revert_self_consumption(client)
+            _set_intent_status(meter_db, int(hold_open["id"]), "completed")
+            _clear_forced_state(meter_db)
+            _log(
+                f"startup: hold id={hold_open['id']} until-time already passed; "
+                "reverted to Self Consumption"
+            )
+            return
+        _log(
+            f"startup: open hold id={hold_open['id']} resumes via intent handler; "
+            "forced-state record re-set on re-apply"
+        )
         return
     if charge_open is None:
         msk_control.revert_self_consumption(client)
@@ -1233,6 +1394,7 @@ def run_forever() -> None:
     # B2b/B5: which force_charge intent id + watts we have applied in this process.
     applied_force_intent_id: Optional[int] = None
     applied_force_charge_w: Optional[int] = None
+    applied_hold_intent_id: Optional[int] = None
     # B2d: charge-cycle tracker (durable rows in meter_history).
     cycle_tracker = msk_cycles.CycleTracker()
     _cycle_startup(meter_db)
@@ -1463,27 +1625,35 @@ def run_forever() -> None:
 
                     _handle_probe_request(meter_db, client)
 
+                    # B2j.10: an active B2i fault cancels Hold / Force and stays Native.
+                    _p1_drop_reload(meter_db, p1_drop)
+                    if _b2i_fault_active(p1_drop):
+                        _cancel_open_intent(meter_db, "hold", "B2i active")
+                        _cancel_open_intent(meter_db, "force_charge", "B2i active")
+
                     # B2b/B5: force_charge intent (PHP /marstek) - sole writer in this process.
+                    # Finish a force cancel before Hold applies, otherwise cancel revert undoes Hold.
                     force_before = _fetch_open_intent(meter_db)
                     if force_before is None and last_force_intent_id is not None:
                         force_before = _fetch_intent_by_id(
                             meter_db, last_force_intent_id
                         )
                     try:
-                        applied_force_intent_id, applied_force_charge_w = (
-                            _handle_force_charge_intent(
+                        applied_force_intent_id, applied_force_charge_w, applied_hold_intent_id = (
+                            _handle_mode_intents(
                                 meter_db,
                                 client,
                                 sample,
                                 applied_force_intent_id,
                                 applied_force_charge_w,
+                                applied_hold_intent_id,
                             )
                         )
                     except Exception as intent_exc:
                         if _is_db_locked(intent_exc):
-                            _log_db_locked("force_charge_intent", intent_exc)
+                            _log_db_locked("mode_intents", intent_exc)
                         else:
-                            _log(f"force_charge intent handler: {intent_exc}")
+                            _log(f"mode intent handler: {intent_exc}")
 
                     force_after = _fetch_open_intent(meter_db)
                     force_ctx: Optional[Dict[str, Any]] = None
@@ -1536,7 +1706,10 @@ def run_forever() -> None:
                             link_ok=True,
                             p1_w=p1_cache,
                             sample=sample,
-                            force_open=_fetch_open_intent(meter_db) is not None,
+                            force_open=(
+                                _fetch_open_intent(meter_db) is not None
+                                or _fetch_open_intent(meter_db, "hold") is not None
+                            ),
                         )
                     except Exception as drop_exc:
                         if _is_db_locked(drop_exc):
@@ -1582,7 +1755,11 @@ def run_forever() -> None:
             except Exception:
                 pass
         # B2f.5: clean exit reverts forced Modbus state (no-op when nothing is forced).
-        _shutdown_revert(meter_db, client, applied_force_intent_id)
+        _shutdown_revert(
+            meter_db,
+            client,
+            applied_force_intent_id if applied_force_intent_id is not None else applied_hold_intent_id,
+        )
         if client is not None:
             client.close()
         try:

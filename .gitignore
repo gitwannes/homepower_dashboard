@@ -78,11 +78,15 @@ marstek/poller.lock
 poller.heartbeat
 marstek/poller.heartbeat
 marstek/probe_out/
-# B2f.1 probe liveness file (runtime; watchdog reads it during a pause)
+# B2f.1 / B2j probe liveness files (runtime; watchdog reads them during a pause)
 probe_discharge.heartbeat
 marstek/probe_discharge.heartbeat
 probe_discharge.heartbeat.tmp
 marstek/probe_discharge.heartbeat.tmp
+probe_hold.heartbeat
+marstek/probe_hold.heartbeat
+probe_hold.heartbeat.tmp
+marstek/probe_hold.heartbeat.tmp
 
 # Sync / deploy editor junk
 *.bat~

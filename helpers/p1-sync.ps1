@@ -68,11 +68,14 @@ $DefaultExcludeDirs = @(
 # *.db* covers meter_history.db*, marstek_raw.db*, and SQLite -wal/-shm sidecars.
 # /E (not /MIR) means dest-only runtime files are never purged; XF is defense in depth.
 # poller.log / poller.lock / poller.heartbeat: never push PC->NAS; poller.log pulled NAS->PC on run (Synology targets).
+# Probe heartbeats are NAS runtime liveness files (discharge + B2j Hold). Never push.
 # Per-target pulled copies (poller.<target>.log, power_db_backup.<target>.log) are also never pushed back.
 $DefaultExcludeFiles = @(
     "*.db*", "*.sqlite", ".env", ".env.*", "*.me",
     ".gitignore*", "LICENSE", "LICENSE.*", "*.md",
     "poller.log", "poller.lock", "poller.heartbeat",
+    "probe_discharge.heartbeat", "probe_discharge.heartbeat.tmp",
+    "probe_hold.heartbeat", "probe_hold.heartbeat.tmp",
     "poller.*.log", "power_db_backup.*.log"
 )
 
@@ -272,7 +275,10 @@ foreach ($t in $selected) {
 
     # XF does not stop *EXTRA listing for dest-only matches; hide known runtime pulls.
     # power_db_backup.log is NAS-only and pulled per target; hide its *EXTRA line too.
-    $extraNoise = @("poller.log", "poller.lock", "poller.heartbeat", "power_db_backup.log")
+    $extraNoise = @(
+        "poller.log", "poller.lock", "poller.heartbeat", "power_db_backup.log",
+        "probe_discharge.heartbeat", "probe_hold.heartbeat"
+    )
 
     & robocopy.exe @robocopyArgs | ForEach-Object {
         $line = $_

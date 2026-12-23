@@ -8,6 +8,7 @@
  * B5: usable-SOC %/h + max-discharge endurance HH:MM @ 2500 W.
  * B2c: mode switch (Native / Force / Peak+Sauna placeholders) + status pane restructure.
  * B2d: charge-cycle history table (physical Charge segments).
+ * B2j: Hold mode (until date+time or indefinite) + B2i disables the mode bar.
  */
 date_default_timezone_set('Europe/Brussels');
 require_once dirname(__DIR__) . '/site_settings.php';
@@ -629,6 +630,44 @@ function msk_open_force_intent(PDO $pdo): ?array
     return $row;
 }
 
+/**
+ * Open B2j Hold intent, or null.
+ *
+ * @return array<string, mixed>|null
+ */
+function msk_open_hold_intent(PDO $pdo): ?array
+{
+    msk_ensure_intent_schema($pdo);
+    $stmt = $pdo->query(
+        "SELECT id, intent_type, target_start_ts, status, created_at, applied_at
+         FROM marstek_intent
+         WHERE intent_type = 'hold'
+           AND status IN ('pending', 'active', 'cancel_requested')
+         ORDER BY id DESC LIMIT 1"
+    );
+    $row = $stmt ? $stmt->fetch(PDO::FETCH_ASSOC) : false;
+    if ($row === false || !is_array($row)) {
+        return null;
+    }
+    return $row;
+}
+
+/**
+ * Request cancel of an open intent type. Returns true when a row was updated.
+ */
+function msk_cancel_open_intent(PDO $pdo, string $intentType): bool
+{
+    $open = $intentType === 'hold' ? msk_open_hold_intent($pdo) : msk_open_force_intent($pdo);
+    if ($open === null) {
+        return false;
+    }
+    $upd = $pdo->prepare(
+        "UPDATE marstek_intent SET status = 'cancel_requested' WHERE id = ? AND status IN ('pending','active','cancel_requested')"
+    );
+    $upd->execute([(int)$open['id']]);
+    return true;
+}
+
 $hp = hp_boot();
 hp_require_ready($hp);
 $settings = $hp['settings'];
@@ -659,6 +698,7 @@ if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
                 }
             }
             $open = msk_open_force_intent($pdo);
+            $hold = msk_open_hold_intent($pdo);
             echo json_encode([
                 'ok' => true,
                 'soc_pct' => $liveSoc,
@@ -669,12 +709,73 @@ if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
                 'goal_min' => HP_FORCE_GOAL_SOC_MIN,
                 'goal_max' => HP_FORCE_GOAL_SOC_MAX,
                 'intent' => $open,
+                'hold' => $hold,
+                'p1_drop_active' => hp_p1_drop_show_active(
+                    $settings,
+                    hp_integration_filled($settings, 'marstek'),
+                    hp_integration_active($settings, 'marstek', $stored),
+                    __DIR__ . DIRECTORY_SEPARATOR . 'poller.heartbeat'
+                ),
+            ]);
+            exit;
+        }
+        if ($action === 'hold_start' || $action === 'hold_cancel') {
+            if (!hp_integration_filled($settings, 'marstek') || !hp_integration_active($settings, 'marstek', $stored)) {
+                echo json_encode(['ok' => false, 'error' => 'Marstek is not active.']);
+                exit;
+            }
+            $drop = hp_p1_drop_load($settings);
+            if (($drop['state'] ?? '') === 'active') {
+                echo json_encode(['ok' => false, 'error' => 'Battery idle fault is active. Modes stay disabled until it restores.']);
+                exit;
+            }
+            msk_ensure_intent_schema($pdo);
+            if ($action === 'hold_cancel') {
+                if (!msk_cancel_open_intent($pdo, 'hold')) {
+                    echo json_encode(['ok' => true, 'message' => 'No active Hold.']);
+                    exit;
+                }
+                echo json_encode(['ok' => true, 'message' => 'De-hold requested.']);
+                exit;
+            }
+            $indefinite = isset($_POST['indefinite']) && (string)$_POST['indefinite'] === '1';
+            $untilTs = null;
+            if (!$indefinite) {
+                $untilTs = msk_req_local_ts($_POST, 'until_local');
+                if ($untilTs === null) {
+                    echo json_encode(['ok' => false, 'error' => 'Until date and time is required.']);
+                    exit;
+                }
+                if ($untilTs <= time()) {
+                    echo json_encode(['ok' => false, 'error' => 'Until time must be in the future.']);
+                    exit;
+                }
+            }
+            if (msk_open_hold_intent($pdo) !== null) {
+                echo json_encode(['ok' => false, 'error' => 'Hold is already in progress. De-hold first.']);
+                exit;
+            }
+            msk_cancel_open_intent($pdo, 'force_charge');
+            $ins = $pdo->prepare(
+                "INSERT INTO marstek_intent (intent_type, target_start_ts, status, created_at)
+                 VALUES ('hold', ?, 'pending', ?)"
+            );
+            $ins->execute([$untilTs, time()]);
+            echo json_encode([
+                'ok' => true,
+                'message' => $indefinite ? 'Hold started until de-hold.' : 'Hold started.',
+                'intent_id' => (int)$pdo->lastInsertId(),
             ]);
             exit;
         }
         if ($action === 'intent_start' || $action === 'intent_cancel' || $action === 'intent_set_power') {
             if (!hp_integration_filled($settings, 'marstek') || !hp_integration_active($settings, 'marstek', $stored)) {
                 echo json_encode(['ok' => false, 'error' => 'Marstek is not active.']);
+                exit;
+            }
+            $drop = hp_p1_drop_load($settings);
+            if (($drop['state'] ?? '') === 'active') {
+                echo json_encode(['ok' => false, 'error' => 'Battery idle fault is active. Modes stay disabled until it restores.']);
                 exit;
             }
             msk_ensure_intent_schema($pdo);
@@ -780,6 +881,7 @@ if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
                 echo json_encode(['ok' => false, 'error' => 'A force-charge is already in progress. Cancel it first.']);
                 exit;
             }
+            msk_cancel_open_intent($pdo, 'hold');
             $ins = $pdo->prepare(
                 "INSERT INTO marstek_intent (intent_type, target_soc_pct, status, created_at, charge_w)
                  VALUES ('force_charge', ?, 'pending', ?, ?)"
@@ -1509,12 +1611,13 @@ if ($restartLabel !== '') {
         <section class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-2" aria-label="Control mode">
             <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Mode</p>
             <div id="mskModeBar" class="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1" role="group">
-                <button type="button" data-msk-mode="native" class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-indigo-500 bg-indigo-50 text-indigo-900">Native zero-sum</button>
-                <button type="button" data-msk-mode="force" class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-transparent text-slate-700 hover:bg-white/80<?= $active ? '' : ' opacity-40 cursor-not-allowed' ?>"<?= $active ? '' : ' disabled' ?>>Force charge</button>
+                <button type="button" data-msk-mode="native" class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-indigo-500 bg-indigo-50 text-indigo-900<?= $p1DropShowActive ? ' opacity-40 cursor-not-allowed' : '' ?>"<?= $p1DropShowActive ? ' disabled' : '' ?>>Native zero-sum</button>
+                <button type="button" data-msk-mode="force" class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-transparent text-slate-700 hover:bg-white/80<?= ($active && !$p1DropShowActive) ? '' : ' opacity-40 cursor-not-allowed' ?>"<?= ($active && !$p1DropShowActive) ? '' : ' disabled' ?>>Force charge</button>
+                <button type="button" data-msk-mode="hold" class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-transparent text-slate-700 hover:bg-white/80<?= ($active && !$p1DropShowActive) ? '' : ' opacity-40 cursor-not-allowed' ?>"<?= ($active && !$p1DropShowActive) ? '' : ' disabled' ?>>Hold</button>
                 <button type="button" data-msk-mode="peak" disabled class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-transparent text-slate-400 cursor-not-allowed opacity-60" title="Coming in B2e">Peak shaving</button>
                 <button type="button" data-msk-mode="sauna" disabled class="msk-mode-btn flex-1 min-w-[7rem] px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-transparent text-slate-400 cursor-not-allowed opacity-60" title="Coming in B2e">Sauna prep</button>
             </div>
-            <p id="mskModeHint" class="text-[10px] text-slate-400">Default: Marstek Self Consumption (sum-phase zero). Peak shaving and Sauna prep are placeholders until B2e.</p>
+            <p id="mskModeHint" class="text-[10px] text-slate-400"><?= $p1DropShowActive ? 'Modes are disabled while the battery idle fault is active.' : 'Default: Marstek Self Consumption (sum-phase zero). Hold keeps the pack idle until a time or de-hold. Peak shaving and Sauna prep are placeholders until B2e.' ?></p>
         </section>
 
         <?php if ($active): ?>
@@ -1540,6 +1643,26 @@ if ($restartLabel !== '') {
             </div>
             <p id="mskForceStatus" class="text-sm text-slate-600">Loading status…</p>
             <p class="text-[10px] text-slate-400">Goal <?= (int)HP_FORCE_GOAL_SOC_MIN ?>–<?= (int)HP_FORCE_GOAL_SOC_MAX ?>%. Default <?= (int)HP_FORCE_CHARGE_W_DEFAULT ?> W. Start is disabled when goal is below live SOC. Cancel returns to Self Consumption.</p>
+        </section>
+        <section id="mskHoldPane" class="hidden bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-sm">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Hold</h2>
+            <p class="text-xs text-slate-500">Keep the battery from charging or discharging until a chosen time, or until you de-hold. Poller applies the proven idle write. Confirm Start or De-hold in-page (no admin password).</p>
+            <div class="space-y-2 text-sm">
+                <label class="flex items-center gap-2">
+                    <input type="radio" name="mskHoldKind" id="mskHoldUntil" value="until" checked>
+                    <span>Until date and time</span>
+                </label>
+                <input type="datetime-local" id="mskHoldUntilLocal" class="w-full max-w-xs border border-slate-200 rounded-xl px-3 py-2 font-mono text-sm">
+                <label class="flex items-center gap-2">
+                    <input type="radio" name="mskHoldKind" id="mskHoldIndef" value="indefinite">
+                    <span>Until I de-hold</span>
+                </label>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" id="mskHoldStartBtn" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Start Hold</button>
+                <button type="button" id="mskHoldDeholdBtn" disabled class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">De-hold</button>
+            </div>
+            <p id="mskHoldStatus" class="text-sm text-slate-600">Hold is idle.</p>
         </section>
         <div id="mskForceModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4" role="dialog" aria-modal="true" aria-labelledby="mskForceModalTitle">
             <div class="bg-white rounded-2xl shadow-lg border border-slate-200 max-w-md w-full p-6 space-y-4">
@@ -1953,11 +2076,20 @@ if ($restartLabel !== '') {
   var pollTimer = null;
   var liveSoc = null;
   var openIntent = null;
+  var openHold = null;
+  var p1DropActive = <?= $p1DropShowActive ? 'true' : 'false' ?>;
   var powerRequestInFlight = false;
   /** @type {null|function(): void} */
   var pendingConfirm = null;
-  /** @type {'native'|'force'} */
+  /** @type {'native'|'force'|'hold'} */
   var currentMode = 'native';
+  var holdPane = document.getElementById('mskHoldPane');
+  var holdStartBtn = document.getElementById('mskHoldStartBtn');
+  var holdDeholdBtn = document.getElementById('mskHoldDeholdBtn');
+  var holdUntilRadio = document.getElementById('mskHoldUntil');
+  var holdIndefRadio = document.getElementById('mskHoldIndef');
+  var holdUntilLocal = document.getElementById('mskHoldUntilLocal');
+  var holdStatusEl = document.getElementById('mskHoldStatus');
 
   /**
    * @param {number} w
@@ -2048,6 +2180,9 @@ if ($restartLabel !== '') {
   function applyMode(mode) {
     currentMode = mode;
     forcePane.classList.toggle('hidden', mode !== 'force');
+    if (holdPane) {
+      holdPane.classList.toggle('hidden', mode !== 'hold');
+    }
     paintModeButtons();
   }
 
@@ -2055,12 +2190,86 @@ if ($restartLabel !== '') {
     return !!(openIntent && (openIntent.status === 'pending' || openIntent.status === 'active' || openIntent.status === 'cancel_requested'));
   }
 
+  function holdBusy() {
+    return !!(openHold && (openHold.status === 'pending' || openHold.status === 'active' || openHold.status === 'cancel_requested'));
+  }
+
+  function holdUntilLabel(intent) {
+    if (!intent || intent.target_start_ts == null || intent.target_start_ts === '') {
+      return 'until de-hold';
+    }
+    var ts = Number(intent.target_start_ts) * 1000;
+    if (!Number.isFinite(ts)) {
+      return 'until de-hold';
+    }
+    return 'until ' + new Date(ts).toLocaleString('en-GB', { timeZone: 'Europe/Brussels' });
+  }
+
+  /**
+   * Remaining timed Hold as dd HH:MM. Days are at least two digits; past until-time clamps to 00 00:00.
+   * @param {number} untilTs unix seconds
+   * @return {string}
+   */
+  function holdRemainDdHhMm(untilTs) {
+    var remainSec = Math.max(0, Math.floor(untilTs - (Date.now() / 1000)));
+    var days = Math.floor(remainSec / 86400);
+    var hours = Math.floor((remainSec % 86400) / 3600);
+    var mins = Math.floor((remainSec % 3600) / 60);
+    var dd = days < 10 ? '0' + String(days) : String(days);
+    var hh = hours < 10 ? '0' + String(hours) : String(hours);
+    var mm = mins < 10 ? '0' + String(mins) : String(mins);
+    return dd + ' ' + hh + ':' + mm;
+  }
+
+  function updateHoldButtons() {
+    if (!holdStartBtn || !holdDeholdBtn || !holdStatusEl) {
+      return;
+    }
+    var busy = holdBusy();
+    var untilOk = !!(holdIndefRadio && holdIndefRadio.checked) || !!(holdUntilLocal && holdUntilLocal.value);
+    holdStartBtn.disabled = p1DropActive || busy || !untilOk;
+    holdDeholdBtn.disabled = p1DropActive || !busy;
+    if (holdUntilLocal) {
+      holdUntilLocal.disabled = busy || !!(holdIndefRadio && holdIndefRadio.checked);
+    }
+    if (holdUntilRadio) {
+      holdUntilRadio.disabled = busy;
+    }
+    if (holdIndefRadio) {
+      holdIndefRadio.disabled = busy;
+    }
+    if (busy) {
+      var line = 'Hold ' + String(openHold.status || '') + ' ' + holdUntilLabel(openHold) + '.';
+      var untilTs = openHold.target_start_ts == null || openHold.target_start_ts === ''
+        ? NaN
+        : Number(openHold.target_start_ts);
+      if (Number.isFinite(untilTs) && untilTs > 0) {
+        line += ' ' + holdRemainDdHhMm(untilTs) + ' left';
+      }
+      holdStatusEl.textContent = line;
+    } else {
+      holdStatusEl.textContent = 'Hold is idle.';
+    }
+  }
+
+  function setModeBarDisabled(disabled) {
+    modeBar.querySelectorAll('.msk-mode-btn').forEach(function (btn) {
+      var mode = btn.getAttribute('data-msk-mode');
+      if (mode === 'peak' || mode === 'sauna') {
+        return;
+      }
+      btn.disabled = disabled;
+      btn.classList.toggle('opacity-40', disabled);
+      btn.classList.toggle('cursor-not-allowed', disabled);
+    });
+  }
+
   function updateActionButtons() {
     var goal = parseFloat(String(goalInput.value));
     var goalOk = Number.isFinite(goal) && goal >= goalMin && goal <= goalMax;
     var belowSoc = (liveSoc !== null && Number.isFinite(goal) && goal < liveSoc);
     var busy = intentBusy();
-    startBtn.disabled = !goalOk || belowSoc || busy || liveSoc === null;
+    startBtn.disabled = p1DropActive || !goalOk || belowSoc || busy || liveSoc === null;
     cancelBtn.disabled = !busy;
     goalInput.disabled = busy;
     syncWLabel();
@@ -2085,14 +2294,21 @@ if ($restartLabel !== '') {
       }
       liveSoc = (data.soc_pct === null || data.soc_pct === undefined) ? null : Number(data.soc_pct);
       openIntent = data.intent || null;
+      openHold = data.hold || null;
+      p1DropActive = !!data.p1_drop_active;
+      setModeBarDisabled(p1DropActive);
       if (openIntent && openIntent.charge_w != null && Number.isFinite(Number(openIntent.charge_w))) {
         chargeW = clampChargeW(Number(openIntent.charge_w));
       }
-      // Open force intent -> show Force mode (B2c.6 controls live there).
-      if (intentBusy() && currentMode !== 'force') {
+      if (holdBusy() && currentMode !== 'hold') {
+        applyMode('hold');
+      } else if (intentBusy() && currentMode !== 'force') {
         applyMode('force');
+      } else if (p1DropActive && currentMode !== 'native') {
+        applyMode('native');
       }
       updateActionButtons();
+      updateHoldButtons();
     }).catch(function () {
       /* ignore transient */
     });
@@ -2189,10 +2405,37 @@ if ($restartLabel !== '') {
       return;
     }
     var mode = btn.getAttribute('data-msk-mode');
-    if (mode !== 'native' && mode !== 'force') {
+    if (mode !== 'native' && mode !== 'force' && mode !== 'hold') {
+      return;
+    }
+    if (p1DropActive) {
       return;
     }
     if (mode === currentMode) {
+      return;
+    }
+    if (mode === 'hold' && intentBusy()) {
+      showConfirm(
+        'Force charge is active',
+        'Enabling Hold will disable Force charge and keep the battery idle.',
+        function () {
+          doCancel(function () {
+            applyMode('hold');
+          });
+        }
+      );
+      return;
+    }
+    if (mode === 'force' && holdBusy()) {
+      showConfirm(
+        'Hold is active',
+        'Enabling Force charge will disable Hold.',
+        function () {
+          doHoldCancel(function () {
+            applyMode('force');
+          });
+        }
+      );
       return;
     }
     if (mode === 'native' && intentBusy()) {
@@ -2201,6 +2444,18 @@ if ($restartLabel !== '') {
         'This cancels the active force-charge and returns the Marstek to Self Consumption.',
         function () {
           doCancel(function () {
+            applyMode('native');
+          });
+        }
+      );
+      return;
+    }
+    if (mode === 'native' && holdBusy()) {
+      showConfirm(
+        'Return to Native zero-sum?',
+        'This de-holds and returns the Marstek to Self Consumption.',
+        function () {
+          doHoldCancel(function () {
             applyMode('native');
           });
         }
@@ -2267,9 +2522,100 @@ if ($restartLabel !== '') {
     );
   });
 
+  function doHoldCancel(afterOk) {
+    if (holdDeholdBtn) {
+      holdDeholdBtn.disabled = true;
+    }
+    postAction('hold_cancel').then(function (data) {
+      if (!data || !data.ok) {
+        if (holdStatusEl) {
+          holdStatusEl.textContent = (data && data.error) ? data.error : 'De-hold failed.';
+        }
+        updateHoldButtons();
+        return;
+      }
+      refreshIntent().then(function () {
+        if (typeof afterOk === 'function') {
+          afterOk();
+        }
+      });
+    }).catch(function () {
+      if (holdStatusEl) {
+        holdStatusEl.textContent = 'De-hold request failed.';
+      }
+      updateHoldButtons();
+    });
+  }
+
+  if (holdStartBtn) {
+    holdStartBtn.addEventListener('click', function () {
+      if (holdStartBtn.disabled) {
+        return;
+      }
+      var indefinite = !!(holdIndefRadio && holdIndefRadio.checked);
+      var untilLocal = holdUntilLocal ? String(holdUntilLocal.value || '') : '';
+      var warn = intentBusy()
+        ? 'Force charge is active. Enabling Hold will disable Force charge. '
+        : '';
+      showConfirm(
+        'Start Hold?',
+        warn + (indefinite
+          ? 'Keep the battery idle until you de-hold.'
+          : 'Keep the battery idle until ' + untilLocal.replace('T', ' ') + '.'),
+        function () {
+          postAction('hold_start', {
+            indefinite: indefinite ? '1' : '0',
+            until_local: untilLocal
+          }).then(function (data) {
+            if (!data || !data.ok) {
+              if (holdStatusEl) {
+                holdStatusEl.textContent = (data && data.error) ? data.error : 'Hold start failed.';
+              }
+              return;
+            }
+            refreshIntent();
+          }).catch(function () {
+            if (holdStatusEl) {
+              holdStatusEl.textContent = 'Hold start failed.';
+            }
+          });
+        }
+      );
+    });
+  }
+  if (holdDeholdBtn) {
+    holdDeholdBtn.addEventListener('click', function () {
+      if (holdDeholdBtn.disabled) {
+        return;
+      }
+      showConfirm(
+        'De-hold?',
+        'Stop Hold and return the Marstek to Self Consumption.',
+        function () { doHoldCancel(function () { applyMode('native'); }); }
+      );
+    });
+  }
+  if (holdUntilRadio) {
+    holdUntilRadio.addEventListener('change', updateHoldButtons);
+  }
+  if (holdIndefRadio) {
+    holdIndefRadio.addEventListener('change', updateHoldButtons);
+  }
+  if (holdUntilLocal) {
+    holdUntilLocal.addEventListener('input', updateHoldButtons);
+  }
+
   applyMode('native');
   syncWLabel();
+  updateHoldButtons();
+  setModeBarDisabled(p1DropActive);
   pollTimer = setInterval(refreshIntent, 3000);
+  // Timed Hold remaining dd HH:MM rolls on the minute; tick locally between status polls.
+  setInterval(function () {
+    if (holdBusy() && openHold && openHold.target_start_ts != null && openHold.target_start_ts !== '') {
+      updateHoldButtons();
+    }
+  }, 1000);
   refreshIntent();
 })();
 </script>

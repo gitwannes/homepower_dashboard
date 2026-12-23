@@ -25,6 +25,7 @@ Operator tool (B2a). Kept for re-validation, register smoke, and fail-safe check
    ```
 2. After the probe, `./watchdog.sh resume`. `ensure` restarts the poller within about one minute.
 3. Do **not** run this while B2b product force-charge is active on the live poller.
+3b. Venus accepts **one** Modbus TCP session. Do not start `status` / `hold` / `revert` while `failsafe-arm` (or another probe) is still connected. Ctrl+C the first process first. A refused connect prints `REFUSE: Modbus connect ...` and exits 2; no traceback.
 4. Venus **keeps force-charging** if this process dies without `revert` (Q1.3). Always run `revert` (or confirm Self Consumption in the Marstek app) before restarting the poller after a failed/killed charge.
 5. Prefer `/volume1/web/run_python.sh` on Synology (not bare `python3`).
 
@@ -38,6 +39,7 @@ From `/volume1/web` or `/volume1/web/marstek`:
 /volume1/web/run_python.sh marstek/probe_control.py failsafe-arm
 /volume1/web/run_python.sh marstek/probe_control.py revert
 /volume1/web/run_python.sh marstek/probe_control.py charge-soc --goal 50
+/volume1/web/run_python.sh marstek/probe_control.py hold --risk charge
 ```
 
 | Command | Behaviour |
@@ -48,8 +50,9 @@ From `/volume1/web` or `/volume1/web/marstek`:
 | `charge-soc --goal N` | Charge at 2000 W until SOC ≥ N (40–95), then revert. |
 | `revert` | Stop force + clear setpoints + Self Consumption. |
 | `discharge --export-guard-w N` | Stepped forced discharge 500 / 1000 / 2000 W, house-load capped, export guard N W. Needs a watchdog pause; see below. |
+| `hold --risk charge\|discharge` | B2j candidate Hold write, then score `\|battery\|`. Needs a watchdog pause; see below. |
 
-Useful flags: `--interval 1.0`, `--hold-s 45`, `--low-w 500`, `--high-w 2000`, `--force` (override poller-alive refuse; unsafe; not accepted by `discharge`).
+Useful flags: `--interval 1.0`, `--hold-s 45`, `--low-w 500`, `--high-w 2000`, `--force` (override poller-alive refuse; unsafe; not accepted by `discharge` or `hold`). Hold window: `--hold-probe-s 180`.
 
 ## Discharge probe (B2f.1)
 
@@ -71,6 +74,28 @@ Forced discharge with a house-load cap and an export guard. Acceptance export gu
 - Exit codes: 0 pass; 1 abort or revert not verified; 2 refused before any write.
 - Liveness: the probe rewrites `marstek/probe_discharge.heartbeat` every tick and removes it after the revert. During a pause, the watchdog reverts forced discharge only when that file is missing or older than 30 s, so a live probe is never reverted underneath. If the probe dies (kill -9, dropped SSH), the watchdog reverts within about 90 s instead of at pause expiry. After a successful failsafe clear, `failsafe_revert.py` also removes a leftover heartbeat. Console lines from the probe and from `watchdog.sh` (`log`, `vlog`, and `status`) start with a `YYYY-MM-DD HH:MM:SS` timestamp.
 - Guard trips on single samples (no debounce). Known limit: an export swing after arming trips the guard, it is not prevented.
+
+## Hold probe (B2j)
+
+Candidate AC-idle write: `42000=0x55AA`, setpoints `42020=0` / `42021=0`, `42010=0`. RS485 stays enabled. This is not `revert` (that disables RS485 and returns Self Consumption).
+
+Pass bar for one run: after a **90 s** settle, every sample has `|battery L6| <= 50 W`. Default window `--hold-probe-s 180`. Full B2j.4 PASS needs **two** runs: `--risk charge` while sun would otherwise charge, and `--risk discharge` while house load would otherwise discharge.
+
+Needs a watchdog pause that covers `--hold-probe-s` + 120 s. `--force` is refused.
+
+```bash
+/volume1/web/marstek/watchdog.sh pause 8
+/volume1/web/run_python.sh marstek/probe_control.py hold --risk charge
+/volume1/web/marstek/watchdog.sh resume
+```
+
+Repeat later with `--risk discharge` and a house load on. One pause can cover both runs if enough minutes remain.
+
+- Writes `marstek_forced_state` kind `force_hold` before the first Hold write.
+- Heartbeat: `marstek/probe_hold.heartbeat`. During a pause, watchdog failsafe reverts only when that file is missing or older than 30 s.
+- Ctrl+C / SIGTERM / normal end: revert to Self Consumption and verify readback. A failed revert keeps the record.
+- Exit codes: 0 this risk run passed; 1 fail / abort / revert not verified; 2 refused before any write (including Modbus connect refused while another session is open).
+- Agent does not deploy or run this probe.
 
 ## After probing
 

@@ -1,5 +1,8 @@
 # --- file: marstek/control.py ---
-"""B2b/B5 Modbus force-charge apply/revert (B2a-proven register path)."""
+"""B2b/B5 Modbus force-charge apply/revert (B2a-proven register path).
+
+B2j: apply_hold uses the BE90-proven AC-idle write (RS485 enable, setpoints 0, 42010=0).
+"""
 from __future__ import annotations
 
 from typing import Optional
@@ -45,6 +48,14 @@ def apply_force_charge(client: ModbusTcpClient, watts: int = FORCE_CHARGE_W_DEFA
     client.write_single_register(registers.REG_RS485_CONTROL, registers.RS485_ENABLE)
     client.write_single_register(registers.REG_FORCE_CHARGE_W, w)
     client.write_single_register(registers.REG_FORCE_MODE, registers.FORCE_MODE_CHARGE)
+
+
+def apply_hold(client: ModbusTcpClient) -> None:
+    """B2j Hold: RS485 enable, both setpoints 0, force mode stop. RS485 stays enabled."""
+    client.write_single_register(registers.REG_RS485_CONTROL, registers.RS485_ENABLE)
+    client.write_single_register(registers.REG_FORCE_CHARGE_W, 0)
+    client.write_single_register(registers.REG_FORCE_DISCHARGE_W, 0)
+    client.write_single_register(registers.REG_FORCE_MODE, registers.FORCE_MODE_STOP)
 
 
 def revert_self_consumption(client: ModbusTcpClient) -> None:

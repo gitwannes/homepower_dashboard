@@ -6,7 +6,7 @@ Standalone energy telemetry dashboard for:
 - **P1** digital meter (HomeWizard Local API / DSMR-style JSON)
 - **SMA** WebConnect inverter
 - **Sunny WebBox** gateway (+ SensorBox when present)
-- **Marstek Venus** (optional; Modbus observe + force-charge; **B2i** idle-with-import detect)
+- **Marstek Venus** (optional; Modbus observe + force-charge + Hold; **B2i** idle-with-import detect)
 
 **Runtime host:** Synology DSM (Web Station + Python Task Scheduler). Two sites, each served from its NAS root: DS723 `10.32.251.246` (BE90) and Sofie `192.168.0.250` (Schilde).  
 **License:** [MIT](LICENSE)
@@ -39,7 +39,7 @@ Never put real LAN IPs or site nicknames in committed files.
 |---|---|
 | `logger.py` | 1-minute poll / hot DB writer |
 | `marstek/poller.py` | 1 s Marstek observe; **B2i** idle-with-import detect (`marstek/p1_drop.py`) |
-| `marstek/index.php` | `/marstek` status, force-charge, **B2i** banners |
+| `marstek/index.php` | `/marstek` status, force-charge, Hold, **B2i** banners |
 | `index.php` | Live dashboard. 2-hour pulse; Exchange / Balance / Classic / Phases (A31 series checkboxes); unit-snap W/SOC Y-axis + arrows + keep drag-zoom (`chart_yaxis.js`); optional gas/water rate charts; **B2i** active banner |
 | `settings.php` | Admin password; Unlock + countdown; selective parallel Save probes + `*_active` (AJAX; fail keeps unlock); Clear secrets; DB backup/restore; 1-min CSV (no password) |
 | `analytics.php` | Explorer (`1 day` chip, preset id `today`, plus rolling presets, day pan, mixed 1/5-min ≤24h / 5-min only >24h, Exchange default), deferred two-day compare; unit-snap Y-axis + arrows, freeze on mode switch (A30); Phases checkboxes + keep-zoom + Reset view defaults (A31); power-chart window snap + Phases kWh lines (A33). Gas/water shares the `1 day` chip; its other windows stay end-at-now |

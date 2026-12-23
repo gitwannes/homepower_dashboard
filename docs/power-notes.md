@@ -3,7 +3,7 @@
 
 Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Delivery backlog: [`todo/pipeline.md`](todo/pipeline.md).
 
-**Last checked:** 2026-12-23 (B2i: Marstek P1/CT drop detect; Homepower P1 Online is not proof the Marstek still has the meter)
+**Last checked:** 2026-12-23 (B2j Hold; B2i: Marstek P1/CT drop detect; Homepower P1 Online is not proof the Marstek still has the meter)
 
 ---
 
@@ -271,6 +271,10 @@ After a Marstek power cycle: confirm CT LED and a short native discharge
 If P1 readings vanish in the Marstek app: re-search HomeWizard P1 (FAQ: switch CT type, then search again)
 Homepower banners: index + /marstek; times of earlier faults in system_logs (B2i WARN / SUCCESS)
 ```
+
+## Marstek Hold (B2j)
+
+`/marstek` mode Hold keeps AC power idle until a future Europe/Brussels time, or until De-hold. A timed Hold status line appends remaining time as `dd HH:MM left`. Proven write: RS485 enable, setpoints 0, force mode 0. Intent survives restart; poller death reverts Native for about one watchdog minute, then re-applies if still open. B2i detect is suppressed while Hold is active. An active B2i fault cancels Hold and disables the mode bar.
 
 Detail: [`architecture.md`](architecture.md) § Marstek P1 / CT drop detect.
 

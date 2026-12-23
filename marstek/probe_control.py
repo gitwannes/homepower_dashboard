@@ -11,8 +11,9 @@ Usage (ASCII):
   /volume1/web/run_python.sh marstek/probe_control.py charge-soc --goal 50
   /volume1/web/run_python.sh marstek/probe_control.py revert
   /volume1/web/run_python.sh marstek/probe_control.py discharge --export-guard-w 50
+  /volume1/web/run_python.sh marstek/probe_control.py hold --risk charge
 
-B2f.1 discharge: refuses unless watchdog.sh pause covers the whole probe.
+B2f.1 discharge and B2j hold: refuse unless watchdog.sh pause covers the whole probe.
 Run ./watchdog.sh pause <minutes> first, then resume after the probe.
 
 Primary control path (community Venus E / Duravolt): RS485 enable + force
@@ -101,6 +102,28 @@ PAUSE_PATH = os.path.join(_SCRIPT_DIR, "watchdog.pause")
 # stale limit (a live probe must never be reverted underneath). Keep in step with watchdog.sh.
 DISCHARGE_HEARTBEAT_PATH = os.path.join(_SCRIPT_DIR, "probe_discharge.heartbeat")
 DISCHARGE_HEARTBEAT_STALE_S = 30.0
+
+# B2j Hold probe: candidate AC-idle write. Pass bar is the B1c Hold deadband.
+HOLD_HEARTBEAT_PATH = os.path.join(_SCRIPT_DIR, "probe_hold.heartbeat")
+HOLD_DEADBAND_W = float(registers.HOLD_DEADBAND_W)
+# Native Self Consumption step-up is about 90 s; do not score that lag as Hold.
+HOLD_SETTLE_S = 90.0
+HOLD_DEFAULT_S = 180.0
+HOLD_PAUSE_MARGIN_S = 120.0
+HOLD_RISKS: Tuple[str, ...] = ("charge", "discharge")
+
+
+def _modbus_connect_fail_lines(host: str, exc: OSError) -> List[str]:
+    """ASCII operator lines for a failed Modbus TCP connect. No traceback."""
+    lines: List[str] = [f"REFUSE: Modbus connect {host}:502 failed: {exc}"]
+    err_no = getattr(exc, "errno", None)
+    # 111 Linux, 61 macOS, 10061 Windows.
+    if isinstance(exc, ConnectionRefusedError) or err_no in (111, 61, 10061):
+        lines.append(
+            "Venus accepts one Modbus TCP session. "
+            "Stop the other probe (failsafe-arm / hold / ...) or the poller, then retry."
+        )
+    return lines
 
 
 def _log(msg: str) -> None:
@@ -626,6 +649,30 @@ def export_breach(p1_grid_w: Optional[int], guard_w: int) -> bool:
     return p1_grid_w is not None and int(p1_grid_w) < -int(guard_w)
 
 
+def hold_sample_ok(battery_w_l6: Optional[float]) -> Tuple[bool, str]:
+    """True when L6 battery W is inside the B1c Hold deadband."""
+    if battery_w_l6 is None:
+        return False, "battery_w_l6 missing"
+    batt = float(battery_w_l6)
+    ok = abs(batt) <= HOLD_DEADBAND_W
+    return ok, f"batt_l6={batt:.0f}W deadband=+/-{HOLD_DEADBAND_W:.0f}W"
+
+
+def evaluate_hold_window(rows: List[Dict[str, Any]]) -> Tuple[bool, str]:
+    """Pass only when every scored sample is inside the Hold deadband."""
+    if not rows:
+        return False, "no scored samples in hold window"
+    bad: List[str] = []
+    for row in rows:
+        ok, msg = hold_sample_ok(row.get("battery_w_l6"))
+        if not ok:
+            bad.append(msg)
+    if bad:
+        return False, f"hold window fail n={len(rows)} first={bad[0]}"
+    last = rows[-1].get("battery_w_l6")
+    return True, f"hold window ok n={len(rows)} last_batt_l6={last}W"
+
+
 class _DischargeAbort(Exception):
     """Safety abort: the probe reverts to Self Consumption and logs the reason."""
 
@@ -656,6 +703,31 @@ def _forced_state_raw(meter_db: str) -> Optional[str]:
     finally:
         conn.close()
     return None if row is None else str(row[0])
+
+
+def _write_forced_hold_record(meter_db: str) -> None:
+    """Persist kind=force_hold BEFORE the first Hold write.
+
+    A crash after this point is reverted by watchdog failsafe or poller startup.
+    """
+    record: Dict[str, Any] = {
+        "kind": "force_hold",
+        "intent_id": None,
+        "charge_w": 0,
+        "discharge_w": 0,
+        "ts": int(time.time()),
+        "pid": os.getpid(),
+    }
+    conn = sqlite3.connect(meter_db, timeout=10)
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (FORCED_STATE_KEY, json.dumps(record)),
+            )
+    finally:
+        conn.close()
 
 
 def _write_forced_discharge_record(meter_db: str, discharge_w: int) -> None:
@@ -714,21 +786,42 @@ def _latest_solar_w(meter_db: str) -> int:
 # ---------------------------------------------------------------------------
 # B2f.1 discharge probe: stepped run.
 # ---------------------------------------------------------------------------
-def _write_discharge_heartbeat(now: float) -> None:
-    """Write the probe heartbeat ("<epoch> <pid>") atomically. OSError propagates to the caller."""
-    tmp = DISCHARGE_HEARTBEAT_PATH + ".tmp"
+def _write_probe_heartbeat(path: str, now: float) -> None:
+    """Write a probe heartbeat ("<epoch> <pid>") atomically. OSError propagates to the caller."""
+    tmp = path + ".tmp"
     with open(tmp, "w", encoding="ascii") as fh:
         fh.write(f"{now:.3f} {os.getpid()}\n")
-    os.replace(tmp, DISCHARGE_HEARTBEAT_PATH)
+    os.replace(tmp, path)
+
+
+def _remove_probe_heartbeat(path: str) -> None:
+    """Remove a probe heartbeat once that probe is done. Missing file means no live probe."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        _log(f"WARN: could not remove probe heartbeat {path}: {exc}")
+
+
+def _write_discharge_heartbeat(now: float) -> None:
+    """Write the discharge-probe heartbeat. OSError propagates to the caller."""
+    _write_probe_heartbeat(DISCHARGE_HEARTBEAT_PATH, now)
 
 
 def _remove_discharge_heartbeat() -> None:
-    """Remove the heartbeat once the probe is done. A missing file means no live probe."""
-    try:
-        os.remove(DISCHARGE_HEARTBEAT_PATH)
-    except FileNotFoundError:
-        pass
+    """Remove the discharge heartbeat once the probe is done."""
+    _remove_probe_heartbeat(DISCHARGE_HEARTBEAT_PATH)
 
+
+def _write_hold_heartbeat(now: float) -> None:
+    """Write the Hold-probe heartbeat. OSError propagates to the caller."""
+    _write_probe_heartbeat(HOLD_HEARTBEAT_PATH, now)
+
+
+def _remove_hold_heartbeat() -> None:
+    """Remove the Hold heartbeat once the probe is done."""
+    _remove_probe_heartbeat(HOLD_HEARTBEAT_PATH)
 
 
 def _discharge_step(
@@ -970,6 +1063,144 @@ def cmd_discharge(
     return outcome if revert_ok else 1
 
 
+def _hold_readback_armed(bucket: Dict[int, int]) -> Tuple[bool, str]:
+    """Candidate Hold write must leave RS485 enabled and force mode at stop."""
+    checks: Dict[str, Tuple[Optional[int], int]] = {
+        "42000 rs485": (bucket.get(registers.REG_RS485_CONTROL), registers.RS485_ENABLE),
+        "42010 force_mode": (bucket.get(registers.REG_FORCE_MODE), registers.FORCE_MODE_STOP),
+        "42020 charge_w": (bucket.get(registers.REG_FORCE_CHARGE_W), 0),
+        "42021 discharge_w": (bucket.get(registers.REG_FORCE_DISCHARGE_W), 0),
+    }
+    bad = [f"{name}={got} (want {want})" for name, (got, want) in checks.items() if got != want]
+    if bad:
+        return False, "hold arm readback mismatch: " + "; ".join(bad)
+    return True, "hold arm readback ok"
+
+
+def _revert_and_verify_hold(session: ProbeSession, meter_db: str) -> bool:
+    """Revert to Self Consumption, read back, clear the Hold record only when verified."""
+    session.step = "hold_revert"
+    try:
+        session.revert_self_consumption()
+    except ModbusTcpError as exc:
+        session.event("fail", f"revert write failed: {exc}; forced-state record kept")
+        return False
+    try:
+        bucket = _read_bucket(session.client)
+    except (ModbusTcpError, OSError) as exc:
+        session.event("fail", f"readback failed: {exc}; forced-state record kept")
+        return False
+    checks: Dict[str, Tuple[Optional[int], int]] = {
+        "42010 force_mode": (bucket.get(registers.REG_FORCE_MODE), registers.FORCE_MODE_STOP),
+        "42021 discharge_w": (bucket.get(registers.REG_FORCE_DISCHARGE_W), 0),
+        "42000 rs485": (bucket.get(registers.REG_RS485_CONTROL), registers.RS485_DISABLE),
+        "43000 work_mode": (bucket.get(registers.REG_WORK_MODE), 1),
+    }
+    bad = [f"{name}={got} (want {want})" for name, (got, want) in checks.items() if got != want]
+    if bad:
+        session.event("fail", "readback mismatch: " + "; ".join(bad) + "; forced-state record kept")
+        return False
+    _clear_forced_state_db(meter_db)
+    session.event("pass", "revert verified; forced-state record cleared")
+    return True
+
+
+def cmd_hold(
+    session: ProbeSession,
+    meter_db: str,
+    risk: str,
+    hold_s: float,
+    pause_end: float,
+) -> int:
+    """B2j candidate Hold: RS485 enable + setpoints 0 + 42010=0, then score |battery|."""
+    session.step = "hold_gate"
+    baseline = session.sample()
+    session.event(
+        "note",
+        "baseline risk={risk} soc={soc} batt_l6={batt} p1={p1} rs485={rs} force={fm}".format(
+            risk=risk,
+            soc=baseline.get("soc_pct"),
+            batt=baseline.get("battery_w_l6"),
+            p1=baseline.get("p1_grid_w"),
+            rs=baseline.get("rs485_control"),
+            fm=baseline.get("force_mode"),
+        ),
+    )
+    if _forced_state_raw(meter_db) is not None:
+        session.event(
+            "fail",
+            "forced-state record already present; let failsafe or startup clear it first",
+        )
+        return 2
+
+    try:
+        _write_hold_heartbeat(time.time())
+    except OSError as exc:
+        session.event("fail", f"heartbeat write failed before arming: {exc}")
+        _remove_hold_heartbeat()
+        return 2
+    _write_forced_hold_record(meter_db)
+    session.event("note", "forced-state record written (force_hold) before first write")
+    session._force_active = True
+    outcome = 1
+    try:
+        session.step = "hold_arm"
+        session.write_reg(registers.REG_RS485_CONTROL, registers.RS485_ENABLE, "RS485 enable 0x55AA")
+        session.write_reg(registers.REG_FORCE_CHARGE_W, 0, "force charge setpoint 0")
+        session.write_reg(registers.REG_FORCE_DISCHARGE_W, 0, "force discharge setpoint 0")
+        session.write_reg(registers.REG_FORCE_MODE, registers.FORCE_MODE_STOP, "force mode stop")
+        session.commanded_w = 0.0
+        armed = _read_bucket(session.client)
+        ok_arm, arm_msg = _hold_readback_armed(armed)
+        if not ok_arm:
+            session.event("fail", arm_msg)
+        else:
+            session.event("pass", arm_msg)
+            session.step = "hold_settle"
+            settle_end = time.time() + HOLD_SETTLE_S
+            score_end = time.time() + float(hold_s)
+            scored: List[Dict[str, Any]] = []
+            aborted = False
+            while not session._stop and time.time() < score_end:
+                if time.time() >= pause_end:
+                    session.event("fail", "maintenance pause expired during Hold probe")
+                    aborted = True
+                    break
+                try:
+                    _write_hold_heartbeat(time.time())
+                except OSError as exc:
+                    session.event("fail", f"heartbeat write failed: {exc}")
+                    aborted = True
+                    break
+                row = session.sample()
+                now = time.time()
+                if now >= settle_end:
+                    session.step = "hold_score"
+                    scored.append(row)
+                sleep_for = session.interval_s
+                if sleep_for > 0 and not session._stop:
+                    time.sleep(sleep_for)
+            if session._stop:
+                session.event("fail", "Hold probe stopped before the window finished")
+            elif aborted:
+                pass
+            else:
+                ok_win, win_msg = evaluate_hold_window(scored)
+                session.event("pass" if ok_win else "fail", win_msg)
+                if ok_win:
+                    outcome = 0
+                    session.event(
+                        "note",
+                        f"risk={risk} run passed. Full B2j.4 PASS still needs the other risk run.",
+                    )
+    except ModbusTcpError as exc:
+        session.event("fail", f"modbus error: {exc}")
+
+    revert_ok = _revert_and_verify_hold(session, meter_db)
+    _remove_hold_heartbeat()
+    return outcome if revert_ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="probe_control.py",
@@ -1032,6 +1263,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=60.0,
         help="hold seconds at each step setpoint (default 60)",
     )
+    p_hold = sub.add_parser(
+        "hold",
+        help="B2j candidate Hold: RS485 enable + 42010=0, score |battery| <= 50 W",
+    )
+    p_hold.add_argument(
+        "--risk",
+        required=True,
+        choices=HOLD_RISKS,
+        help="charge = sun / would-charge interval; discharge = house-load interval",
+    )
+    p_hold.add_argument(
+        "--hold-probe-s",
+        dest="hold_probe_s",
+        type=float,
+        default=HOLD_DEFAULT_S,
+        help=f"Hold window seconds including {HOLD_SETTLE_S:.0f}s settle (default {HOLD_DEFAULT_S:.0f})",
+    )
     sub.add_parser("revert", help="stop force + disable RS485 + self consumption")
     return p
 
@@ -1044,6 +1292,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
         if int(args.export_guard_w) < 0:
             _log("REFUSE: --export-guard-w must be >= 0")
+            return 2
+    if args.cmd == "hold":
+        if args.force:
+            _log("REFUSE: hold does not accept --force; pause the poller instead.")
+            return 2
+        if float(args.hold_probe_s) <= HOLD_SETTLE_S:
+            _log(
+                f"REFUSE: --hold-probe-s must be > {HOLD_SETTLE_S:.0f}s settle "
+                f"(got {float(args.hold_probe_s):.0f}s)"
+            )
             return 2
     running, why = _poller_seems_running()
     if running and not args.force:
@@ -1059,6 +1317,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             _log(
                 f"REFUSE: maintenance pause has {max(0.0, remaining):.0f}s left; "
                 f"discharge needs {need:.0f}s."
+            )
+            _log("  ./marstek/watchdog.sh pause <minutes>  (then probe, then ./marstek/watchdog.sh resume)")
+            return 2
+    if args.cmd == "hold":
+        remaining = _pause_expiry() - time.time()
+        need = float(args.hold_probe_s) + HOLD_PAUSE_MARGIN_S
+        if remaining < need:
+            _log(
+                f"REFUSE: maintenance pause has {max(0.0, remaining):.0f}s left; "
+                f"hold needs {need:.0f}s."
             )
             _log("  ./marstek/watchdog.sh pause <minutes>  (then probe, then ./marstek/watchdog.sh resume)")
             return 2
@@ -1101,7 +1369,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     rc = 1
     p1_reader: Optional[P1Reader] = None
     try:
-        client.connect()
+        try:
+            client.connect()
+        except OSError as exc:
+            for line in _modbus_connect_fail_lines(host, exc):
+                _log(line)
+            capture.add_event("init", "fail", f"modbus connect failed: {exc}")
+            if args.cmd == "status":
+                _log("status failed: no control writes (no auto-revert)")
+            overall = "error"
+            rc = 2
+            return rc
         capture.add_event("init", "note", f"connected {host}:502 unit={unit_id}")
         _log(f"connected {host}:502 unit={unit_id}")
 
@@ -1115,6 +1393,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif args.cmd == "charge-soc":
             rc = cmd_charge_soc(
                 session, float(args.goal), int(args.watts), float(args.timeout_s)
+            )
+        elif args.cmd == "hold":
+            rc = cmd_hold(
+                session,
+                meter_db,
+                str(args.risk),
+                float(args.hold_probe_s),
+                _pause_expiry(),
             )
         elif args.cmd == "discharge":
             # P1 is polled in its own thread so the export guard never waits on the HTTP fetch.
@@ -1149,6 +1435,19 @@ def main(argv: Optional[List[str]] = None) -> int:
                 rc = 1
 
         overall = "pass" if rc == 0 else ("fail" if rc == 1 else "error")
+    except OSError as exc:
+        for line in _modbus_connect_fail_lines(host, exc):
+            _log(line)
+        capture.add_event(session.step, "fail", f"modbus connect failed: {exc}")
+        if session._force_active and not session.leave_forced:
+            try:
+                session.revert_self_consumption()
+            except Exception as rev_exc:
+                _log(f"revert after error failed: {rev_exc}")
+        elif args.cmd == "status":
+            _log("status failed: no control writes (no auto-revert)")
+        overall = "error"
+        rc = 1
     except Exception as exc:
         _log(f"ERROR: {exc}")
         traceback.print_exc()
