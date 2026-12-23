@@ -1,9 +1,9 @@
 # --- file: docs/todo/phaseB-battery.md ---
 # Phase B — Battery (Marstek Venus) + Policy Engine
 
-**Status:** **B1**–**B1d** / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** Done. **B2h** (filter UX) / **B2e** / **B2g** open. Future roadmap unlettered (no **B3+**).
+**Status:** **B1**–**B1d** / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** Done. **B2i** coding (close held). **B2j** kickoff. **B2h** (filter UX) / **B2e** / **B2g** open. Future roadmap unlettered (no **B3+**).
 
-**Last updated:** 2026-12-22 (**B2f** Done; **A36** next kickoff; **B2e** unblocked)
+**Last updated:** 2026-12-23 (**B2j** triaged + kickoff started; **B2i** close held)
 
 **Product reference (observe / graphs):** [`docs/architecture.md`](../architecture.md) § Marstek observe · [`docs/deploy.md`](../deploy.md) (poller + watchdog tasks).
 
@@ -27,6 +27,8 @@
 * [6h. B2c — Mode switch + status pane (Done)](#6h-b2c--mode-switch--status-pane-done)
 * [6i. B2d — Charge-cycle history table (Done)](#6i-b2d--charge-cycle-history-table-done)
 * [6i2. B2h — Charge-cycle filter UX (open, triaged)](#6i2-b2h--charge-cycle-filter-ux-open-triaged)
+* [6i3. B2i — Marstek P1 / CT drop detect + root cause (kickoff)](#6i3-b2i--marstek-p1--ct-drop-detect--root-cause-kickoff)
+* [6i4. B2j — Mode Hold until time or manual de-hold (kickoff)](#6i4-b2j--mode-hold-until-time-or-manual-de-hold-kickoff)
 * [6j. B2e — Policy engine remainder (open)](#6j-b2e--policy-engine-remainder-open)
 * [6k. B2f — Discharge probe + watchdog revert (Done)](#6k-b2f--discharge-probe--watchdog-revert-done)
 * [6l. B2g — Budget + peak modes + force-capped submode (open, triaged)](#6l-b2g--budget--peak-modes--force-capped-submode-open-triaged)
@@ -40,7 +42,7 @@
 
 ## 0. Architectural Context & Active Locks
 
-**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** / **A34** / **W4** / **W4b** / **W4c** / **H8** (Done) → **A36** → **B2e** → **B2g** → **B2h** → **W1**. A36 is the next kickoff. Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
+**Global Pipeline:** `B1`–`B1d` / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** / **A34** / **W4** / **W4b** / **W4c** / **H8** (Done) → **B2j** → **A36** → **B2e** → **B2g** → **B2h** → **W1**. **B2i** In progress (close held). Parallel: **H6** / **H7** / **W3** / **A35**. Future roadmap unlettered.
 
 | Phase | Status | Summary |
 | :--- | :--- | :--- |
@@ -54,7 +56,9 @@
 | **B2c** | **Done** 2026-12-07 | `/marstek` mode switch + status/pack/technical restructure; RTE cap; open-day Homepower delta; Work mode in Technical. Product: [`architecture.md`](../architecture.md). |
 | **B2d** | **Done** 2026-12-09 | Charge-cycle history + Option D filters + ΔSOC&lt;1%. Product: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md). |
 | **B2h** | open (triaged) | Edit / refine Charge cycles table filters on `/marstek`. Section 6i2. |
-| **B2e** | open | Prior **B2** body: Peak Guard / Heavy-Load / BMS cal + remaining Q4.2 states (design locks `Q1`–`Q5` / `Q6.1`–`Q6.2`). |
+| **B2i** | coding (close held) | bugfix: Marstek lost HomeWizard P1 / CT; battery idle, grid imported. Detect + root cause. Code in clone. Deploy/smoke unconfirmed. Section 6i3. |
+| **B2j** | kickoff | `/marstek` mode Hold: no charge or discharge until a chosen time, or indefinite until manual de-hold. Kickoff 2026-12-23. Locks not closed. Section 6i4. |
+| **B2e** | kickoff | Prior **B2** body: Peak Guard / Heavy-Load / BMS cal + remaining Q4.2 states. Kickoff 2026-12-22. Locks not closed. |
 | **B2f** | **Done** 2026-12-22 | Discharge probe + watchdog revert on poller death. Section 6k. Product: [`architecture.md`](../architecture.md) · [`deploy.md`](../deploy.md) · [`probe_control.md`](../../marstek/probe_control.md). |
 | **B2g** | open (triaged) | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped). Section 6l. |
 | **B4** | **Done** 2026-12-06 | Pack lifetime lost + RTE on `/marstek`. Product: [`architecture.md`](../architecture.md) § Marstek. |
@@ -523,19 +527,190 @@ No product code until `kickoff B2h` + `implement`.
 
 ---
 
-## 6j. B2e — Policy engine remainder (open)
+## 6i3. B2i — Marstek P1 / CT drop detect + root cause (kickoff)
 
-**Status:** open (Sequence after **W1** unless reordered)  
+**Status:** coding 2026-12-23. Not closed. Operator deploy BE90 then Sofie.  
+**Size:** TBD  
+**Depends on:** **B1** observe (poller + P1 + battery W). Not a reopen of **B2f**. Not folded into **B2e** or **A35**.
+
+### Verbatim (2026-12-23, operator)
+
+> battery was force-charged yesterday, sits at about 37% since then, why doens't it discharge to have a +-0 net?
+
+> the battery LED for CT and BT is off -- LED for GRID is up, no WARN - app cannot connect, tried turning it off and onn again, same result
+> what do i do
+
+> wifi led is indeed on
+> P1 meter (homewizard, that is the only one I have) is operational - homewizard app works ok
+> P1 was disconnected in the app - i'm not sure what I did, but now it is operational again
+> most important: why did this happen and how can this be avoided! triage as bugfix & kickoff
+
+Placement answers 2026-12-23: letter **B**, new subphase; Sequence **#1** ahead of **A36**; scope **detect + alarm**, plus **find root cause of today's occurrence**.
+
+### Verified facts (2026-12-23, live BE90 + docs)
+
+* After force-charge cancel 2026-12-22 11:23, battery AC stayed **0 W** while grid imported. SOC drifted ~39.1% → ~36.1% (idle drain). Day discharge 2026-12-23 morning was **0.00 kWh**.
+* Operator: CT LED off, GRID LED on, WARN off, WIFI LED on. Marstek app showed HomeWizard P1 **disconnected**. HomeWizard app itself stayed operational. Homepower P1 (`logger.py`) stayed Online.
+* Self Consumption on Venus requires the paired meter (manual: CT LED = meter connected). Homepower does not read a Marstek CT/P1-link register (`REG_FAULT_CODE` unset). `/marstek` showed work mode Self consumption and Hold.
+* After the operator restored P1 in the Marstek app: battery discharged. Brief overshoot to about **-2492 W** with grid export about **-1.9 kW**, then settled (example 09:25: battery about **-558 W**, SOC **37.0%**, Discharge). Native zero-sum is working again.
+* Last prior native discharge to the 12% floor: 2026-12-17 ~15:30. From then until 2026-12-22 the pack sat at/under the floor, so a P1 drop in that window would have been invisible.
+* Exact drop time is **not** verified. First warehouse evidence of idle-with-import after usable SOC returned: 2026-12-22 ~11:12 (after force-charge cancel / discharge-probe pause). Whether P1 was already down at 11:05 cancel is not verified (poller paused; battery samples null).
+* Homepower and the Marstek are two separate HomeWizard clients. Homepower staying Online does **not** prove the Marstek still has the meter.
+* Marstek NL install note: HomeWizard P1 needs Local API on, same LAN, IP entered in the Marstek app. FAQ: static IP recommended; if no readings, set CT to another type then re-search HW P1. Community reports HW P1 “beta” drops while the HomeWizard app still works. Those reports are **not** proof of this site’s trigger.
+
+### Root cause (2026-12-23 investigation)
+
+Product write-up: [`docs/architecture.md`](../architecture.md) § Marstek P1 / CT drop detect. Ops checklist: [`docs/power-notes.md`](../power-notes.md) § Marstek P1 / CT.
+
+* **Symptom cause (Certain):** Marstek had no P1/CT session, so Self Consumption did not discharge.
+* **Warehouse:** idle-with-import already at **11:12** on 2026-12-22 (Hold 0 W, ~3.5 kW import, SOC 36.2%), after the first cancel and the discharge-probe pause. Same pattern from **11:25** until **09:23** on 2026-12-23. Discharge resumed **09:24**.
+* **poller.log:** poller stayed up after 11:23; Modbus reconnects only at the 11:12 and 11:18 starts. No overnight poller death.
+* **Trigger of this drop (Unknown):** firmware/session drop, DHCP/IP change, Local API blip, P1 power, the 22 Dec Modbus force/revert/probe sequence, or operator app action. Not proven.
+* Homepower poller holding Modbus TCP is **not** shown to have caused the drop.
+* Live read-only check 2026-12-23 ~09:49: `/marstek` Modbus OK, Self consumption, Discharge about -500 W. CT LED / Marstek-app P1 pair were not re-probed from this clone.
+
+### Locks (2026-12-23, operator)
+
+Operator locked the Wave 1 answers, then the numeric detect values. `write code` is not the authorize verb.
+
+| ID | Lock |
+| :--- | :--- |
+| **B2i.1 Detect** | All of these, held continuously: SOC **> 14%** (hardware floor **12%** + **2%** margin); `\|battery\|` **≤ 50 W** (existing Hold deadband); Homepower grid import **≥ 100 W**; hold **4 minutes**. |
+| **B2i.2 Mode gate** | Evaluate only in Self Consumption. Do not raise while force-charging. Do not raise under later peak-shaving / forced override. |
+| **B2i.3 Surface** | Banner on the main page (`index.php`), banner on `/marstek`, and a `system_logs` row. **A35** notifier stays out. |
+| **B2i.4 Sites** | Same rule on BE90 and Sofie (L8). Operator deploys BE90 first, then Sofie. |
+| **B2i.5 Root cause** | In this phase: warehouse + `poller.log` timeline, a read-only Marstek/HomeWizard probe (no writes), and an Ops checklist (static IP, Local API, firmware, CT003). |
+| **B2i.6 Out** | No Marstek Modbus writes as part of detect. No `notifier.py`. No CT/fault register read (`REG_FAULT_CODE` stays unset). |
+| **B2i.7 Resolve UI** | While the fault is active: banner on `index.php` and `/marstek`, and both banners show the time the current fault was detected. When OK again: remove the `index.php` banner. Leave a `/marstek` banner, changed to resolved, with detected time and restored time of the latest fault. A new fault replaces a still-visible resolved banner with the active banners. |
+| **B2i.8 Ship** | Detect code and the root-cause write-up ship together. |
+| **B2i.9 Detector** | `marstek/poller.py` owns detect. Persist the incident in `app_settings` for PHP. Write `system_logs` from the poller. `logger.py` stays the 1-min P1 writer. PHP only displays. No detect on page load. |
+| **B2i.10 Mode signals** | Raise only when Marstek is configured and `marstek_active=1`; no open `force_charge` intent; no `marstek_forced_state`; `work_mode == 1`; watchdog is not paused. |
+| **B2i.11 Stale inputs** | Do not raise or keep B2i when Homepower P1 cannot be read, poller heartbeat is stale, Modbus link is down, or battery W / SOC is null. Reset the 4-minute hold. Existing P1 fatal, A15 inactive, and `/marstek` heartbeat/link stay the surface for those faults. |
+| **B2i.12 Inactive** | Suppress B2i detect and banners while Marstek is configured but inactive. |
+| **B2i.13 Copy + log** | Active, both pages: `Battery idle while the grid is importing. Check the Marstek P1 / CT connection. Detected DD/MM/YYYY HH:MM. Faults: N.` Resolved, `/marstek` only: `Resolved. Battery idle while the grid was importing. Detected DD/MM/YYYY HH:MM. Restored DD/MM/YYYY HH:MM. Faults: N.` Detected time = when the 4-minute hold completes. Restored time = first later sample where the detect rule is false, or where a stale-input suppress starts after an active fault. Banner times are the current / latest fault only. Earlier occurrence times stay in `system_logs`. `system_logs`: one `WARN` at detect, one `SUCCESS` at restore. No per-tick streak. |
+| **B2i.14 Resolved dismiss** | The resolved `/marstek` banner stays until the operator presses **X**. Dismiss is stored so a reload does not restore that resolved banner. **X** also resets the fault count to **0**. |
+| **B2i.15 Fault count** | Each detected B2i fault increments **N** by 1 since the last **X**. Visible B2i banners show **N**. **X** is on the resolved `/marstek` banner only. |
+
+### Hold-time check (2026-12-23)
+
+* **100 W** is realistic. Native steady-state grid sat about **-50 to +60 W** (avg about **+40 W**). Overnight house draw is **220–333 W**. A 100 W floor sits above normal zero-sum residual and below typical night load.
+* Documented native step-up lag is about **90 s**. Index refresh is **60 s**; `readings` are **1-minute**. Operator locked hold at **4 minutes** (above the earlier 2-minute proposal and the 3-minute recommendation). A Hold-to-discharge start lag is still not separately measured. Four minutes covers the known 90 s lag plus that unmeasured start lag with margin.
+
+### Operator answers (2026-12-23, after detect locks)
+
+* Item 1 locked as **B2i.7**.
+* Items 2, 3, 4, 6: operator asked for a proposal. Not locked.
+* Item 5: operator asked when configured-but-inactive happens.
+* Item 7 locked as **B2i.8**.
+* Later the same morning: `all ok` on proposals 2–6 (including inactive suppress). Resolved banner stays until manual **X** (**B2i.14**).
+* Overlap: a new B2i fault adds the fault count on the banner. **X** resets the count to 0. Previous occurrence times are in the logs, not on the banner (**B2i.15**).
+
+### Item 5 — configured but inactive (verified)
+
+**Configured** means Settings has a Marstek IP. **Inactive** means `marstek_active=0`.
+
+That flag is written on Settings Save: L22 probes Modbus; success sets `1`, fail or offline sets `0` and shows a dismissible modal. Index already shows the A15 banner `Marstek is configured but inactive. Open Settings, fix credentials if needed, and Save to re-probe.` `/marstek` shows the same inactive notice. The poller stays up, keeps the heartbeat, and skips Modbus. Index live battery UI is hidden (L21).
+
+This is **not** the 2026-12-23 P1/CT drop. That incident kept Modbus up, `marstek_active=1`, work mode Self consumption, and Hold.
+
+Not this state: empty IP (not configured; poller exits); poller dead while `marstek_active=1` (still Active; heartbeat stale).
+
+### Proposals (2026-12-23; locked as B2i.9–B2i.14)
+
+Operator confirmed these proposals (`all ok`) and locked resolved dismiss as manual **X**.
+
+### Implement (2026-12-23)
+
+Code is in the clone: `marstek/p1_drop.py`, `marstek/poller.py`, `marstek/p1_drop.php`, `index.php`, `marstek/index.php`. Product docs: [`architecture.md`](../architecture.md), [`deploy.md`](../deploy.md), [`power-notes.md`](../power-notes.md), root [`README.md`](../../README.md). Operator deploys BE90 first, then Sofie, then `watchdog.sh restart`.
+
+### Close (2026-12-23) — held
+
+Operator ordered `close phase`. Last DoD docs audit ran. Product docs match the clone. **Done is held:** BE90 then Sofie deploy, `watchdog.sh restart`, and smoke are not confirmed in this chat. No B2i migrator to delete.
+
+* [ ] Operator confirms BE90 deploy + poller restart + smoke
+* [ ] Operator confirms Sofie deploy + poller restart + smoke
+* [ ] Then mark **B2i** Done in pipeline and trim this section to pointers
+
+---
+
+## 6i4. B2j — Mode Hold until time or manual de-hold (kickoff)
+
+**Status:** kickoff 2026-12-23. Locks not closed.  
+**Size:** TBD  
+**Depends on:** **B1** observe, **B2b/B5** force-charge write path, **B2c** mode bar, **B2f** forced-state / failsafe. Not the same as **B1c** battery-state Hold (±50 W). Not the same as **B2e** HOLD (keep SOC until a heavy load). **B2g** owns the later mode-bar rewrite.
+
+### Verbatim (2026-12-23, operator)
+
+> close phase, then triage a new item: add an additional item to the mode: "Hold" - where a time can be entered untill when the battery should not charge or discharge - also, indefinite hold until manual de-hold is also possibile - kickoff this
+
+Placement answers 2026-12-23: new letter-**B** subphase **B2j**; Sequence **#1** ahead of **A36**.
+
+### Verified facts (2026-12-23, code + docs)
+
+* `/marstek` mode bar today: **Native zero-sum**, **Force charge**, **Peak shaving** / **Sauna prep** (disabled, “Coming in B2e”).
+* Product poller writes force-charge and reverts to Self Consumption. It does not command a timed Hold.
+* `42010=0` is documented as stop/standby. **B2e O11:** a true SOC-hold register was never probed. `42010=0` is not proven to block both charge and discharge under Self Consumption.
+* B2f failsafe reverts leftover forced state when the poller dies. A B2j Hold that uses Modbus must survive or explicitly revert on poller death — not locked.
+* **B2i** detect raises when SOC > 14%, `|battery|` ≤ 50 W, and grid import ≥ 100 W for 4 minutes in Self Consumption. An intentional Hold would match that symptom unless B2i is gated.
+
+### Open for kickoff
+
+Wave 1 (asked 2026-12-23; answers not locked):
+
+1. Control path: prove `42010=0` holds AC at ~0 W, or another write, or wait for an O11 probe.
+2. Until-time: clock time today only, or date+time. Timezone Europe/Brussels.
+3. At until-time: return to Native zero-sum, or stay Hold until de-hold.
+4. Force-charge while Hold is selected: refuse, cancel Hold, or queue.
+5. B2i detect during Hold: suppress, or leave it to alarm.
+6. Sites: BE90 and Sofie, same as L8.
+7. Persist Hold across poller restart / NAS reboot.
+
+No product code until locks are in this section and the operator says `implement`.
+
+---
+
+## 6j. B2e — Policy engine remainder (kickoff)
+
+**Status:** kickoff 2026-12-22 (operator proceeded out of Sequence; **A36** remains #1). Locks not closed.  
 **Size:** L  
-**Id note:** Operator ordered expand slice “B2c” = prior **B2** body → **B2e**. Design locks `Q1.x`–`Q5.x`, `Q6.1`–`Q6.2` remain authoritative here.
+**Id note:** Operator ordered expand slice “B2c” = prior **B2** body → **B2e**. Design locks `Q1.x`–`Q5.x`, `Q6.1`–`Q6.2` remain the starting point. Later **B2f** / **B2g** / **W3** cuts can revise them at this kickoff.
 
-### Scope
+### Scope (placement; not locked)
 
 * Full policy engine + Modbus control + homepower contract: Peak Guard / Heavy-Load (Sauna) state machine / BMS calibration / remaining Q4.2 states.
-* Fills the **B2c** peak-shaving and sauna-prep placeholders with real behaviour.
+* Older text said B2e fills the **B2c** Peak shaving and Sauna prep placeholders. **B2g** later claimed the mode bar and Auto / Sauna prep / Force submodes. Boundary is open.
 * Was the single Sequence row **B2** before the 2026-12-07 expand.
+* Stale gate “after **W1**” is superseded by the current pipeline (B2e is Sequence #2; W1 is #5).
 
-No product code until `kickoff B2e` + `implement` (after **W1** unless operator reorders).
+### Verbatim (2026-12-22, operator)
+
+> kickoff B2e
+
+Operator then selected: proceed with B2e kickoff now (reorder / skip A36 for this kickoff). Sequence row order was not changed.
+
+### Verified facts (2026-12-22, code + docs)
+
+* **Prereqs Done:** B2a write map, B2b/B5 force-charge, B2c placeholders, B2f forced-state / failsafe / ops discharge probe, H8 heartbeat. Poller product path applies `force_charge` and reverts leftover `force_discharge`. It does not command discharge.
+* **UI:** `/marstek` Peak shaving and Sauna prep are disabled, title “Coming in B2e”.
+* **Settings:** `site_lat` / `site_lon` exist. Q2.3 policy flags and Open-Meteo fetch do not exist in code. `expected_monthly` has `expected_kwh` and `expected_irr`.
+* **Intent table:** `marstek_intent` already has `target_start_ts` and `duration_min`. Product poller only consumes `force_charge`.
+* **Quarter inputs already live:** index Capacity Peak uses P1 `active_power_average_w`, `montly_power_peak_w`, and a clock-aligned 15-minute projection. A12 stores monthly Fluvius `piekvermogen`.
+* **HOLD (O11):** never probed. `42010=0` is documented as stop/standby, not as SOC hold.
+* **Control path conflict:** Q4.2 `ACTIVE_SHAVE` returns to native Self Consumption. B2f proved forced discharge (`42010=2` / `42021`) up to about 2492 W.
+* **Peak Guard vs reserve:** Q4.2 IDLE intervenes only if `marstek_peak_reserve_soc_pct > 0`. Q3.1 default is 0% on heavy-load sites.
+* **Numeric holes still open:** O8 `lead_h`, O9 “ceiling threatened”, Q4.3 `safety_margin_w`, BMS 30-day / ~1000 W / 1–2 h hold, Tonight / Tomorrow clock times, heavy-load duration, heavy-load `target_soc`.
+* **W3** is Parallel and open. Sauna cap write cannot ship without it. **B2g** owns the budget arbiter in the later triage text.
+
+### Open for kickoff
+
+Wave 1 (asked 2026-12-22; answers not locked):
+
+* What B2e ships versus what stays in **B2g**.
+* Whether Sauna prep / cap waits for **W3**.
+* HOLD: probe O11 in this phase, drop HOLD, or ship without a probed hold register.
+* Peak Guard / heavy-load shave: native Self Consumption, forced discharge, or mixed.
+
+No product code until locks are in this section and the operator says `implement`.
 
 ---
 

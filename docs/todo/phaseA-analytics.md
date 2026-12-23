@@ -2,7 +2,7 @@
 # Phase A (continued) â Analytics UI + plant config
 
 **Status:** **A4**-**A34** Done; **A35** Parallel open; **A36** Sequence open. (A0-A3 Done - [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md))  
-**Last updated:** 2026-12-22 (**H8** Done; **A36** Sequence #1)  
+**Last updated:** 2026-12-23 (**B2j** Sequence #1; **A36** remains Sequence #2)  
 **Product pointers:** [`docs/architecture.md`](../architecture.md) - `standby.php` - `standby_nightly.py` - `chart_yaxis.js` - `chart_phases_series.js` - `topn.php` - `rollup.py` - `settings.php` - `explorer_chart.php` - `balance_chart.php` - `logger.py` - `weather.php` - `analytics.php` - `index.php`
 
 ---
@@ -11,7 +11,7 @@
 
 | Id | Status | What |
 |---|---|---|
-| **A36** | open (Sequence #1) | PV-per-phase graphs. Depends on **W4b** store. See section A36. Not kicked off |
+| **A36** | open (Sequence #2) | PV-per-phase graphs. Depends on **W4b** store. See section A36. Not kicked off |
 | **A35** | open (Parallel) | Notifications: `notifier.py` (roadmap Phase 3). See section A35. Not Ops; not WanOS Ops7 |
 | **A34** | Done (2026-12-17) | Standby consumption page phase 1: `standby.php` + `standby_nightly`. See section A34. Phase 2 → **W4** Done 2026-12-18 |
 | **A33b** | Done (2026-12-14) | bugfix: Phases SOC energy line — same-sign run totals + same polyline as chart (amends A33 L11). See section A33b |
@@ -47,7 +47,7 @@
 | **A26** | Done | bugfix: purge WebBox +4h :00 clones; Virtual best-day yield + integer Y |
 | **A27** | Done | weather period avgs + Records (wind/module/rad) |
 
-**Parallel:** **A35** open. **A36** is Sequence #1 and the next kickoff; not kicked off. **A14**-**A34** + **A11** + **A23** + **A32** Done.
+**Parallel:** **A35** open. **A36** is Sequence #2; not kicked off. **B2j** is Sequence #1. **A14**-**A34** + **A11** + **A23** + **A32** Done.
 
 **Related:** A3 removed Hall of Fame UI. A4 is yield Top-N. A7 shipped all-time `top_records` on `topn.php`. **A22** hardened blank charts; **A29** residual load-time performance; **A30** unit-snap Y + arrows (Done 2026-12-07). **A31** Done: Phases series checkboxes + keep-zoom + Reset view defaults.
 
@@ -2095,10 +2095,10 @@ No product code until `kickoff A35` + `implement`.
 
 ## A36 — PV-per-phase graphs
 
-**Status:** open (Sequence #1, after **H8** Done). Triaged 2026-12-19. Not kicked off. **W4b** Done 2026-12-20. **W4c** Done 2026-12-20. **H8** Done 2026-12-22.  
+**Status:** open (Sequence #2, after **B2j**). Triaged 2026-12-19. Not kicked off. **W4b** Done 2026-12-20. **W4c** Done 2026-12-20. **H8** Done 2026-12-22.  
 **Size:** TBD at kickoff  
 **Depends on:** **W4b** storing 3-phase PV generation W on `readings` and `history_5min`.  
-**Placement:** [`pipeline.md`](pipeline.md) Sequence #1. Affinity **A** (analytics UI). Not a duplicate of **A18** / **A31** (those are grid phases).
+**Placement:** [`pipeline.md`](pipeline.md) Sequence #2 (was #1 until **B2i**, then **B2j** 2026-12-23). Affinity **A** (analytics UI). Not a duplicate of **A18** / **A31** (those are grid phases).
 
 ### Verbatim (2026-12-19, operator)
 

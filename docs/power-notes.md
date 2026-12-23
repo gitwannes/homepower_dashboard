@@ -3,7 +3,7 @@
 
 Dense warehouse map. Product detail: [`architecture.md`](architecture.md). Delivery backlog: [`todo/pipeline.md`](todo/pipeline.md).
 
-**Last checked:** 2026-12-22 (B2f Done: `watchdog.sh pause` / `resume`; discharge probe uses pause, not Task disable)
+**Last checked:** 2026-12-23 (B2i: Marstek P1/CT drop detect; Homepower P1 Online is not proof the Marstek still has the meter)
 
 ---
 
@@ -255,6 +255,24 @@ Still open:
 	portal script for last-x-days pull
 		assess: useful, or only to fill gaps when P1 could not read?
 ```
+
+## Marstek P1 / CT (B2i)
+
+Homepower P1 Online does not prove the Marstek still has the meter. Self Consumption needs the paired HomeWizard P1 (CT LED). After a drop: Marstek app shows P1 disconnected; Homepower can still import while the pack sits on Hold.
+
+Ops checklist (prevention; not a proven trigger for 2026-12-22/23):
+
+```
+HomeWizard Local API on
+P1 and Marstek on the same LAN
+DHCP reservation / static IP for the P1
+Marstek app: CT / HomeWizard P1 paired; CT LED on
+After a Marstek power cycle: confirm CT LED and a short native discharge
+If P1 readings vanish in the Marstek app: re-search HomeWizard P1 (FAQ: switch CT type, then search again)
+Homepower banners: index + /marstek; times of earlier faults in system_logs (B2i WARN / SUCCESS)
+```
+
+Detail: [`architecture.md`](architecture.md) § Marstek P1 / CT drop detect.
 
 ## SMA / Sunny Portal (ennexOS)
 

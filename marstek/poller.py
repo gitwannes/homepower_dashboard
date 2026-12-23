@@ -24,6 +24,7 @@ B2f.3: forced-state record (app_settings marstek_forced_state) written BEFORE an
        a failed revert at goal keeps the intent open and retries (no silent completed).
 B2f.5: startup reconcile of leftover forced state; SIGTERM/SIGINT revert Modbus state on exit.
        Watchdog failsafe (B2f.4) lives in failsafe_revert.py and reads the same record.
+B2i: detect idle-with-import (lost Marstek P1 / CT) and persist banners + system_logs.
 """
 from __future__ import annotations
 
@@ -48,6 +49,7 @@ if _ROOT not in sys.path:
 import site_config  # noqa: E402
 from marstek import charge_cycles as msk_cycles  # noqa: E402
 from marstek import control as msk_control  # noqa: E402
+from marstek import p1_drop as msk_p1_drop  # noqa: E402
 from marstek import registers  # noqa: E402
 from marstek.modbus_tcp import ModbusTcpClient, ModbusTcpError  # noqa: E402
 from marstek.schema import (  # noqa: E402
@@ -1102,6 +1104,81 @@ def _shutdown_revert(
         _log(f"shutdown: revert failed ({exc}); forced state kept for watchdog failsafe")
 
 
+def _p1_drop_persist(meter_db: str, detector: msk_p1_drop.P1DropDetector) -> None:
+    """Write the B2i incident JSON. Soft-fail on locked warehouse."""
+    _set_setting(meter_db, msk_p1_drop.SETTING_KEY, msk_p1_drop.dumps_record(detector.record))
+
+
+def _p1_drop_reload(meter_db: str, detector: msk_p1_drop.P1DropDetector) -> None:
+    """Reload so a /marstek X dismiss is visible on the next tick."""
+    detector.load(_get_setting(meter_db, msk_p1_drop.SETTING_KEY))
+
+
+def _p1_drop_apply_event(
+    meter_db: str, detector: msk_p1_drop.P1DropDetector, event: Optional[str]
+) -> None:
+    """Persist + one system_logs row when detect or restore fires."""
+    if event is None:
+        return
+    _p1_drop_persist(meter_db, detector)
+    if event == "detect":
+        msg = detector.warn_message()
+        _log(msg)
+        if not msk_p1_drop.write_system_log(meter_db, "WARN", msg):
+            _log("B2i system_logs WARN write failed")
+    elif event == "restore":
+        msg = detector.success_message()
+        _log(msg)
+        if not msk_p1_drop.write_system_log(meter_db, "SUCCESS", msg):
+            _log("B2i system_logs SUCCESS write failed")
+
+
+def _p1_drop_tick(
+    meter_db: str,
+    detector: msk_p1_drop.P1DropDetector,
+    *,
+    marstek_active: bool,
+    link_ok: bool,
+    p1_w: Optional[int],
+    sample: Optional[Dict[str, Any]],
+    force_open: bool,
+) -> None:
+    """One B2i sample. Reload first so PHP dismiss is not overwritten."""
+    _p1_drop_reload(meter_db, detector)
+    battery_w: Optional[int] = None
+    soc_pct: Optional[float] = None
+    work_mode: Optional[int] = None
+    if sample is not None:
+        raw_w = sample.get("ac_power_w")
+        raw_soc = sample.get("soc_pct")
+        raw_mode = sample.get("work_mode")
+        try:
+            battery_w = None if raw_w is None else int(raw_w)
+        except (TypeError, ValueError):
+            battery_w = None
+        try:
+            soc_pct = None if raw_soc is None else float(raw_soc)
+        except (TypeError, ValueError):
+            soc_pct = None
+        try:
+            work_mode = None if raw_mode is None else int(raw_mode)
+        except (TypeError, ValueError):
+            work_mode = None
+    event = detector.tick(
+        int(time.time()),
+        marstek_active=marstek_active,
+        link_ok=link_ok,
+        p1_w=p1_w,
+        battery_w=battery_w,
+        soc_pct=soc_pct,
+        work_mode=work_mode,
+        force_open=force_open,
+        forced_state=_forced_state_present(meter_db),
+        pause_active=_maintenance_pause_active(),
+    )
+    _p1_drop_apply_event(meter_db, detector, event)
+
+
 def run_forever() -> None:
     import sqlite3
 
@@ -1161,6 +1238,11 @@ def run_forever() -> None:
     _cycle_startup(meter_db)
     last_force_intent_id: Optional[int] = None
     last_force_intent_status: Optional[str] = None
+    # B2i: idle-with-import detector. Hold timer is in-memory; incident is persisted.
+    p1_drop = msk_p1_drop.P1DropDetector()
+    _p1_drop_reload(meter_db, p1_drop)
+    start_event = p1_drop.on_process_start(int(time.time()))
+    _p1_drop_apply_event(meter_db, p1_drop, start_event)
 
     # B2f.5: SIGTERM/SIGINT unwind through the finally block (Modbus revert on exit).
     signal.signal(signal.SIGTERM, _on_stop_signal)
@@ -1198,6 +1280,15 @@ def run_forever() -> None:
                         if client is not None:
                             client.close()
                             client = None
+                        _p1_drop_tick(
+                            meter_db,
+                            p1_drop,
+                            marstek_active=False,
+                            link_ok=False,
+                            p1_w=None,
+                            sample=None,
+                            force_open=False,
+                        )
                         time.sleep(5)
                         continue
 
@@ -1235,6 +1326,15 @@ def run_forever() -> None:
                                 _set_setting(meter_db, "marstek_link_ok", "0")
                                 last_live_warehouse_ts = now_fail
                                 last_live_warehouse_sig = sig_w
+                            _p1_drop_tick(
+                                meter_db,
+                                p1_drop,
+                                marstek_active=True,
+                                link_ok=False,
+                                p1_w=p1_cache,
+                                sample=None,
+                                force_open=False,
+                            )
                             time.sleep(5)
                             continue
 
@@ -1290,6 +1390,15 @@ def run_forever() -> None:
                             _set_setting(meter_db, "marstek_link_ok", "0")
                             last_live_warehouse_ts = now_fail
                             last_live_warehouse_sig = sig_w
+                        _p1_drop_tick(
+                            meter_db,
+                            p1_drop,
+                            marstek_active=True,
+                            link_ok=False,
+                            p1_w=p1_cache,
+                            sample=None,
+                            force_open=False,
+                        )
                         try:
                             if client is not None:
                                 client.close()
@@ -1417,6 +1526,23 @@ def run_forever() -> None:
                             _log_db_locked("charge_cycle", cycle_exc)
                         else:
                             _log(f"charge_cycle handler: {cycle_exc}")
+
+                    # B2i: after force-charge handling so an open intent suppresses.
+                    try:
+                        _p1_drop_tick(
+                            meter_db,
+                            p1_drop,
+                            marstek_active=True,
+                            link_ok=True,
+                            p1_w=p1_cache,
+                            sample=sample,
+                            force_open=_fetch_open_intent(meter_db) is not None,
+                        )
+                    except Exception as drop_exc:
+                        if _is_db_locked(drop_exc):
+                            _log_db_locked("p1_drop", drop_exc)
+                        else:
+                            _log(f"B2i detect handler: {drop_exc}")
 
                     day_key = datetime.now().strftime("%Y-%m-%d")
                     if day_key != last_retention_day:

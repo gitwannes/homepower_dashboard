@@ -6,6 +6,7 @@ Standalone energy telemetry dashboard for:
 - **P1** digital meter (HomeWizard Local API / DSMR-style JSON)
 - **SMA** WebConnect inverter
 - **Sunny WebBox** gateway (+ SensorBox when present)
+- **Marstek Venus** (optional; Modbus observe + force-charge; **B2i** idle-with-import detect)
 
 **Runtime host:** Synology DSM (Web Station + Python Task Scheduler). Two sites, each served from its NAS root: DS723 `10.32.251.246` (BE90) and Sofie `192.168.0.250` (Schilde).  
 **License:** [MIT](LICENSE)
@@ -13,10 +14,11 @@ Standalone energy telemetry dashboard for:
 ## Architecture
 
 `logger.py` polls hardware and writes SQLite (`meter_history.db`).  
-`index.php` / `analytics.php` / `summary.php` / `standby.php` read that database. `settings.php` writes site configuration into it.
+`marstek/poller.py` observes the Venus at 1 s and, in **B2i**, detects idle-with-import when the Marstek has lost its P1/CT session.  
+`index.php` / `analytics.php` / `summary.php` / `standby.php` / `marstek/index.php` read that database. `settings.php` writes site configuration into it.
 
 ```
-.env (backup key) + Settings page -> meter_history.db -> logger.py -> index.php / analytics.php / summary.php / standby.php
+.env (backup key) + Settings page -> meter_history.db -> logger.py + marstek/poller.py -> index.php / marstek / analytics.php / summary.php / standby.php
 ```
 
 See [`docs/architecture.md`](docs/architecture.md).
@@ -36,7 +38,9 @@ Never put real LAN IPs or site nicknames in committed files.
 | File | Role |
 |---|---|
 | `logger.py` | 1-minute poll / hot DB writer |
-| `index.php` | Live dashboard. 2-hour pulse; Exchange / Balance / Classic / Phases (A31 series checkboxes); unit-snap W/SOC Y-axis + arrows + keep drag-zoom (`chart_yaxis.js`); optional gas/water rate charts |
+| `marstek/poller.py` | 1 s Marstek observe; **B2i** idle-with-import detect (`marstek/p1_drop.py`) |
+| `marstek/index.php` | `/marstek` status, force-charge, **B2i** banners |
+| `index.php` | Live dashboard. 2-hour pulse; Exchange / Balance / Classic / Phases (A31 series checkboxes); unit-snap W/SOC Y-axis + arrows + keep drag-zoom (`chart_yaxis.js`); optional gas/water rate charts; **B2i** active banner |
 | `settings.php` | Admin password; Unlock + countdown; selective parallel Save probes + `*_active` (AJAX; fail keeps unlock); Clear secrets; DB backup/restore; 1-min CSV (no password) |
 | `analytics.php` | Explorer (`1 day` chip, preset id `today`, plus rolling presets, day pan, mixed 1/5-min ≤24h / 5-min only >24h, Exchange default), deferred two-day compare; unit-snap Y-axis + arrows, freeze on mode switch (A30); Phases checkboxes + keep-zoom + Reset view defaults (A31); power-chart window snap + Phases kWh lines (A33). Gas/water shares the `1 day` chip; its other windows stay end-at-now |
 | `summary.php` | Week / month / year / All years (last). Solar / grid / Capacity peak / gas / water; solar week/month PVGIS daily-share line |

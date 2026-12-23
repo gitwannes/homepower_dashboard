@@ -82,6 +82,8 @@ Compare new `daily_history` yields against the old MariaDB `wpv_periodicvalues` 
       - **B2c** Done: `/marstek` mode switch; status Live 5 s; Pack/Technical panes; RTE capped at 100% + EMS inconsistency chip; open-day Homepower = live lifetime delta; Work mode in Technical (anomaly style if not Self consumption).
       - **B2d** Done: charge-cycle history + Option D filters; discard ΔSOC &lt;1% (like &lt;60 s); one-shot backfill/purge helpers. Filter UX polish → **B2h**.
       - **B2f** Done: discharge probe (`42010=2` / `42021`), `marstek_forced_state`, watchdog failsafe, SIGTERM revert, `pause`/`resume`. Guide: `marstek/probe_control.md`.
+      - **B2i** coding 2026-12-23: Marstek idle-with-import detect (lost P1 / CT). Banners on index + `/marstek`; `system_logs`. Close held pending deploy/smoke. Product: [`architecture.md`](architecture.md) § Marstek P1 / CT drop detect.
+      - **B2j** kickoff 2026-12-23: `/marstek` mode Hold until a time, or indefinite until manual de-hold. Not locked.
       - **B4** Done: `/marstek` Pack lifetime charge / discharge / lost (`chg − dis − usable_kWh`) and calculated RTE % (EMS counters may show dis &gt; chg).
       - **B5** Done: Force-charge W ±500 (500–2500, default 2000; restart poller after sync); Pack usable-SOC %/h + endurance HH:MM @ 2500 W.
       - **B6** Done: `/marstek` Live now sliding graph (1/2/5 min; 1 s poll + RAF scroll; Grid+Battery default; Solar ~5 s continuous; smooth curve; 100 W Y; W counters).

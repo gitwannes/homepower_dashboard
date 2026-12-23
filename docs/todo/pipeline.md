@@ -3,7 +3,7 @@
 
 Ordered backlog + closed history. Specs / DoD / locks live in lettered phase files.
 
-**Last updated:** 2026-12-22 (**B2f** Done; **A36** Sequence #1; **B2e** unblocked)
+**Last updated:** 2026-12-23 (**B2j** triaged + kickoff started; **B2i** close held)
 
 **Product reference:** [`docs/architecture.md`](../architecture.md) · [`docs/deploy.md`](../deploy.md) · [`docs/roadmap.md`](../roadmap.md)
 
@@ -109,15 +109,24 @@ Ordered backlog + closed history. Specs / DoD / locks live in lettered phase fil
 
 | # | Status | Size | Id | What | Detail |
 |---|---|---|---|---|---|
-| 1 | open | TBD | **A36** | PV-per-phase graphs on the UI. Depends on **W4b** storing 3-phase PV W. Not kicked off | [`phaseA-analytics.md`](phaseA-analytics.md) |
-| 2 | open | L | **B2e** | Battery policy engine remainder (Peak Guard / Heavy-Load / BMS cal; prior **B2** body) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 3 | open | L | **B2g** | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 4 | open | S | **B2h** | Edit / refine Charge cycles table filters (`/marstek`) | [`phaseB-battery.md`](phaseB-battery.md) |
-| 5 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
+| 1 | kickoff | TBD | **B2j** | `/marstek` mode **Hold**: no charge or discharge until a chosen time, or indefinite until manual de-hold. Kickoff 2026-12-23. Locks not closed | [`phaseB-battery.md`](phaseB-battery.md) |
+| 2 | open | TBD | **A36** | PV-per-phase graphs on the UI. Depends on **W4b** storing 3-phase PV W. Not kicked off | [`phaseA-analytics.md`](phaseA-analytics.md) |
+| 3 | kickoff | L | **B2e** | Battery policy engine remainder (Peak Guard / Heavy-Load / BMS cal; prior **B2** body). Kickoff 2026-12-22 out of sequence (operator). Locks not yet closed | [`phaseB-battery.md`](phaseB-battery.md) |
+| 4 | open | L | **B2g** | Budget + peak modes (Native / Peak shaving: Auto, Sauna prep, Force charge capped) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 5 | open | S | **B2h** | Edit / refine Charge cycles table filters (`/marstek`) | [`phaseB-battery.md`](phaseB-battery.md) |
+| 6 | open | L | **W1** | Power → WanOS: `-daily` / raw opened / historical push + display Power readings in WanOS | [`phaseW-wanos.md`](phaseW-wanos.md) |
  
-**Next kickoff:** **A36** (#1). Sequence numbers govern kickoff order. **B2e** is unblocked.
-**Note:** Done **B2a**–**B2d** and **B2f**. Unfinished letter B: **B2h**, **B2e**, **B2g**. Historical: operator "B3"/"B4" (2026-12-09) → **B2f**/**B2g**; **B4** Done as pack RTE.
+**Next kickoff:** **B2j** (#1) kickoff started 2026-12-23. **B2i** is In progress (close held). **B2e** kickoff remains open (locks not closed). **A36** is Sequence #2 and is not kicked off.
+**Note:** Done **B2a**–**B2d** and **B2f**. Unfinished letter B: **B2i**, **B2j**, **B2h**, **B2e**, **B2g**. Historical: operator "B3"/"B4" (2026-12-09) → **B2f**/**B2g**; **B4** Done as pack RTE.
 **Related:** Done **W4** ↔ WanOS **G28**. Done **W4b**. Done **W4c**. **B2g** soak / **A34** share standby statistic shape — definition SoT **A34** (21-night mean). **W3** Parallel may overlap bridge files with **W4**/**G28**; sauna/cap stays **W3**. **B2g** Sauna prep still needs **W3** cap write when that submode ships.
+
+---
+
+## In progress
+
+| Status | Size | Id | What | Detail |
+|---|---|---|---|---|
+| coding | TBD | **B2i** | bugfix: Marstek lost HomeWizard P1 / CT detect. Code in clone. Close held: BE90/Sofie deploy + smoke unconfirmed | [`phaseB-battery.md`](phaseB-battery.md) |
 
 ---
 
@@ -169,8 +178,8 @@ Done Ops stay in **Done** only.
 | Letter | Affinity | File |
 |---|---|---|
 | **M** | Migration + public-repo hygiene + local sync | [`_archive/phaseM-migration.md`](_archive/phaseM-migration.md) (**archived**) |
-| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A34** Done; **A35** Parallel open; **A36** Sequence #1) |
-| **B** | Marstek battery: B1–B1d / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** Done; **B2h**, **B2e**, **B2g** open; Future roadmap unlettered | [`phaseB-battery.md`](phaseB-battery.md) |
+| **A** | Aggregation warehouse + analytics UI | [`_archive/phaseA-aggregation.md`](_archive/phaseA-aggregation.md) (A0–A3 Done) · [`phaseA-analytics.md`](phaseA-analytics.md) (A4–**A34** Done; **A35** Parallel open; **A36** Sequence #2) |
+| **B** | Marstek battery: B1–B1d / **B2a**–**B2d** / **B2f** / **B4**–**B6** / **B99** Done; **B2i** coding (close held); **B2j** kickoff; **B2h**, **B2e**, **B2g** open; Future roadmap unlettered | [`phaseB-battery.md`](phaseB-battery.md) |
 | **P** | Cloud / utility portal ingest (P1–P3 Done; detail archived) | [`phaseP-portals.md`](_archive/phaseP-portals.md) |
 | **W** | WanOS bridge (**W2** / **W4** / **W4b** / **W4c** Done; **W1** Sequence #6; **W3** Parallel) | [`phaseW-wanos.md`](phaseW-wanos.md) |
 | **H** | Operational & Settings hardening (**H1**–**H5** / **H8** Done; **H6** / **H7** Parallel) | [`phaseH-hardening.md`](phaseH-hardening.md) |

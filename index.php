@@ -5,6 +5,7 @@ require_once __DIR__ . '/site_settings.php';
 require_once __DIR__ . '/live_chart.php';
 require_once __DIR__ . '/gas_water.php';
 require_once __DIR__ . '/wanos_bridge.php';
+require_once __DIR__ . '/marstek/p1_drop.php';
 
 $hp = hp_boot();
 hp_require_ready($hp);
@@ -27,6 +28,15 @@ $p1IntegrationActive = hp_integration_active($hpSettings, 'p1', $hpStored);
 $smaIntegrationActive = hp_integration_active($hpSettings, 'sma', $hpStored);
 $webboxIntegrationActive = hp_integration_active($hpSettings, 'sunnywebbox', $hpStored);
 $marstekIntegrationActive = hp_integration_active($hpSettings, 'marstek', $hpStored);
+$marstekIntegrationConfigured = hp_integration_filled($hpSettings, 'marstek');
+$p1DropHeartbeat = __DIR__ . DIRECTORY_SEPARATOR . 'marstek' . DIRECTORY_SEPARATOR . 'poller.heartbeat';
+$p1DropShowActive = hp_p1_drop_show_active(
+    $hpSettings,
+    $marstekIntegrationConfigured,
+    $marstekIntegrationActive,
+    $p1DropHeartbeat
+);
+$p1DropRec = hp_p1_drop_load($hpSettings);
 $showLiveYield = $smaIntegrationActive || $webboxIntegrationActive;
 $hpPalette = hp_chart_palette();
 
@@ -550,9 +560,17 @@ $pageTitle = trim($hpSettings['site_page_title']) !== '' ? $hpSettings['site_pag
         </div>
     </header>
 
-    <!-- Top Alert Banners: inactive integrations (A15) + inverter auth warnings -->
-    <?php if (!empty($inactiveIntegrationErrors) || !empty($alerts)): ?>
+    <!-- Top Alert Banners: inactive integrations (A15) + inverter auth warnings + B2i -->
+    <?php if (!empty($inactiveIntegrationErrors) || !empty($alerts) || $p1DropShowActive): ?>
         <div class="space-y-2">
+            <?php if ($p1DropShowActive): ?>
+                <div class="bg-rose-50 border-l-4 border-rose-500 p-3.5 rounded-r-xl shadow-sm text-rose-800 flex items-center justify-between text-xs sm:text-sm font-semibold">
+                    <div class="flex items-center gap-2.5">
+                        <i data-lucide="alert-triangle" class="w-4 h-4 text-rose-600 flex-shrink-0"></i>
+                        <span><?= htmlspecialchars(hp_p1_drop_active_text($p1DropRec)) ?></span>
+                    </div>
+                </div>
+            <?php endif; ?>
             <?php foreach ($inactiveIntegrationErrors as $alt): ?>
                 <div class="bg-rose-50 border-l-4 border-rose-500 p-3.5 rounded-r-xl shadow-sm text-rose-800 flex items-center justify-between text-xs sm:text-sm font-semibold">
                     <div class="flex items-center gap-2.5">

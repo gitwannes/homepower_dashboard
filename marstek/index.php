@@ -11,6 +11,7 @@
  */
 date_default_timezone_set('Europe/Brussels');
 require_once dirname(__DIR__) . '/site_settings.php';
+require_once __DIR__ . '/p1_drop.php';
 
 const HP_FORCE_GOAL_SOC_MIN = 40.0;
 const HP_FORCE_GOAL_SOC_MAX = 95.0;
@@ -636,6 +637,13 @@ $pdo = $hp['pdo'];
 $pageTitle = trim((string)($settings['site_page_title'] ?? '')) ?: 'Energy Dashboard';
 $hpPalette = hp_chart_palette();
 
+// B2i: dismiss the resolved idle-with-import banner and reset the fault count.
+if (isset($_POST['p1_drop_dismiss']) && (string)$_POST['p1_drop_dismiss'] === '1') {
+    hp_p1_drop_dismiss($pdo);
+    header('Location: index.php');
+    exit;
+}
+
 // B2b AJAX: force_charge intent start/cancel/status (no admin password; UI confirmation modal).
 if (isset($_POST['ajax']) && (string)$_POST['ajax'] === '1') {
     header('Content-Type: application/json; charset=utf-8');
@@ -1191,6 +1199,10 @@ if (isset($_GET['ajax']) && (string)$_GET['ajax'] === 'cycles') {
 
 $configured = hp_integration_filled($settings, 'marstek');
 $active = hp_integration_active($settings, 'marstek', $stored);
+$p1DropHeartbeat = __DIR__ . DIRECTORY_SEPARATOR . 'poller.heartbeat';
+$p1DropRec = hp_p1_drop_load($settings);
+$p1DropShowActive = hp_p1_drop_show_active($settings, $configured, $active, $p1DropHeartbeat);
+$p1DropShowResolved = hp_p1_drop_show_resolved($settings, $configured, $active);
 
 // H3: health SoT is poller.heartbeat beside this page; legacy app_settings is fallback.
 $hbTs = 0;
@@ -1477,6 +1489,20 @@ if ($restartLabel !== '') {
         <?php if (!$active): ?>
             <div class="bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl p-4 text-sm">
                 Marstek is configured but inactive. Fix connectivity on Settings and Save to re-probe.
+            </div>
+        <?php endif; ?>
+
+        <?php if ($p1DropShowActive): ?>
+            <div class="bg-rose-50 border-l-4 border-rose-500 p-3.5 rounded-r-xl shadow-sm text-rose-800 text-xs sm:text-sm font-semibold">
+                <?= htmlspecialchars(hp_p1_drop_active_text($p1DropRec)) ?>
+            </div>
+        <?php elseif ($p1DropShowResolved): ?>
+            <div class="bg-amber-50 border-l-4 border-amber-500 p-3.5 rounded-r-xl shadow-sm text-amber-900 text-xs sm:text-sm font-semibold flex items-start justify-between gap-3">
+                <span><?= htmlspecialchars(hp_p1_drop_resolved_text($p1DropRec)) ?></span>
+                <form method="post" action="index.php" class="flex-shrink-0">
+                    <input type="hidden" name="p1_drop_dismiss" value="1">
+                    <button type="submit" class="text-amber-900 hover:text-amber-700 font-bold leading-none px-1" aria-label="Dismiss resolved battery idle warning" title="Dismiss">X</button>
+                </form>
             </div>
         <?php endif; ?>
 
